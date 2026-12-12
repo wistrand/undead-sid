@@ -17,6 +17,13 @@
 //!   determinism rule). The one exception is the output path's coefficient, computed once
 //!   at construction by sid-core.
 //!
+//! Modulation (vibrato, pulse-width sweep, arpeggio) is stepped [TICKS_PER_SECOND] times a
+//! second, like the frame-driven players the chip was written for. The tick clock counts
+//! rendered samples, so it too is independent of the block split.
+//!
+//! A caller that wants a note or a setting to land on an exact sample must end one render
+//! call there and start the next: changes take effect at the first sample of a render.
+//!
 //! Note velocity is ignored: the chip has no per-voice level.
 
 use sid_core::analog::OutputPath;
@@ -27,8 +34,9 @@ pub use sid_core::ChipModel;
 
 pub const VOICES: usize = 3;
 
-/// Upper bound on the register writes one [Instrument::render] call enqueues: a test-bit
-/// write per voice (reset), a gate-off per voice (retrigger) and every register once.
+/// Upper bound on the register writes pending at once: a test-bit write per voice (reset),
+/// a gate-off per voice (retrigger) and every register once. [Instrument::render] enqueues
+/// at most this many before each stretch it clocks, and clocking a stretch consumes them.
 pub const MAX_WRITES_PER_RENDER: usize = 2 * VOICES + REGS;
 
 const REGS: usize = 25;
@@ -49,6 +57,82 @@ const CTRL_TEST: u8 = 0x08;
 const CTRL_GATE: u8 = 0x01;
 /// Output level ramp, in seconds for a full-scale change.
 const LEVEL_RAMP_SECONDS: f32 = 0.01;
+
+/// Modulation steps per second: the PAL frame rate, rounded, which every common sample
+/// rate divides into a whole number of samples.
+pub const TICKS_PER_SECOND: u32 = 50;
+/// Vibrato phase advance per tick and rate step, of 65536 a cycle: 0.8 Hz per step.
+const VIBRATO_PHASE_STEP: u32 = 1049;
+/// Vibrato peak deviation per depth step, in 1/256 semitone: about 3 cents.
+const VIBRATO_DEPTH_STEP: i32 = 8;
+/// Ticks of delay per vibrato delay step: 80 ms.
+const VIBRATO_DELAY_TICKS: u32 = 4;
+/// Pulse-width sweep phase advance per tick and rate step: 0.2 Hz per step.
+const SWEEP_PHASE_STEP: u32 = 262;
+/// Pulse-width sweep peak deviation per depth step, of the 4096 register steps.
+const SWEEP_DEPTH_STEP: i32 = 128;
+
+/// A triangle wave over a 16-bit phase, -32768..=32766, zero and rising at phase 0.
+fn triangle(phase: u32) -> i32 {
+    let p = phase.wrapping_add(0x4000) & 0xFFFF;
+    let x = if p < 0x8000 { p } else { 0xFFFF - p };
+    (x as i32 - 0x4000) * 2
+}
+
+/// The broken chord a held note cycles through, one step every [Modulation::arp_speed]
+/// ticks. The classic way to get a chord out of one voice.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Arp {
+    #[default]
+    Off,
+    Octave,
+    Fifth,
+    Major,
+    Minor,
+    MajorOctave,
+    MinorOctave,
+}
+
+impl Arp {
+    /// Semitone offsets, in playing order. Empty for [Arp::Off].
+    fn steps(self) -> &'static [i32] {
+        match self {
+            Arp::Off => &[],
+            Arp::Octave => &[0, 12],
+            Arp::Fifth => &[0, 7],
+            Arp::Major => &[0, 4, 7],
+            Arp::Minor => &[0, 3, 7],
+            Arp::MajorOctave => &[0, 4, 7, 12],
+            Arp::MinorOctave => &[0, 3, 7, 12],
+        }
+    }
+}
+
+/// Per-tick movement, applied to every voice and restarted by each note. Everything off
+/// by default. Rates and depths are 0..=15 and are masked to that; 0 turns the part off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Modulation {
+    /// Vibrato speed, 0.8 Hz per step.
+    pub vibrato_rate: u8,
+    /// Vibrato peak deviation, about 3 cents per step.
+    pub vibrato_depth: u8,
+    /// Time a note sounds before its vibrato starts, 80 ms per step.
+    pub vibrato_delay: u8,
+    /// Pulse-width sweep speed, 0.2 Hz per step.
+    pub sweep_rate: u8,
+    /// Pulse-width sweep peak deviation around [VoicePatch::pulse_width], 128 register
+    /// steps per step. The width is clamped to the register's range.
+    pub sweep_depth: u8,
+    pub arp: Arp,
+    /// Ticks per arpeggio step, 1..=16. 1 is the classic 50 Hz chord.
+    pub arp_speed: u8,
+}
+
+impl Default for Modulation {
+    fn default() -> Self {
+        Modulation { vibrato_rate: 0, vibrato_depth: 0, vibrato_delay: 0, sweep_rate: 0, sweep_depth: 0, arp: Arp::Off, arp_speed: 2 }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Waveform {
@@ -82,11 +166,13 @@ pub struct VoicePatch {
     pub decay: u8,
     pub sustain: u8,
     pub release: u8,
+    /// Whether this voice goes through the filter when a filter output is selected.
+    pub filtered: bool,
 }
 
 impl Default for VoicePatch {
     fn default() -> Self {
-        VoicePatch { waveform: Waveform::Pulse, tune: 0, pulse_width: 2048, attack: 1, decay: 6, sustain: 10, release: 6 }
+        VoicePatch { waveform: Waveform::Pulse, tune: 0, pulse_width: 2048, attack: 1, decay: 6, sustain: 10, release: 6, filtered: true }
     }
 }
 
@@ -98,16 +184,28 @@ pub struct Patch {
     pub cutoff: u16,
     /// 4-bit resonance.
     pub resonance: u8,
-    /// Filter outputs to mix. With none selected the voices bypass the filter; with any
-    /// selected all three voices go through it.
+    /// Filter outputs to mix. With none selected every voice bypasses the filter; with any
+    /// selected the voices marked [VoicePatch::filtered] go through it.
     pub low_pass: bool,
     pub band_pass: bool,
     pub high_pass: bool,
+    /// Semitones a full pitch bend moves the pitch, 0..=24.
+    pub bend_range: u8,
+    pub modulation: Modulation,
 }
 
 impl Default for Patch {
     fn default() -> Self {
-        Patch { voices: [VoicePatch::default(); VOICES], cutoff: 1024, resonance: 0, low_pass: false, band_pass: false, high_pass: false }
+        Patch {
+            voices: [VoicePatch::default(); VOICES],
+            cutoff: 1024,
+            resonance: 0,
+            low_pass: false,
+            band_pass: false,
+            high_pass: false,
+            bend_range: 2,
+            modulation: Modulation::default(),
+        }
     }
 }
 
@@ -124,8 +222,19 @@ const _: () = assert!(PAL_CLOCK_HZ == 985_248); // the table is for this clock
 /// rounded to nearest. The register tops out near 3848 Hz: notes above A#7 (106) clamp to
 /// the maximum and sound flat.
 pub fn freq_register(note: i32) -> u16 {
-    let n = note.clamp(-128, 255) - 96;
-    let value = TOP_OCTAVE[n.rem_euclid(12) as usize] as u64;
+    freq_register_fine(note.clamp(-128, 255) * 256)
+}
+
+/// [freq_register] for a pitch in 1/256 semitone. Between two notes the register value is
+/// interpolated linearly, which is within a cent of the exact curve.
+pub fn freq_register_fine(pitch: i32) -> u16 {
+    let pitch = pitch.clamp(-128 * 256, 255 * 256) - 96 * 256;
+    let n = pitch.div_euclid(256);
+    let fraction = pitch.rem_euclid(256) as u64;
+    let index = n.rem_euclid(12) as usize;
+    let low = TOP_OCTAVE[index] as u64;
+    let high = if index == 11 { 2 * TOP_OCTAVE[0] as u64 } else { TOP_OCTAVE[index + 1] as u64 };
+    let value = low + ((high - low) * fraction >> 8);
     let octave = n.div_euclid(12);
     let scaled = if octave >= 0 {
         (value << octave) + 128 >> 8
@@ -144,6 +253,8 @@ struct Voice {
     order: u64,
     /// A note-on since the last render: the envelope must restart even if the gate is up.
     retrigger: bool,
+    /// Modulation ticks since the note started.
+    age: u32,
 }
 
 struct Chip {
@@ -187,6 +298,13 @@ pub struct Instrument {
     level: f32,
     level_target: f32,
     level_step: f32,
+    /// Pitch bend in 1/256 semitone, already scaled by the patch's bend range.
+    bend: i32,
+    /// Bend position, -8192..=8191, kept so a change of bend range rescales it.
+    bend_position: i32,
+    samples_per_tick: u32,
+    /// Samples left until the next modulation tick.
+    to_tick: u32,
 }
 
 fn chip_index(model: ChipModel) -> usize {
@@ -205,12 +323,16 @@ impl Instrument {
             active: chip_index(model),
             output: OutputPath::c64(sample_rate as f64),
             patch: Patch::default(),
-            voices: [Voice { note: 60, held: false, order: 0, retrigger: false }; VOICES],
+            voices: [Voice { note: 60, held: false, order: 0, retrigger: false, age: 0 }; VOICES],
             note_ons: 0,
             reset: false,
             level: 1.0,
             level_target: 1.0,
             level_step: 1.0 / (LEVEL_RAMP_SECONDS * sample_rate as f32),
+            bend: 0,
+            bend_position: 0,
+            samples_per_tick: (sample_rate / TICKS_PER_SECOND).max(1),
+            to_tick: (sample_rate / TICKS_PER_SECOND).max(1),
         }
     }
 
@@ -241,6 +363,14 @@ impl Instrument {
     /// Takes effect at the next rendered sample, on sounding notes too.
     pub fn set_patch(&mut self, patch: &Patch) {
         self.patch = *patch;
+        self.set_pitch_bend(self.bend_position);
+    }
+
+    /// Bends every voice. `position` is the MIDI pitch-wheel value around its centre,
+    /// -8192..=8191; a full deflection moves the pitch by [Patch::bend_range] semitones.
+    pub fn set_pitch_bend(&mut self, position: i32) {
+        self.bend_position = position.clamp(-8192, 8191);
+        self.bend = self.bend_position * self.patch.bend_range.min(24) as i32 * 256 / 8192;
     }
 
     /// Output gain after the chip, 0 to 1, ramped over a few milliseconds.
@@ -266,7 +396,7 @@ impl Instrument {
                 oldest
             });
         self.note_ons += 1;
-        self.voices[index] = Voice { note, held: true, order: self.note_ons, retrigger: true };
+        self.voices[index] = Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0 };
     }
 
     /// Releases every voice holding `note`. A note that was stolen is no longer held by
@@ -306,10 +436,33 @@ impl Instrument {
     /// The registers the patch and the held notes call for.
     fn targets(&self) -> [u8; REGS] {
         let mut regs = [0u8; REGS];
+        let modulation = &self.patch.modulation;
+        let mut routing = 0;
         for (i, (voice, patch)) in self.voices.iter().zip(&self.patch.voices).enumerate() {
             let base = i * 7;
-            let freq = freq_register(voice.note as i32 + patch.tune as i32);
-            let width = patch.pulse_width & 0x0FFF;
+            let mut pitch = (voice.note as i32 + patch.tune as i32) * 256 + self.bend;
+            let steps = modulation.arp.steps();
+            if !steps.is_empty() {
+                let speed = modulation.arp_speed.clamp(1, 16) as u32;
+                pitch += steps[(voice.age / speed) as usize % steps.len()] * 256;
+            }
+            let (rate, depth) = ((modulation.vibrato_rate & 0x0F) as u32, (modulation.vibrato_depth & 0x0F) as i32);
+            let delay = (modulation.vibrato_delay & 0x0F) as u32 * VIBRATO_DELAY_TICKS;
+            if rate != 0 && depth != 0 && voice.age >= delay {
+                let phase = (voice.age - delay).wrapping_mul(rate * VIBRATO_PHASE_STEP);
+                pitch += triangle(phase) * depth * VIBRATO_DEPTH_STEP / 32768;
+            }
+            let freq = freq_register_fine(pitch);
+            let mut width = (patch.pulse_width & 0x0FFF) as i32;
+            let (rate, depth) = ((modulation.sweep_rate & 0x0F) as u32, (modulation.sweep_depth & 0x0F) as i32);
+            if rate != 0 && depth != 0 {
+                let phase = voice.age.wrapping_mul(rate * SWEEP_PHASE_STEP);
+                width = (width + triangle(phase) * depth * SWEEP_DEPTH_STEP / 32768).clamp(0, 0x0FFF);
+            }
+            let width = width as u16;
+            if patch.filtered {
+                routing |= 1 << i;
+            }
             regs[base] = freq as u8;
             regs[base + 1] = (freq >> 8) as u8;
             regs[base + 2] = width as u8;
@@ -329,7 +482,7 @@ impl Instrument {
         if self.patch.high_pass {
             mode |= MODE_HP;
         }
-        let routing = if mode != 0 { 0x07 } else { 0x00 };
+        let routing = if mode != 0 { routing } else { 0x00 };
         regs[0x15] = (cutoff & 0x07) as u8;
         regs[0x16] = (cutoff >> 3) as u8;
         regs[0x17] = (self.patch.resonance & 0x0F) << 4 | routing;
@@ -338,8 +491,10 @@ impl Instrument {
     }
 
     /// Enqueues the writes that bring the active chip to [Self::targets], at the cycle it
-    /// has reached. Within a voice the address order puts frequency before the gate.
-    fn flush(&mut self) {
+    /// has reached, and returns how many. Within a voice the address order puts frequency
+    /// before the gate.
+    fn flush(&mut self) -> usize {
+        let mut writes = 0;
         let targets = self.targets();
         let chip = &mut self.chips[self.active];
         let mut at = chip.runner.cycle();
@@ -350,6 +505,7 @@ impl Instrument {
                 let addr = voice * 7 + 4;
                 chip.runner.enqueue(at, addr as u8, CTRL_TEST);
                 chip.written[addr] = CTRL_TEST as u16;
+                writes += 1;
             }
             at += TEST_CYCLES;
         }
@@ -363,24 +519,38 @@ impl Instrument {
                     // written: off and on again in the same cycle is enough.
                     chip.runner.enqueue(at, addr as u8, value & !CTRL_GATE);
                     chip.written[addr] = (value & !CTRL_GATE) as u16;
+                    writes += 1;
                 }
                 voice.retrigger = false;
             }
             if chip.written[addr] != value as u16 {
                 chip.runner.enqueue(at, addr as u8, value);
                 chip.written[addr] = value as u16;
+                writes += 1;
             }
         }
+        writes
     }
 
     /// Renders the next `out.len()` mono samples. Changes made since the last call take
     /// effect at the first of them.
     pub fn render(&mut self, out: &mut [f32]) {
-        if out.is_empty() {
-            return;
+        // Clock in stretches that end at modulation ticks, so a tick lands on the same
+        // sample however the caller splits its blocks.
+        let mut done = 0;
+        while done < out.len() {
+            if self.to_tick == 0 {
+                self.to_tick = self.samples_per_tick;
+                for voice in &mut self.voices {
+                    voice.age = voice.age.saturating_add(1);
+                }
+            }
+            let n = (out.len() - done).min(self.to_tick as usize);
+            self.flush();
+            self.chips[self.active].runner.process(&mut out[done..done + n]);
+            self.to_tick -= n as u32;
+            done += n;
         }
-        self.flush();
-        self.chips[self.active].runner.process(out);
         for sample in out {
             if self.level < self.level_target {
                 self.level = (self.level + self.level_step).min(self.level_target);
@@ -510,7 +680,7 @@ mod tests {
         render(&mut instrument, 64);
         let mut patch = Patch::default();
         for voice in &mut patch.voices {
-            *voice = VoicePatch { waveform: Waveform::Saw, tune: 7, pulse_width: 100, attack: 9, decay: 9, sustain: 3, release: 9 };
+            *voice = VoicePatch { waveform: Waveform::Saw, tune: 7, pulse_width: 100, attack: 9, decay: 9, sustain: 3, release: 9, filtered: true };
         }
         patch.cutoff = 2047;
         patch.resonance = 15;
@@ -520,8 +690,161 @@ mod tests {
         for note in [61, 65, 68] {
             instrument.note_on(note);
         }
-        instrument.flush();
-        let _ = MAX_WRITES_PER_RENDER; // the bound flush is written against
+        let writes = instrument.flush();
+        // Three test-bit writes, then every register: the reset left no gate up to drop.
+        assert_eq!(writes, VOICES + REGS);
+        assert!(writes <= MAX_WRITES_PER_RENDER);
         render(&mut instrument, 64);
+
+        // The other worst case: every voice retriggers while its gate is up, and every
+        // other register changes.
+        for voice in &mut patch.voices {
+            *voice = VoicePatch { waveform: Waveform::Triangle, tune: -5, pulse_width: 900, attack: 2, decay: 2, sustain: 9, release: 2, filtered: false };
+        }
+        patch.cutoff = 5;
+        patch.resonance = 1;
+        patch.high_pass = false;
+        patch.low_pass = true;
+        instrument.set_patch(&patch);
+        for note in [70, 74, 77] {
+            instrument.note_on(note);
+        }
+        let writes = instrument.flush();
+        assert!(writes > REGS - 2 && writes <= MAX_WRITES_PER_RENDER, "{writes}");
+        // Nothing left to say: a second flush writes nothing.
+        assert_eq!(instrument.flush(), 0);
+    }
+
+    #[test]
+    fn fine_pitch_agrees_with_the_note_table_and_the_formula() {
+        for note in 0..=106 {
+            assert_eq!(freq_register_fine(note * 256), freq_register(note));
+        }
+        for pitch in (24 * 256..100 * 256).step_by(37) {
+            let hz = 440.0 * 2f64.powf((pitch as f64 / 256.0 - 69.0) / 12.0);
+            let exact = hz * 16_777_216.0 / PAL_CLOCK_HZ as f64;
+            let got = freq_register_fine(pitch) as f64;
+            // Within a cent (0.058 %), plus the half step of rounding.
+            assert!((got - exact).abs() <= exact * 0.0006 + 0.51, "pitch {pitch}: {got} vs {exact}");
+        }
+    }
+
+    /// The registers after `ticks` modulation ticks of a held note 69 with `patch`.
+    fn registers_after(patch: &Patch, ticks: u32, bend: i32) -> [u8; REGS] {
+        let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+        instrument.set_patch(patch);
+        instrument.set_pitch_bend(bend);
+        instrument.note_on(69);
+        render(&mut instrument, (ticks * RATE / TICKS_PER_SECOND) as usize + 1);
+        instrument.targets()
+    }
+
+    fn freq_of(regs: &[u8; REGS]) -> u16 {
+        regs[0] as u16 | (regs[1] as u16) << 8
+    }
+
+    #[test]
+    fn pitch_bend_moves_by_the_bend_range() {
+        let mut patch = Patch::default();
+        assert_eq!(freq_of(&registers_after(&patch, 0, 0)), freq_register(69));
+        assert_eq!(freq_of(&registers_after(&patch, 0, -8192)), freq_register(67));
+        patch.bend_range = 12;
+        assert_eq!(freq_of(&registers_after(&patch, 0, -8192)), freq_register(57));
+        let up = freq_of(&registers_after(&patch, 0, 8191));
+        assert!(up > freq_register(80) && up <= freq_register(81));
+        // Changing the range rescales a bend that is already held.
+        let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+        instrument.set_pitch_bend(-8192);
+        instrument.note_on(69);
+        instrument.set_patch(&patch);
+        assert_eq!(freq_of(&instrument.targets()), freq_register(57));
+    }
+
+    #[test]
+    fn arpeggio_steps_through_the_chord() {
+        let mut patch = Patch::default();
+        patch.modulation.arp = Arp::Minor;
+        patch.modulation.arp_speed = 2;
+        let notes: Vec<u16> = (0..8).map(|tick| freq_of(&registers_after(&patch, tick, 0))).collect();
+        let (a, c, e) = (freq_register(69), freq_register(72), freq_register(76));
+        assert_eq!(notes, [a, a, c, c, e, e, a, a]);
+    }
+
+    #[test]
+    fn vibrato_waits_for_its_delay_then_swings_both_ways() {
+        let mut patch = Patch::default();
+        patch.modulation.vibrato_rate = 6;
+        patch.modulation.vibrato_depth = 15;
+        patch.modulation.vibrato_delay = 2;
+        let centre = freq_register(69);
+        for tick in 0..8 {
+            assert_eq!(freq_of(&registers_after(&patch, tick, 0)), centre, "tick {tick}");
+        }
+        let swing: Vec<u16> = (8..40).map(|tick| freq_of(&registers_after(&patch, tick, 0))).collect();
+        let (low, high) = (*swing.iter().min().unwrap(), *swing.iter().max().unwrap());
+        // Depth 15 is 120/256 semitone: 2.7 % each way, and never as far as a semitone.
+        assert!(high > centre + centre / 50 && high < freq_register(70), "{high}");
+        assert!(low < centre - centre / 50 && low > freq_register(68), "{low}");
+    }
+
+    #[test]
+    fn sweep_moves_the_pulse_width_and_stays_in_range() {
+        let mut patch = Patch::default();
+        patch.modulation.sweep_rate = 15;
+        patch.modulation.sweep_depth = 15;
+        let width = |regs: &[u8; REGS]| regs[2] as u16 | (regs[3] as u16) << 8;
+        let widths: Vec<u16> = (0..40).map(|tick| width(&registers_after(&patch, tick, 0))).collect();
+        assert_eq!(widths[0], 2048);
+        assert!(*widths.iter().max().unwrap() > 3500 && *widths.iter().min().unwrap() < 600);
+        // An off-centre width clamps at the register's ends.
+        patch.voices[0].pulse_width = 3900;
+        assert!((0..40).all(|tick| width(&registers_after(&patch, tick, 0)) <= 0x0FFF));
+        assert!((0..40).any(|tick| width(&registers_after(&patch, tick, 0)) == 0x0FFF));
+    }
+
+    #[test]
+    fn filter_routing_follows_each_voice() {
+        let mut patch = Patch::default();
+        let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+        assert_eq!(instrument.targets()[0x17] & 0x0F, 0, "no filter output selected");
+        patch.low_pass = true;
+        instrument.set_patch(&patch);
+        assert_eq!(instrument.targets()[0x17] & 0x0F, 0x07);
+        patch.voices[1].filtered = false;
+        instrument.set_patch(&patch);
+        assert_eq!(instrument.targets()[0x17] & 0x0F, 0x05);
+    }
+
+    #[test]
+    fn modulated_output_does_not_depend_on_block_size() {
+        let run = |block: usize| {
+            let mut instrument = Instrument::new(ChipModel::Mos6581, RATE);
+            let mut patch = Patch::default();
+            patch.modulation = Modulation { vibrato_rate: 7, vibrato_depth: 9, vibrato_delay: 1, sweep_rate: 9, sweep_depth: 8, arp: Arp::MajorOctave, arp_speed: 1 };
+            instrument.set_patch(&patch);
+            instrument.note_on(50);
+            let mut out = vec![0.0; 20_000];
+            let mut position = 0;
+            while position < out.len() {
+                let end = (position + block).min(out.len());
+                if position <= 9_000 && end > 9_000 && position != 9_000 {
+                    // Keep the bend on the same sample in every run.
+                    instrument.render(&mut out[position..9_000]);
+                    position = 9_000;
+                    continue;
+                }
+                if position == 9_000 {
+                    instrument.set_pitch_bend(3000);
+                }
+                instrument.render(&mut out[position..end]);
+                position = end;
+            }
+            out
+        };
+        let reference = run(20_000);
+        assert!(peak(&reference) > 0.05);
+        for block in [1, 13, 64, 959, 960, 961] {
+            assert!(run(block) == reference, "block {block}");
+        }
     }
 }

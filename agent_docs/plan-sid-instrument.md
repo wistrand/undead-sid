@@ -1366,11 +1366,12 @@ that conclusion as the invariant working.
 ## Open questions / risks
 
 - `crates/sid-instrument/` (added 2026-12-12, the engine of the VST3 plugin in the sibling
-  repository) has a static patch: one waveform, pulse width and ADSR per voice. It has no
-  per-frame modulation (pulse-width sweep, vibrato, arpeggio, waveform sequences), which
-  [research-sid-instruments.md](research-sid-instruments.md) found is what a SID instrument
-  is. Open: add a modulation layer there, and decide whether it reuses the register programs
-  of `crates/sid-player/src/patch.rs` or stays separate.
+  repository) has knob-style modulation shared by its three voices: vibrato, pulse-width
+  sweep and arpeggio, stepped 50 times a second, plus pitch bend and per-voice filter
+  routing. It stays separate from the register programs of `crates/sid-player/src/patch.rs`
+  (user, 2026-12-12). Open: per-tick waveform sequences (drums), which
+  [research-sid-instruments.md](research-sid-instruments.md) found in most real instruments;
+  they would need an optional step table and reopen the question of sharing `patch.rs`.
 - RoboCop 3's low-band residual: mostly capture-machine buzz, not a model fault (see
   "6581 on RoboCop 3: diagnosis" and "Measuring stick v2"). No longer an open model issue.
 - The 6581 personality: the cutoff curve is measured and the low-pass leak is fitted (see
