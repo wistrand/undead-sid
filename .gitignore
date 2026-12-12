@@ -12,6 +12,7 @@ crates/sid-core/sid_core.wasm
 *.mp3
 *.flac
 *.sid
+!docs/tunes/*.sid
 *.sidpatch
 *.regstream
 !crates/sid-core/fixtures/*.regstream

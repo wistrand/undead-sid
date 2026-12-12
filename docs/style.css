@@ -93,6 +93,8 @@ section li { margin-bottom: 6px; }
 .drop strong { color: var(--text); font-family: var(--mono); font-weight: 600; }
 .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .drop label { color: var(--accent-2); text-decoration: underline; cursor: pointer; }
+.drop .demos { margin-top: 10px; }
+.drop .demo { margin-left: 6px; }
 .drop input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 /* Every row of the player has a fixed height and never wraps, so loading a tune changes

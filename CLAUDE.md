@@ -75,7 +75,8 @@ permissive license at risk and cannot be undone by reverting a commit.
   binary.
 - The license is Apache-2.0 (`LICENSE`).
 - Never commit tune-derived data: `.sid` files, tune `.regstream` dumps, extracted
-  `.sidpatch` files, recordings. They encode copyrighted tunes.
+  `.sidpatch` files, recordings. They encode copyrighted tunes. The original tunes in
+  `docs/tunes/` are the exception.
 
 Technical rules.
 
@@ -111,7 +112,9 @@ Technical rules.
   restored with `stty`. Never add an audio or terminal crate for it without the user.
 - Register decoding for display lives in `crates/sid-player/src/view.rs`. The site's `player.js`
   still has its own copy; change both, or move the site onto the Rust one.
-- Never bundle tunes with the site. It plays files the visitor supplies.
+- Never bundle third-party tunes with the site. It plays files the visitor supplies. The
+  exception is `docs/tunes/`: original tunes written for this project (`clean_room.sid` is
+  the output of the `compose` example; copy it there again after changing the example).
 - Always bump `BUILD` in `docs/player.js` and the matching `?v=` on `player.js` and
   `style.css` in `docs/index.html` when the site's scripts or wasm change. A host that
   caches them otherwise pairs a new script with an old worklet or wasm.

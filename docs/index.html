@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>undead-sid: SID chip model and tune player</title>
 <meta name="description" content="MOS 6581/8580 chip model, 6502 core and .sid tune player in Rust. Plays .sid files in the browser.">
-<link rel="stylesheet" href="style.css?v=20261212b">
+<link rel="stylesheet" href="style.css?v=20261212c">
 </head>
 <body>
 
@@ -45,6 +45,10 @@
       <div class="drop">
         <input type="file" id="file" accept=".sid,.psid,.rsid">
         <label for="file">Choose a .sid file</label> or <strong>drop one here</strong>
+        <div class="demos">or play a demo:
+          <button class="demo" data-tune="tunes/clean_room.sid">Clean Room</button>
+          <button class="demo" data-tune="tunes/kite_circuit.sid">Kite Circuit</button>
+        </div>
       </div>
 
       <div class="meta" aria-live="polite">
@@ -93,7 +97,8 @@
     </div>
 
     <p class="hint">
-      No tunes are included. The
+      The two demos were written for this project: Clean Room by Claude Code with Claude
+      Fable 5.2, Kite Circuit by Codex with GPT-6. No other tunes are included. The
       <a href="https://www.hvsc.c64.org/">High Voltage SID Collection</a> has over 50,000.
       Space toggles playback and F toggles full screen. Changing the chip restarts the song.
     </p>
@@ -361,6 +366,6 @@ node scripts/serve.mjs                      # http://127.0.0.1:8000/</code></pre
   </div>
 </footer>
 
-<script src="player.js?v=20261212b" type="module"></script>
+<script src="player.js?v=20261212c" type="module"></script>
 </body>
 </html>

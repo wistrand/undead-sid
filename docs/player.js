@@ -13,7 +13,7 @@ const voices = [...document.querySelectorAll('.voice')].map((v) => ({
 
 // Changed whenever player.js, sid-worklet.js or sid_web.wasm change together, so a browser
 // or a host that caches them never pairs a new script with an old worklet or wasm.
-const BUILD = '20261212b';
+const BUILD = '20261212c';
 const PAL_CLOCK = 985248;
 const FRAME_BYTES = 37;      // per-frame record from the wasm; layout in crates/sid-web/src/lib.rs
 const DIGI_MIN_CHANGES = 8;  // volume changes in one play call that count as sample playback
@@ -346,6 +346,22 @@ async function openFile(f) {
   fileName = f.name;
   sid = await f.arrayBuffer();
   load(-1);
+}
+
+// The bundled demo tunes: written for this project, so they can be shipped.
+async function openDemo(path) {
+  try {
+    const r = await fetch(path + '?v=' + BUILD);
+    if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+    fileName = path.split('/').pop();
+    sid = await r.arrayBuffer();
+    load(-1);
+  } catch (e) {
+    setStatus('Cannot fetch ' + path + ': ' + e.message);
+  }
+}
+for (const b of document.querySelectorAll('button.demo')) {
+  b.addEventListener('click', () => { b.blur(); openDemo(b.dataset.tune); });
 }
 
 el.file.addEventListener('change', () => openFile(el.file.files[0]));
