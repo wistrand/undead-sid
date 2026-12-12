@@ -1,0 +1,27 @@
+# Clean-room MOS 6581/8580 (SID) chip model. Phase 0 of agent_docs/plan-sid-instrument.md:
+# the digital core (oscillators, noise LFSR, hard sync, ring mod, ADSR, register file),
+# native render only.
+#
+# Self-contained by design: zero dependencies and no GPL inputs (see the plan's ground
+# rules), which is what lets it carry a permissive license (Apache-2.0).
+[package]
+name = "sid-core"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Clean-room MOS 6581/8580 (SID) chip model: digital core, register-trace driven, headless-testable."
+publish = false
+
+# rlib for the native/backends path; cdylib so `cargo build -p sid-core --release
+# --target wasm32-unknown-unknown` (scripts/build-sid-wasm.sh) emits the shippable
+# client kernel (src/wasm_abi.rs).
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+
+# Dev-only (the SOASC harness example): the spectral metric, extracted to the specmetric
+# crate so the neural acceptance harness shares it (plan-neural-acceptance.md). Does not
+# touch the lib's zero-dependency shipped surface.
+[dev-dependencies]
+specmetric = { path = "../specmetric" }

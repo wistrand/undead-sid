@@ -1,0 +1,65 @@
+# Gotchas
+
+Non-obvious traps in the SID crates and the harness, with the symptom that reveals each.
+
+- **Never treat a CIA-speed tune's play rate as a load-time constant.** Players program
+  the CIA timer from the PLAY routine, not only from init (Galway's engines run at
+  200-250 Hz this way). The PSID player once read the latch a single time after init, so
+  every Wizball subsong ran at the 60 Hz default: audibly 3x slow, and every pairing and
+  measurement made against the recordings was void. `play_frame` re-samples the latch after
+  every call; anything consuming the player loops on `machine_time()`, never on a frame
+  count derived from the initial rate.
+
+- **A PSID rip may never set the volume.** A rip holds the music routine; in the original
+  program other code wrote `$D418`. Galway's Parallax never touches `$15`-`$18` and rendered
+  as pure silence (peak 0.000) while its SOASC recording is audible. The PSID host
+  therefore writes `PSID_DEFAULT_VOLUME` before init, as the first recorded write; a true
+  RSID gets no such write. Inferred from the recording, not from a spec: the capture rig
+  must do the same. Consequences: every PSID trace gained one leading write, so traces
+  cached in `.soasc/harness/` before this are one write short, and `verify-player.sh` may
+  show a `$18` state difference against siddump on tunes that never write it (unchecked).
+  Symptom to remember: a tune with normal gate and frequency writes and zero output.
+
+- **Only a tune that routes nearly everything through the filter shows the filter's
+  stopband.** With partial routing the unfiltered voices cover everything above the
+  cutoff, so a per-setting fit (`soasc_compare --tf`) reads a clean, low cutoff and any
+  test for level dependence comes back empty. The 6581's signal-dependent cutoff was
+  declared "not found" this way on Noisy Pillars and Cybernoid II, and Delta's recording
+  was filed as a suspect reference for a day, when Delta (85-100% routed) was the one
+  tune showing it. Check the "% of source power" column before trusting a null result.
+
+- **Never score a `_PSID` conversion against the recording of its original without
+  checking that it plays the same thing.** Four of the five in the manifest have the
+  sample playback stripped and score 7-16 dB, which reads as a model fault. They are
+  `deferred` in `scripts/soasc-manifest.tsv` and the harness skips deferred rows unless
+  `FORCE=1`.
+
+- **Always key a derived-data cache on everything that selects its content.** Two separate
+  caches in `scripts/soasc-harness.sh` each silently served the wrong tune: the trace cache
+  lacked the subsong (a subsong-0 trace impersonated Ghouls' subsong 1), and the decoded-wav
+  cache lacked the recording T-number (a 6.2 s jingle recording impersonated the 3.5 min
+  main theme, making every subsong "mismatch"). Symptom in both cases: measurements that
+  contradict the ears and resist every model-side fix. Before arguing about pairing, check
+  the reference's LENGTH and activity, and suspect the cache key. The caches live in
+  `.soasc/harness/`; a trace cached before a player change is stale, delete it.
+
+- **A sid-core change that touches runner state invalidates every consumer's snapshot.**
+  A consumer that compiles the crate twice (native reference chip, wasm kernel) ships
+  snapshots between the two builds. Symptom of a mismatch: the instrument goes silent, because the kernel rejects the snapshot on restore and waits for a usable one
+  forever. After changing `snap.rs` or what `SidRunner::snapshot`/`restore` carry, rebuild the wasm
+  (`./scripts/build-sid-wasm.sh`) and every native consumer together.
+
+- **Read the plan's "Measuring stick" sections before comparing two harness numbers.** The
+  acceptance ratios were re-based when three harness defects were fixed (same-window cross
+  pair, gain-matched mask, frame-rate buzz notch), and again when the model was given the
+  recording's noise floor. A ratio recorded under one stick is not comparable with one
+  under another; `STICK=v1`/`STICK=v2` reproduce the old ones.
+
+- **The WAV writer's clamp is not the chip.** The resonant filter can exceed full scale.
+  `render_trace` and `sid2wav` peak-normalize when the output would clip; a harness or test
+  that clamps instead measures clipping distortion the chip does not have.
+
+- **SOASC recordings carry the capture chain.** MP3 coding, the C64 board output path, and
+  the capture machines' frame-rate buzz are all in the reference. Compare through
+  `analog::OutputPath` and the band-log metric, never by raw waveform distance, and treat a
+  low-band residual as buzz until the debuzzed measurement says otherwise.

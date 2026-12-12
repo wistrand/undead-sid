@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Generate crates/sid-core/src/resample_tables.rs: the const FIR tables of the resampler in
+runner.rs. Pure stdlib; rerun and commit the output if a parameter changes.
+
+  python3 crates/sid-core/tools/gen_resample_tables.py > crates/sid-core/src/resample_tables.rs
+  python3 crates/sid-core/tools/gen_resample_tables.py --report     # stopband/passband numbers
+
+The tables are compile-time constants on purpose: the shipped kernel may not call libm
+(native-vs-wasm bit identity), so no sinc/window can be evaluated at runtime. They are
+f32 because the chip's output already is, and f32 lanes vectorize twice as wide.
+
+Stage 0: chip clock -> clock/PRE by averaging PRE=2 adjacent cycles (one add per cycle;
+         it halves the stage-1 work). Its null sits on clock/2, so the band that folds
+         onto 0..20 kHz there is down 24 dB or more, on top of the source's own rolloff
+         at ~470 kHz. This is the weakest link by design; the measured result is in
+         plan-sid-instrument.md.
+Stage 1: clock/PRE -> clock/D, an N1-tap Kaiser lowpass. Protects 0..20 kHz from the
+         images around multiples of clock/D.
+Stage 2: clock/D -> the output rate, a P-phase windowed sinc, linearly interpolated
+         between phases. Passband 20 kHz. Two tables, chosen by output rate, because
+         the tap count is set by the transition width and the stopband only has to
+         start where content would fold below 20 kHz:
+           NARROW (T=128): stopband from 24.1 kHz, for rates from 44.1 kHz.
+           WIDE   (T=64):  stopband from 28 kHz, for rates from 48 kHz. Half the work.
+"""
+import math, struct, sys
+
+CLOCK = 985248.0
+PRE = 2
+D, N1 = 8, 32
+P = 16
+FI = CLOCK / D
+PASS = 20000.0
+STOP1 = FI - PASS
+BETA1, BETA2 = 8.0, 6.9
+NARROW = dict(name="NARROW", T=128, stop=24100.0)
+WIDE = dict(name="WIDE", T=64, stop=28000.0, min_rate=48000)
+
+
+def i0(x):
+    s, t, k = 1.0, 1.0, 1
+    while t > 1e-18 * s:
+        t *= (x / (2 * k)) ** 2
+        s += t
+        k += 1
+    return s
+
+
+def kaiser(r, beta):  # r in [-1, 1]
+    return i0(beta * math.sqrt(1 - r * r)) / i0(beta) if abs(r) < 1 else 0.0
+
+
+def sinc(x):
+    return 1.0 if x == 0 else math.sin(math.pi * x) / (math.pi * x)
+
+
+def f32(x):
+    return struct.unpack('f', struct.pack('f', x))[0]
+
+
+def stage1():
+    fc = 0.5 * (PASS + STOP1) / (CLOCK / PRE)
+    c = (N1 - 1) / 2
+    h = [2 * fc * sinc(2 * fc * (k - c)) * kaiser((k - c) / (N1 / 2), BETA1) for k in range(N1)]
+    s = sum(h)
+    return [f32(x / s) for x in h]
+
+
+def g2(cfg, t):
+    fc = 0.5 * (PASS + cfg["stop"]) / FI
+    return 2 * fc * sinc(2 * fc * t) * kaiser(t / (cfg["T"] / 2), BETA2)
+
+
+def stage2(cfg):
+    """rows[p][k] weights intermediate sample i-1-k for a fractional position p/P."""
+    T, rows = cfg["T"], []
+    for p in range(P + 1):
+        row = [g2(cfg, k + 1 + p / P - T / 2) for k in range(T)]
+        s = sum(row)
+        rows.append([f32(x / s) for x in row])
+    return rows
+
+
+def resp(h, times, f):  # |H| of taps h located at `times` (seconds)
+    re = sum(c * math.cos(2 * math.pi * f * t) for c, t in zip(h, times))
+    im = sum(c * math.sin(2 * math.pi * f * t) for c, t in zip(h, times))
+    return math.hypot(re, im)
+
+
+def db(x):
+    return 20 * math.log10(max(x, 1e-12))
+
+
+def report():
+    h1 = stage1()
+    t1 = [k * PRE / CLOCK for k in range(N1)]
+    pb = [db(resp(h1, t1, f)) for f in range(0, 20001, 500)]
+    sb = max(db(resp(h1, t1, f)) for k in range(1, 5) for f in
+             [k * FI + d for d in range(-20000, 20001, 250)] if abs(f - CLOCK / PRE) > 20001)
+    print(f"stage1: passband {min(pb):+.4f}..{max(pb):+.4f} dB, worst image band {sb:.1f} dB")
+    for cfg in (NARROW, WIDE):
+        T, rows = cfg["T"], stage2(cfg)
+        worst_sb, pmin, pmax = -999.0, 9.0, -9.0
+        for p in range(P):
+            for u in (0.0, 0.25, 0.5, 0.75):
+                h = [a + (b - a) * u for a, b in zip(rows[p], rows[p + 1])]
+                tt = [-(k + 1 + (p + u) / P - T / 2) / FI for k in range(T)]
+                for f in range(0, 20001, 1000):
+                    v = db(resp(h, tt, f)); pmin = min(pmin, v); pmax = max(pmax, v)
+                for f in range(int(cfg["stop"]), int(FI / 2), 500):
+                    worst_sb = max(worst_sb, db(resp(h, tt, f)))
+        # Lerp error: a half-way lerped row vs the exact kernel at that offset.
+        err = 0.0
+        for p in range(P):
+            h = [0.5 * (a + b) for a, b in zip(rows[p], rows[p + 1])]
+            ex = [g2(cfg, k + 1 + (p + 0.5) / P - T / 2) for k in range(T)]
+            sx = sum(ex)
+            err = max(err, math.sqrt(sum((a - b / sx) ** 2 for a, b in zip(h, ex))))
+        print(f"stage2 {cfg['name']} lerp error, worst phase: {db(err):.1f} dB")
+        print(f"stage2 {cfg['name']} (P={P}, T={T}): passband {pmin:+.4f}..{pmax:+.4f} dB, "
+              f"worst stopband {worst_sb:.1f} dB from {cfg['stop']:.0f} Hz")
+
+
+def emit():
+    o = []
+    o.append("//! GENERATED by crates/sid-core/tools/gen_resample_tables.py -- do not edit by hand.")
+    o.append("//! Const FIR tables for the resampler in runner.rs (see the generator for the")
+    o.append("//! design). Constants, not runtime math: the shipped kernel may not call libm.")
+    o.append("")
+    o.append("/// Stage-0 pair averaging: chip cycles per stage-1 input sample.")
+    o.append(f"pub const PRE: u64 = {PRE};")
+    o.append("/// Chip cycles per intermediate (stage-1 output) sample.")
+    o.append(f"pub const D: u64 = {D};")
+    o.append("/// Stage-1 taps, over stage-0 samples.")
+    o.append(f"pub const N1: usize = {N1};")
+    o.append("/// Stage-2 phases per intermediate sample (each table holds P + 1 rows for the lerp).")
+    o.append(f"pub const P: u64 = {P};")
+    o.append("/// Stage-2 taps per phase: the narrow-transition table (any rate from 44.1 kHz).")
+    o.append(f"pub const T_NARROW: usize = {NARROW['T']};")
+    o.append("/// Stage-2 taps per phase: the wide-transition table (rates from WIDE_MIN_RATE).")
+    o.append(f"pub const T_WIDE: usize = {WIDE['T']};")
+    o.append(f"pub const WIDE_MIN_RATE: u32 = {WIDE['min_rate']};")
+    o.append("")
+    o.append("#[rustfmt::skip]")
+    o.append("pub static STAGE1: [f32; N1] = [")
+    h1 = stage1()
+    for i in range(0, N1, 4):
+        o.append("    " + " ".join(f"{x!r}," for x in h1[i:i + 4]))
+    o.append("];")
+    for cfg in (NARROW, WIDE):
+        T = cfg["T"]
+        # Rows are emitted REVERSED (entry n weights the n-th OLDEST history sample) so
+        # the runner's dot product walks history and table forward together.
+        rows = [r[::-1] for r in stage2(cfg)]
+        o.append("")
+        o.append("/// Rows are phases; entries are stored oldest-history-sample first.")
+        o.append("#[rustfmt::skip]")
+        o.append(f"pub static STAGE2_{cfg['name']}: [[f32; T_{cfg['name']}]; {P + 1}] = [")
+        for r in rows:
+            o.append("    [")
+            for i in range(0, T, 8):
+                o.append("        " + " ".join(f"{x!r}," for x in r[i:i + 8]))
+            o.append("    ],")
+        o.append("];")
+    print("\n".join(o))
+
+
+if __name__ == "__main__":
+    report() if "--report" in sys.argv else emit()

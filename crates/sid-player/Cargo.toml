@@ -1,0 +1,19 @@
+# The PSID player (agent_docs/plan-sid-instrument.md phase 3): our own 6502-driven tune
+# player. Flat 64 KB machine, PSID subset (no VIC, no banking, no KERNAL); RSID and
+# play-address-0 tunes are rejected. This is the backend's live, uncacheable program
+# state, and the trace generator that retires siddump from the validation harness.
+#
+# Own crate so both a host backend and the harness tooling use one implementation.
+# Depends only on the sibling clean-room crates; no GPL inputs (never any existing
+# player or emulator source; see CLAUDE.md "Invariants").
+[package]
+name = "sid-player"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "PSID subset player: 6502 core + SID-register trap bus + frame/CIA scheduler."
+publish = false
+
+[dependencies]
+mos6502 = { path = "../mos6502" }
+sid-core = { path = "../sid-core" }

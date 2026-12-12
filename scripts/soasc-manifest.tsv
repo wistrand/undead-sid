@@ -1,0 +1,78 @@
+# SOASC starter manifest (agent_docs/plan-sid-instrument.md, phase 2 harness).
+# Verified against the mirror 2026-07-13: every row's .sid file and its T001 recording
+# exist for all three chips (MOS6581R3, MOS6581R4, CSG8580R5) unless status says
+# otherwise. The phase-2 fetch script consumes this file and verifies hashes.
+#
+# Mirror layout: https://ftp.acc.umu.se/mirror/media/Oakvalley/soasc/hvsc/<release>/
+#   <MP3|FLAC|SID>/<hvsc_path>. Release 049 is the full base run (MP3 224 kbps mono
+#   44.1 kHz + SID files); FLAC exists only for later-release additions. Recording name:
+#   <stem>_T<subsong 3 digits>.sid_<chip>.mp3.
+# rec_stem: recording filename stem when it differs from the .sid stem (= otherwise).
+#   The _PSID rows pair a PSID conversion with the recording of its RSID original. That
+#   only works when the conversion drives the same register writes: true for Myth, FALSE
+#   for the other four (samples stripped), which are status=deferred. The harness refuses
+#   deferred rows.
+# categories: what the tune is expected to stress. HYPOTHESES from repertoire knowledge,
+#   except multispeed which is read from the PSID header CIA-speed bits; phase 2
+#   classifies definitively by scanning register traces (waveform-select combinations,
+#   filter activity, noise use) and corrects this column.
+# status: ok = use now; deferred = keep listed, out of scope for the v0 player
+#   (reason in notes).
+#
+# release	sid_path	subsong	rec_stem	categories	status	notes
+049	MUSICIANS/H/Hubbard_Rob/Commando.sid	1	=	pulse,noise	ok	fast pulse bass, Hubbard drum kit; 11 subsongs
+049	MUSICIANS/H/Hubbard_Rob/Monty_on_the_Run.sid	1	=	pulse,filter	ok	canonical benchmark tune
+049	MUSICIANS/H/Hubbard_Rob/Thing_on_a_Spring.sid	1	=	filter	ok	filter-bass workout
+049	MUSICIANS/H/Hubbard_Rob/International_Karate.sid	1	=	general	ok	single long melodic subsong
+049	MUSICIANS/H/Hubbard_Rob/Sanxion.sid	1	=	filter,pulse	ok	2 subsongs; T002 = loader
+049	MUSICIANS/H/Hubbard_Rob/Delta.sid	1	=	noise,pulse	ok	arp/trance texture, heavy drums; 13 subsongs
+049	MUSICIANS/H/Hubbard_Rob/Crazy_Comets.sid	1	=	noise,pulse	ok
+049	MUSICIANS/H/Hubbard_Rob/Warhawk.sid	1	=	noise	ok	drum-dominated
+049	MUSICIANS/H/Hubbard_Rob/Kentilla.sid	1	=	combined	ok	combined-waveform use is a hypothesis; verify by trace
+049	MUSICIANS/H/Hubbard_Rob/Nemesis_the_Warlock.sid	1	=	noise	ok
+049	MUSICIANS/G/Galway_Martin/Wizball.sid	4	=	multispeed	ok	all 9 CIA-timed AND the engine reprograms the CIA rate DURING PLAY (~200-250 Hz; live rate tracking required, else 3x slow). T-numbering IS subsong+1 after all: T001 = 6.2 s title jingle = subsong 0 (ratio 0.45), T004 = the 3.5 min main theme = subsong 3 (ratio 0.49). The earlier pairing chaos was the tempo bug plus a harness wav-cache bug (decoded wav not keyed on T-number, so the T001 jingle impersonated T004)
+049	MUSICIANS/G/Galway_Martin/Comic_Bakery.sid	1	=	pulse	ok	PWM showcase
+049	MUSICIANS/G/Galway_Martin/Green_Beret.sid	1	=	pulse,noise	ok	PWM + big toms
+049	MUSICIANS/G/Galway_Martin/Parallax.sid	1	=	filter	ok	long-form Galway
+049	MUSICIANS/G/Galway_Martin/Rambo_First_Blood_Part_II.sid	1	=	general	ok
+049	MUSICIANS/G/Galway_Martin/Arkanoid_PSID.sid	1	Arkanoid	noise,pulse	deferred	NOT SCOREABLE: the conversion has the samples stripped, the recording is of the original; score Arkanoid.sid. PSID conversion; recording is the RSID original
+049	MUSICIANS/G/Galway_Martin/Times_of_Lore.sid	1	=	multispeed	deferred	header says NTSC; NTSC clock is phase 5
+049	MUSICIANS/T/Tel_Jeroen/Cybernoid_II.sid	1	=	pulse,filter	ok	Tel showpiece, sync/PWM effects
+049	MUSICIANS/T/Tel_Jeroen/Hawkeye.sid	1	=	pulse,noise	ok
+049	MUSICIANS/T/Tel_Jeroen/Noisy_Pillars.sid	1	=	noise	ok
+049	MUSICIANS/T/Tel_Jeroen/Supremacy.sid	1	=	filter	ok	late Tel, 8580-era production; header clock unset (assume PAL)
+049	MUSICIANS/T/Tel_Jeroen/RoboCop_3.sid	1	=	general	ok	8580-era; 17 subsongs
+049	MUSICIANS/T/Tel_Jeroen/Turbo_Outrun_PSID.sid	1	Turbo_Outrun	general	deferred	NOT SCOREABLE: the conversion has the samples stripped, the recording is of the original; score Turbo_Outrun.sid. 8580-era; PSID conversion of RSID original
+049	MUSICIANS/T/Tel_Jeroen/Myth_PSID.sid	1	Myth	noise,pulse	ok	PSID conversion of RSID original
+049	MUSICIANS/F/Follin_Tim/Ghouls_n_Ghosts.sid	2	=	combined	ok	combined-waveform hypothesis; T002 is the long main tune
+049	MUSICIANS/F/Follin_Tim/Bionic_Commando.sid	1	=	combined	ok	combined-waveform hypothesis
+049	MUSICIANS/H/Huelsbeck_Chris/Katakis.sid	1	=	general	ok	34 subsongs
+049	MUSICIANS/H/Huelsbeck_Chris/Great_Giana_Sisters_PSID.sid	1	Great_Giana_Sisters	general	deferred	NOT SCOREABLE: the conversion has the samples stripped, the recording is of the original; score Great_Giana_Sisters.sid. PSID conversion of RSID original
+049	MUSICIANS/H/Huelsbeck_Chris/To_Be_on_Top_PSID.sid	1	To_Be_on_Top	multispeed	deferred	NOT SCOREABLE: the conversion has the samples stripped, the recording is of the original; score To_Be_on_Top.sid. 1 of 19 subsongs CIA-timed (header); pick that subsong in phase 2
+049	MUSICIANS/O/Ouwehand_Reyn/Last_Ninja_3.sid	1	=	filter	ok	8580-era
+049	MUSICIANS/O/Ouwehand_Reyn/Flimbos_Quest.sid	1	=	general	deferred	PSID play=$0000: tune installs its own IRQ handler; needs more than the minimal PSID scheduler
+# RSID originals of the _PSID rows above (added 2026-12-11 for the phase-5 RSID host and
+# digi playback). Their recordings are the ones the _PSID rows already fetch. Paths follow
+# the HVSC convention (X.sid beside X_PSID.sid); all five fetched on 2026-12-11. Measured
+# the same day: four of the five _PSID conversions are stripped of their samples and score
+# 7-16 dB against these recordings where the originals score 2.6-5.7, so the ASSUMPTION
+# in the header above is false for them. Score the originals.
+049	MUSICIANS/G/Galway_Martin/Arkanoid.sid	1	=	digi	ok	RSID original; needs the RSID host
+049	MUSICIANS/T/Tel_Jeroen/Turbo_Outrun.sid	1	=	digi	ok	RSID original; needs the RSID host
+049	MUSICIANS/T/Tel_Jeroen/Myth.sid	1	=	digi	ok	RSID original; needs the RSID host
+049	MUSICIANS/H/Huelsbeck_Chris/Great_Giana_Sisters.sid	1	=	digi	ok	RSID original; needs the RSID host
+049	MUSICIANS/H/Huelsbeck_Chris/To_Be_on_Top.sid	1	=	digi	ok	RSID original; needs the RSID host
+# Coverage-sweep spot checks (2026-12-11): three tunes that needed undocumented opcodes,
+# one pure-sample tune (no gate writes at all) and one RSID without samples.
+049	MUSICIANS/G/Galway_Martin/Combat_School.sid	1	=	digi,illegal	ok	RSID; NOP abs,X used as a skip
+049	MUSICIANS/D/Daglish_Ben/Stairway_to_Heaven.sid	1	=	illegal	ok	PSID with play 0 (RSID host); ANC #imm
+049	MUSICIANS/D/Daglish_Ben/William_Wobbler.sid	1	=	illegal	ok	PSID host; ANC #imm
+049	MUSICIANS/T/Tel_Jeroen/Savage.sid	1	=	digi	ok	RSID; samples only in the first 20 s
+049	MUSICIANS/H/Hubbard_Rob/Mega_Apocalypse.sid	1	=	general	ok	RSID without volume samples
+# Demo-scene sweep spot checks (2026-12-12).
+049	DEMOS/A-F/Digi_Freaks_Digi.sid	1	=	digi	ok	RSID; IRQ handler leaves through $EA7B
+049	MUSICIANS/M/Mahoney/Digi_Demo_19.sid	1	=	digi	ok	RSID sample player
+049	MUSICIANS/L/Laxity/2000_A_D.sid	1	=	general	ok	PSID host, scene player
+049	MUSICIANS/S/SounDemoN/CiaTno.sid	1	=	general	ok	PSID host, CIA-timed multispeed
+049	MUSICIANS/M/Mitch_and_Dane/Dazzler.sid	1	=	general	ok	PSID host
+049	DEMOS/A-F/Byterapers_Introsound.sid	1	=	general	ok	one-shot sustained drone; harness cannot score it yet

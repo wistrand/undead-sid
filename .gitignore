@@ -1,0 +1,17 @@
+/target
+/.claude
+/tmp
+.soasc
+__pycache__/
+crates/mos6502/testdata/
+crates/sid-core/sid_core.wasm
+
+# Tune-derived data is never committed (CLAUDE.md "Invariants"). The hand-authored
+# fixture traces are the one exception.
+*.wav
+*.mp3
+*.flac
+*.sid
+*.sidpatch
+*.regstream
+!crates/sid-core/fixtures/*.regstream

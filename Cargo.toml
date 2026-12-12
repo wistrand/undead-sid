@@ -1,0 +1,9 @@
+# undead-sid: SID chip model, 6502 core, and tune player.
+# A virtual workspace (no root package): every crate is a member and builds on its own.
+# No crate has an external dependency, so there is nothing to fetch.
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[profile.release]
+opt-level = 3

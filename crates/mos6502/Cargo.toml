@@ -1,0 +1,18 @@
+# Fresh NMOS 6502 CPU core: phase-3 groundwork for the SID plan's backend player
+# (agent_docs/plan-sid-instrument.md). Implemented from the public instruction-set
+# documentation; no existing player or emulator source consulted (a CPU core is fair
+# game to implement fresh, per the plan).
+#
+# Zero dependencies, like sid-core, so a permissive license stays possible. The Klaus
+# Dormann functional test suite used as the acceptance test is GPL-3.0: it is fetched by
+# the user-run scripts/fetch-dormann.sh into crates/mos6502/testdata/ (gitignored), executed as
+# TEST DATA only, and never vendored or shipped.
+[package]
+name = "mos6502"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "NMOS 6502 CPU core (documented opcodes, decimal mode, cycle counts), headless-testable."
+publish = false
+
+[dependencies]

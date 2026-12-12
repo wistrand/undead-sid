@@ -1,0 +1,488 @@
+//! The chip: register file, three voices, per-cycle clocking, the shared multimode
+//! filter (phase 2, see filter.rs), and output mixing. Remaining analog gaps: the 6581
+//! DAC ladders (phase-3 personality work; the 8580's DACs are near-ideal, so linear IS
+//! faithful for the first target) and the 6581 filter curve.
+
+use crate::envelope::Envelope;
+use crate::filter::{Filter, FilterParams};
+use crate::oscillator::Oscillator;
+
+/// PAL C64 phi-2 clock. All trace cycle timestamps are in this clock domain.
+pub const PAL_CLOCK_HZ: u32 = 985_248;
+
+/// Chip revision. The phase-0 digital core is identical for both; the enum exists now so
+/// the register/analog differences (phase 2) land as data, not as API churn.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChipModel {
+    Mos6581,
+    Mos8580,
+}
+
+/// Voice i is hard-synced and ring-modulated by voice SYNC_SRC[i] (datasheet: osc1 by
+/// osc3, osc2 by osc1, osc3 by osc2; 0-indexed here).
+const SYNC_SRC: [usize; 3] = [2, 0, 1];
+
+/// DC level at the mixer, in units of the three-voice full-scale sum, that the master
+/// volume ($18 low nibble) scales along with the music. It is what makes volume-register
+/// sample playback ("digis") audible: with every voice silent, a 4-bit stream written
+/// to $18 comes out as `VOLUME_DC * nibble / 15`.
+///
+/// MEASURED on the SOASC recordings (2026-12-11) from the step the output takes when a
+/// tune's init writes volume 15: +0.62..+0.69 of full scale on the MOS6581R4 captures
+/// against -0.04..-0.06 on the CSG8580R5 ones, converted to model units through the
+/// gain match on filterless Commando (Delta agrees on the 8580: -0.073). So a 6581 digi
+/// is about 20 dB louder than an 8580 one, and the offset is larger than the music.
+/// The sign is the recordings' polarity, which is not known to be the chip pin's.
+/// NOT measured: whether the filter mode bits add their own offset (RoboCop 3's step on
+/// the 6581 is larger than the others'), and any per-voice offset.
+const VOLUME_DC_6581: f64 = 0.9;
+const VOLUME_DC_8580: f64 = -0.08;
+
+/// The audio output's AC coupling as a one-pole high-pass, per chip cycle. Corner
+/// MEASURED from the same volume-on steps: they decay as a single exponential with
+/// tau 19.5-27 ms on both chips (5.9-8.2 Hz; 6.5 Hz taken), which is the whole capture
+/// chain, not the board alone. It lives in the chip, not the renderer, because the DC
+/// term above must never reach a consumer uncoupled, and because chip state rides the
+/// snapshot (a keyframe resync stays exact). `2*pi*f/clock`: the one-pole coefficient
+/// to first order, exact enough at 4e-5 and free of libm.
+/// Optional broadband noise floor ("hiss"), OFF by default: the per-cycle peak of a
+/// uniform white source added to the output after the volume stage. MEASURED from the
+/// SOASC MOS6581R4 captures' lead-in (2026-12-11): with the frame-rate buzz lines
+/// removed the floor is close to white (+2.5 dB/octave in octave bands) at about
+/// -61 dBFS over the audio band, which is -57.5 dBFS in model units through the gain
+/// match; spread over the chip rate that is a per-cycle peak of 0.0109. It is what the
+/// real recordings have between a dark tune's notes (the model alone is silent there).
+/// The 8580 captures idle 14 dB lower, but that figure includes their buzz: INFERRED,
+/// not separately measured. Whether the hiss follows the volume register is unknown;
+/// it is modeled as constant. Enable with [Sid::set_noise_floor].
+pub const NOISE_FLOOR_6581: f64 = 0.0109;
+pub const NOISE_FLOOR_8580: f64 = 0.0022;
+
+const AC_W: f64 = core::f64::consts::TAU * 6.5 / PAL_CLOCK_HZ as f64;
+
+pub struct Sid {
+    pub model: ChipModel,
+    osc: [Oscillator; 3],
+    env: [Envelope; 3],
+    filter: Filter,
+    fc: u16,       // 11-bit filter cutoff
+    res_filt: u8,  // $17 resonance (high nibble) / voice routing (low bits)
+    mode_vol: u8,  // $18 filter mode + 3OFF + master volume
+    last_bus: u8,  // last value written to any register (write-only-register readback)
+    out: f32,      // mixed output of the last clocked cycle
+    vol_dc: f64,   // mixer DC the volume register scales (model constant; see VOLUME_DC_*)
+    ac: f64,       // output coupling capacitor state (the DC the high-pass has absorbed)
+    hiss: f64,     // noise-floor peak per cycle; 0 = off (not serialized, like filter overrides)
+    hiss_rng: u32, // xorshift32 state, stepped only while the floor is on (serialized)
+}
+
+const HISS_SEED: u32 = 0x2545_F491;
+
+fn volume_dc(model: ChipModel) -> f64 {
+    match model {
+        ChipModel::Mos6581 => VOLUME_DC_6581,
+        ChipModel::Mos8580 => VOLUME_DC_8580,
+    }
+}
+
+impl Sid {
+    pub fn new(model: ChipModel) -> Self {
+        let params = match model {
+            ChipModel::Mos6581 => FilterParams::mos6581(),
+            ChipModel::Mos8580 => FilterParams::mos8580(),
+        };
+        Self {
+            model,
+            osc: [Oscillator::new(), Oscillator::new(), Oscillator::new()],
+            env: [Envelope::new(), Envelope::new(), Envelope::new()],
+            filter: Filter::new(params),
+            fc: 0,
+            res_filt: 0,
+            mode_vol: 0,
+            last_bus: 0,
+            out: 0.0,
+            vol_dc: volume_dc(model),
+            ac: 0.0,
+            hiss: 0.0,
+            hiss_rng: HISS_SEED,
+        }
+    }
+
+    /// Write a register ($D400-relative address, masked to 5 bits).
+    pub fn write(&mut self, addr: u8, val: u8) {
+        let addr = addr & 0x1F;
+        self.last_bus = val;
+        match addr {
+            0x00..=0x14 => {
+                let v = (addr / 7) as usize;
+                match addr % 7 {
+                    0 => self.osc[v].freq = (self.osc[v].freq & 0xFF00) | val as u16,
+                    1 => self.osc[v].freq = (self.osc[v].freq & 0x00FF) | ((val as u16) << 8),
+                    2 => self.osc[v].pw = (self.osc[v].pw & 0x0F00) | val as u16,
+                    3 => self.osc[v].pw = (self.osc[v].pw & 0x00FF) | (((val & 0x0F) as u16) << 8),
+                    4 => {
+                        self.osc[v].set_ctrl(val);
+                        self.env[v].set_gate(val & 0x01 != 0);
+                    }
+                    5 => self.env[v].set_ad(val),
+                    _ => self.env[v].set_sr(val),
+                }
+            }
+            0x15 => self.fc = (self.fc & 0x7F8) | (val & 0x07) as u16,
+            0x16 => self.fc = (self.fc & 0x007) | ((val as u16) << 3),
+            0x17 => self.res_filt = val,
+            0x18 => self.mode_vol = val,
+            _ => {} // $19-$1C are read-only, $1D-$1F unconnected
+        }
+    }
+
+    /// Read a register. Write-only registers return the last value written to any
+    /// register (the real bus holds it; the slow decay is not modeled). Pots are
+    /// unconnected: $FF.
+    pub fn read(&self, addr: u8) -> u8 {
+        match addr & 0x1F {
+            0x19 | 0x1A => 0xFF,
+            0x1B => (self.osc[2].output() >> 4) as u8,
+            0x1C => self.env[2].value(),
+            _ => self.last_bus,
+        }
+    }
+
+    /// Advance one chip cycle.
+    pub fn clock(&mut self) {
+        for o in &mut self.osc {
+            o.tick();
+        }
+        // Hard sync: edges are evaluated on the post-add values, before any resets are
+        // applied (a same-cycle chain of syncs is a die corner not modeled in phase 0).
+        let rose = [self.osc[0].msb_rose(), self.osc[1].msb_rose(), self.osc[2].msb_rose()];
+        for i in 0..3 {
+            if self.osc[i].sync_enabled() && rose[SYNC_SRC[i]] {
+                self.osc[i].sync_reset();
+            }
+        }
+        for o in &mut self.osc {
+            o.tick_noise();
+        }
+        let msb = [self.osc[0].msb(), self.osc[1].msb(), self.osc[2].msb()];
+        for i in 0..3 {
+            self.osc[i].update_output(msb[SYNC_SRC[i]]);
+        }
+        for i in 0..3 {
+            self.env[i].clock(self.osc[i].ctrl & 0x08 != 0);
+        }
+
+        // Mix: each voice routes to the filter (its $17 bit) or the direct path. 3OFF
+        // ($18 bit 7) mutes voice 3 only when it is NOT filter-routed (the documented
+        // semantics). The filter state advances every cycle regardless of taps.
+        let mut direct = 0i64;
+        let mut routed = 0i64;
+        for i in 0..3 {
+            let v = (self.osc[i].output() as i64 - 0x800) * self.env[i].value() as i64;
+            if self.res_filt & (1 << i) != 0 {
+                routed += v;
+            } else if !(i == 2 && self.mode_vol & 0x80 != 0) {
+                direct += v;
+            }
+        }
+        let filtered = self.filter.clock(routed as f64, self.fc, self.res_filt >> 4, self.mode_vol);
+        let vol = (self.mode_vol & 0x0F) as f64 / 15.0;
+        let raw = ((direct as f64 + filtered) / (3.0 * 2048.0 * 255.0) + self.vol_dc) * vol;
+        self.ac += AC_W * (raw - self.ac);
+        let mut out = raw - self.ac;
+        if self.hiss != 0.0 {
+            // xorshift32: integer-only, so native and wasm agree bit for bit.
+            let mut x = self.hiss_rng;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            self.hiss_rng = x;
+            out += self.hiss * (x as i32 as f64 * (1.0 / 2_147_483_648.0));
+        }
+        self.out = out as f32;
+    }
+
+    /// Mixed output of the last clocked cycle, in [-1, 1] nominal (the filter's
+    /// resonance can peak slightly above; the renderer clamps at the WAV boundary).
+    pub fn output(&self) -> f32 {
+        self.out
+    }
+
+    /// Override the filter parameter set (the SOASC fit sweeps these; a fitted set is
+    /// a chip personality).
+    pub fn set_filter_params(&mut self, params: FilterParams) {
+        self.filter.set_params(params);
+    }
+
+    /// Override the mixer DC the volume register scales (harness sweeps; 0 restores the
+    /// pre-2026-12-11 chip, on which volume-register samples are inaudible). Like the
+    /// filter params, an override is not serialized.
+    pub fn set_volume_dc(&mut self, dc: f64) {
+        self.vol_dc = dc;
+    }
+
+    /// Turn the optional noise floor on (`peak` per cycle; see [NOISE_FLOOR_6581]) or
+    /// off (0, the default). Both ends of a split must agree on it: the level is a
+    /// construction-time choice and is not carried in the snapshot, only the generator
+    /// state is.
+    pub fn set_noise_floor(&mut self, peak: f64) {
+        self.hiss = peak;
+    }
+
+    /// The measured floor for this chip model.
+    pub fn default_noise_floor(&self) -> f64 {
+        match self.model {
+            ChipModel::Mos6581 => NOISE_FLOOR_6581,
+            ChipModel::Mos8580 => NOISE_FLOOR_8580,
+        }
+    }
+
+    /// Set all three envelopes' free-running rate-counter phase (the power-on initial
+    /// condition; see [crate::envelope::Envelope::set_rate_phase]).
+    pub fn set_env_phase(&mut self, phase: u16) {
+        for e in &mut self.env {
+            e.set_rate_phase(phase);
+        }
+    }
+
+    /// Fixed-layout full-chip state serialization, for the runner snapshot. Bit-exact:
+    /// a loaded chip continues identically to the one that was saved.
+    pub(crate) fn save(&self, out: &mut Vec<u8>) {
+        out.push(match self.model {
+            ChipModel::Mos6581 => 1,
+            ChipModel::Mos8580 => 2,
+        });
+        for o in &self.osc {
+            o.save(out);
+        }
+        for e in &self.env {
+            e.save(out);
+        }
+        self.filter.save(out);
+        out.extend_from_slice(&self.fc.to_le_bytes());
+        out.push(self.res_filt);
+        out.push(self.mode_vol);
+        out.push(self.last_bus);
+        out.extend_from_slice(&self.ac.to_bits().to_le_bytes());
+        out.extend_from_slice(&self.hiss_rng.to_le_bytes());
+    }
+
+    pub(crate) fn load(&mut self, r: &mut crate::snap::Reader) -> Option<()> {
+        self.model = match r.u8()? {
+            1 => ChipModel::Mos6581,
+            2 => ChipModel::Mos8580,
+            _ => return None,
+        };
+        // Re-establish the filter personality from the restored model. Filter::load carries
+        // only the integrator state (lp/bp), so without this a snapshot restored into a
+        // runner constructed for the OTHER model (e.g. wasm `ev_reset(8580)` then a 6581
+        // `ev_state_load`) would keep the wrong FilterParams and diverge from the reference.
+        // NOTE: a custom set_filter_params override is NOT serialized -- snapshots capture
+        // model + that model's default params; the fitted-personality harness path does not
+        // snapshot over the wire, so default params are always the correct restore target.
+        self.filter.set_params(match self.model {
+            ChipModel::Mos6581 => FilterParams::mos6581(),
+            ChipModel::Mos8580 => FilterParams::mos8580(),
+        });
+        for o in &mut self.osc {
+            o.load(r)?;
+        }
+        for e in &mut self.env {
+            e.load(r)?;
+        }
+        self.filter.load(r)?;
+        self.fc = r.u16()? & 0x7FF;
+        self.res_filt = r.u8()?;
+        self.mode_vol = r.u8()?;
+        self.last_bus = r.u8()?;
+        // Same guard as the filter integrators: a non-finite value would never decay.
+        self.ac = r.f64().filter(|v| v.is_finite())?;
+        self.vol_dc = volume_dc(self.model);
+        // A zero state would stall xorshift: treat it as a corrupt snapshot.
+        self.hiss_rng = r.u32().filter(|v| *v != 0)?;
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oscillator::{CTRL_GATE, CTRL_SAW, CTRL_SYNC};
+
+    /// Peak-to-peak output of a 4-bit square written to the volume register with every
+    /// voice silent (a 1 kHz "digi"), after the volume-on step has settled.
+    fn digi_swing(model: ChipModel) -> f32 {
+        let mut sid = Sid::new(model);
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for c in 0..PAL_CLOCK_HZ as u64 / 2 {
+            if c % 492 == 0 {
+                sid.write(0x18, if (c / 492) % 2 == 0 { 0x0F } else { 0x00 });
+            }
+            sid.clock();
+            if c > PAL_CLOCK_HZ as u64 / 4 {
+                lo = lo.min(sid.output());
+                hi = hi.max(sid.output());
+            }
+        }
+        hi - lo
+    }
+
+    #[test]
+    fn volume_register_samples_are_audible_and_louder_on_the_6581() {
+        let (old, new) = (digi_swing(ChipModel::Mos6581), digi_swing(ChipModel::Mos8580));
+        assert!((0.8..=1.0).contains(&old), "6581 digi swing {old}");
+        assert!((0.06..=0.1).contains(&new), "8580 digi swing {new}");
+    }
+
+    #[test]
+    fn noise_floor_is_off_by_default_and_at_the_measured_level_when_on() {
+        // Off: volume up, nothing playing, settles to exact silence.
+        let mut sid = Sid::new(ChipModel::Mos6581);
+        sid.write(0x18, 0x0F);
+        for _ in 0..PAL_CLOCK_HZ {
+            sid.clock();
+        }
+        assert!(sid.output().abs() < 1e-6, "floor must be off by default: {}", sid.output());
+        // On: a uniform source of peak p has rms p / sqrt(3).
+        let peak = sid.default_noise_floor();
+        sid.set_noise_floor(peak);
+        let (mut sum, n) = (0.0f64, 200_000);
+        for _ in 0..n {
+            sid.clock();
+            sum += (sid.output() as f64).powi(2);
+        }
+        let rms = (sum / n as f64).sqrt();
+        assert!((rms / (peak / 3f64.sqrt()) - 1.0).abs() < 0.03, "rms {rms} for peak {peak}");
+    }
+
+    #[test]
+    fn volume_dc_is_ac_coupled_away() {
+        // Volume on, nothing playing: a step that decays (tau ~25 ms) to silence.
+        let mut sid = Sid::new(ChipModel::Mos6581);
+        sid.write(0x18, 0x0F);
+        sid.clock();
+        assert!(sid.output() > 0.8, "step {}", sid.output());
+        for _ in 0..PAL_CLOCK_HZ / 2 {
+            sid.clock();
+        }
+        assert!(sid.output().abs() < 1e-4, "residual {}", sid.output());
+        // Volume 0 is exact silence, as before.
+        let mut sid = Sid::new(ChipModel::Mos6581);
+        for _ in 0..1000 {
+            sid.clock();
+            assert_eq!(sid.output(), 0.0);
+        }
+    }
+
+    #[test]
+    fn register_decode_and_readback() {
+        let mut sid = Sid::new(ChipModel::Mos8580);
+        sid.write(0x00, 0x34); // voice 1 freq lo
+        sid.write(0x01, 0x12); // voice 1 freq hi
+        sid.write(0x0A, 0xFF); // voice 2 pw hi: only low nibble sticks
+        assert_eq!(sid.osc[0].freq, 0x1234);
+        assert_eq!(sid.osc[1].pw, 0x0F00);
+        // Pots are unconnected.
+        assert_eq!(sid.read(0x19), 0xFF);
+        assert_eq!(sid.read(0x1A), 0xFF);
+        // Write-only registers read back the last bus value.
+        sid.write(0x18, 0x0F);
+        assert_eq!(sid.read(0x00), 0x0F);
+    }
+
+    #[test]
+    fn osc3_and_env3_readback_track_voice_3() {
+        let mut sid = Sid::new(ChipModel::Mos8580);
+        sid.write(0x0E, 0x00); // voice 3 freq
+        sid.write(0x0F, 0x40);
+        sid.write(0x13, 0x00); // attack 0
+        sid.write(0x14, 0xF0);
+        sid.write(0x12, CTRL_SAW | CTRL_GATE);
+        let mut osc3_seen = std::collections::HashSet::new();
+        for _ in 0..2000 {
+            sid.clock();
+            osc3_seen.insert(sid.read(0x1B));
+        }
+        assert!(osc3_seen.len() > 10, "OSC3 must sweep as the saw runs");
+        assert!(sid.read(0x1C) > 0, "ENV3 must rise during attack");
+    }
+
+    #[test]
+    fn hard_sync_resets_slave_phase() {
+        let mut sid = Sid::new(ChipModel::Mos8580);
+        // Voice 2 is synced by voice 1. Give the master a much higher rate so its MSB
+        // rise forcibly restarts the slave well before the slave's own wrap.
+        sid.write(0x00, 0x00);
+        sid.write(0x01, 0x80); // master freq 0x8000: wraps (MSB rise) every 512 cycles
+        sid.write(0x07, 0x10);
+        sid.write(0x08, 0x00); // slave: slow (0x0010)
+        sid.write(0x0B, CTRL_SAW | CTRL_SYNC | CTRL_GATE);
+        let mut max_slave_acc = 0u32;
+        for _ in 0..200_000 {
+            sid.clock();
+            max_slave_acc = max_slave_acc.max(sid.osc[1].acc);
+        }
+        // Master wraps every 2^24/0x8000 = 512 cycles; the slave accumulates at most
+        // 512 * 0x10 = 0x2000 before being reset.
+        assert!(
+            max_slave_acc <= 0x2000,
+            "slave accumulator {max_slave_acc:#x} escaped the sync reset"
+        );
+        // Control: without sync the slave runs free past that bound.
+        let mut free = Sid::new(ChipModel::Mos8580);
+        free.write(0x07, 0x10);
+        free.write(0x08, 0x00);
+        free.write(0x0B, CTRL_SAW | CTRL_GATE);
+        for _ in 0..200_000 {
+            free.clock();
+        }
+        assert!(free.osc[1].acc > 0x2000);
+    }
+
+    /// Two voices (1 and 3) on the same saw program, run to the same cycle with and
+    /// without 3OFF: the chip is deterministic, so the runs differ only in the mix.
+    #[test]
+    fn three_off_mutes_voice_3_only() {
+        let run = |mode_vol: u8| {
+            let mut sid = Sid::new(ChipModel::Mos8580);
+            sid.write(0x18, mode_vol);
+            for base in [0x00u8, 0x0E] {
+                sid.write(base, 0x00);
+                sid.write(base + 1, 0x20);
+                sid.write(base + 5, 0x00);
+                sid.write(base + 6, 0xF0);
+                sid.write(base + 4, CTRL_SAW | CTRL_GATE);
+            }
+            for _ in 0..50_000 {
+                sid.clock();
+            }
+            sid.output().abs()
+        };
+        let both = run(0x0F);
+        let one = run(0x8F); // 3OFF set
+        assert!(one < both, "3OFF must remove voice 3 ({one} vs {both})");
+        assert!(one > 0.0, "voice 1 must survive 3OFF");
+    }
+
+    /// Same chip state at two master volumes: output scales exactly by vol/15.
+    #[test]
+    fn volume_scales_output() {
+        let run = |vol: u8| {
+            let mut sid = Sid::new(ChipModel::Mos8580);
+            sid.write(0x00, 0x00);
+            sid.write(0x01, 0x20);
+            sid.write(0x05, 0x00);
+            sid.write(0x06, 0xF0);
+            sid.write(0x04, CTRL_SAW | CTRL_GATE);
+            sid.write(0x18, vol);
+            for _ in 0..30_000 {
+                sid.clock();
+            }
+            sid.output()
+        };
+        let full = run(0x0F);
+        let third = run(0x05);
+        assert!(full.abs() > 0.0, "probe point must be nonzero");
+        assert!((third - full * 5.0 / 15.0).abs() < 1e-6, "vol 5 must be 5/15 of vol 15 ({third} vs {full})");
+    }
+}

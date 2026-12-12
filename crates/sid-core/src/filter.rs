@@ -1,0 +1,433 @@
+//! The shared analog multimode filter, phase 2: forward circuit modeling of the
+//! die-documented topology (a two-integrator state-variable loop with a summing stage;
+//! LP/BP/HP taps selected by the mode register, resonance as damped feedback), with a
+//! small per-revision parameter set fitted against SOASC recordings.
+//!
+//! Sources: die-level RE literature for the topology; the cutoff/resonance MAPPINGS are
+//! parameters (see [FilterParams]), initialized from independently published 8580
+//! measurements and refined by the SOASC harness fit. No emulator source consulted, and
+//! no per-chip tables copied from anywhere (the ground rules).
+//!
+//! Runs at the chip clock in f64. Determinism law: the runtime path uses only +,-,*,/
+//! (no libm), so native and wasm renders stay bit-identical. The small-angle
+//! approximation this forces on the integrator coefficient (w = 2*pi*fc/clk instead of
+//! 2*sin(pi*fc/clk)) is <0.05% off below 15 kHz at a 985 kHz clock: far inside
+//! real-chip variance.
+//!
+//! 8580 first (near-linear cutoff DAC, little unit variance). The 6581 personality is
+//! one chip, the SOASC MOS6581R4 capture: a measured cutoff table, a low-pass leak, a
+//! weak high-pass tap and a signal-dependent cutoff. Its resonance range and input
+//! distortion are still the 8580's.
+
+use crate::chip::PAL_CLOCK_HZ;
+
+/// Mode-register bits ($18) relevant to the filter.
+pub const MODE_LP: u8 = 0x10;
+pub const MODE_BP: u8 = 0x20;
+pub const MODE_HP: u8 = 0x40;
+
+/// Cutoff S-curve resolution: cutoff-in-Hz sampled at this many equally-spaced points
+/// across the 11-bit fc register (fc = i * 2048/(KNOTS-1)). The runtime interpolates
+/// linearly between knots, so the curve is arbitrary in shape yet evaluated with only
+/// arithmetic (no libm) -- the native/wasm bit-identity law.
+pub const CUTOFF_KNOTS: usize = 17;
+
+/// Per-revision filter personality: the fitted parameter set (plan: "the chip lottery,
+/// as a patch"). Kept tiny on purpose; the SOASC fit explores exactly these knobs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FilterParams {
+    /// Cutoff at register 0, Hz.
+    pub base_hz: f64,
+    /// Cutoff slope, Hz per register step (the 8580 DAC is near-linear; published
+    /// measurements put the full range at roughly 30 Hz to ~12.5 kHz).
+    pub step_hz: f64,
+    /// Q at resonance register 0 (a 2-pole SVF's natural 0.707) and at 15. Damping in
+    /// the loop is 1/Q.
+    pub q_min: f64,
+    pub q_max: f64,
+    /// Gain mismatch between the summed LP and HP taps. An ideal SVF's LP+HP is a
+    /// perfect null at cutoff; on the chip the analog sums never cancel exactly and
+    /// the residue is BP-phased (measured on RoboCop 3's res-15 notch: the real 8580
+    /// bottoms out ~29 dB SHALLOWER than the ideal null). Applied as `mismatch * bp`
+    /// when both LP and HP are selected -- the only mode where it is observable.
+    pub notch_leak: f64,
+    /// Input-stage distortion (OTA saturation with a biased operating point): applied
+    /// as x + a2*x^2 - a2/2*x^3 on the [-1,1]-normalized filter input. The even term
+    /// creates the intermodulation difference tones a linear filter cannot (measured
+    /// on RoboCop 3, the probe tune driving the filter with ALL voices at res 15:
+    /// a2 = 0.2 is the sweep optimum, 5.72 -> 5.14 dB, and neutral within 0.02 dB on
+    /// Delta/Hawkeye/Cybernoid II). PROVISIONAL for the 6581: never refitted there, and
+    /// the 6581 now also has `fc_mod`, which this was fitted without.
+    pub input_a2: f64,
+    /// High-frequency feedthrough of the low-pass tap: the fraction of the HP node that
+    /// reaches the output when LP is selected without HP, so the low-pass bottoms out at
+    /// `20*log10(lp_leak)` dB instead of falling at 12 dB/octave forever. 0 = ideal.
+    pub lp_leak: f64,
+    /// Gain of the high-pass tap relative to the low-pass and band-pass taps where it
+    /// is summed into the output. 1 = the ideal equal-weight sum. It also scales
+    /// high-pass on its own, which no measurement covers (INFERRED from the sums).
+    pub hp_gain: f64,
+    /// Signal-dependent cutoff: how far the signal moves the effective cutoff register,
+    /// in register steps per unit of the [-1,1]-normalized three-voice full scale. The
+    /// 6581's integrator resistors are transistors whose conductance depends on the
+    /// voltage across them as well as on the control voltage (die-level literature), so
+    /// the cutoff follows the signal within each cycle of the waveform. The node that
+    /// moves it here is the band-pass one, chosen by measurement over the input, the
+    /// high-pass and low-pass nodes and a per-integrator variant (see the plan). Because
+    /// the cutoff curve is convex, a loud signal raises the average cutoff and adds
+    /// harmonics above it. 0 = off, and the filter is then exactly the linear one.
+    pub fc_mod: f64,
+    /// Cutoff-in-Hz at [CUTOFF_KNOTS] equally-spaced fc points, for a non-linear cutoff
+    /// map. ALL-ZERO means "use the linear base+step map" (the 8580, whose DAC is
+    /// near-linear). The 6581's cutoff is an S-curve -- lower/flatter at the bottom of
+    /// the register, rising steeply near the top -- which a linear map cannot follow; a
+    /// filter-heavy 6581 tune (Delta) sat 45% over the chip-lottery scale until this was
+    /// fitted. See [FilterParams::cutoff_hz].
+    pub cutoff_knots: [f32; CUTOFF_KNOTS],
+}
+
+impl FilterParams {
+    /// 8580 parameter set. The slope (6.0 Hz/step) matched the published measurements
+    /// in every round. base/q/leak were SETTLED by a direct transfer-function
+    /// measurement on RoboCop 3 (2026-07-13: recording vs an unfiltered render of the
+    /// same trace, averaged at the arp note frequencies): the res-15 LP+HP null sits
+    /// at ~420 Hz for fc=64 (= base 30 on the 6.0 slope, the published linear map),
+    /// is ~20 dB deep (notch_leak 0.04 -> eps*Q = -20.4 dB), and has exactly the
+    /// Q=2.4 width (-10.7 dB measured at +-6 percent off-center vs -10.8 computed).
+    /// An earlier Delta refit chose base 150, but on the repaired (fine-aligned,
+    /// masked) metric Delta is indifferent (2.21 vs 2.24 dB) -- that pick was metric
+    /// noise. Fit quality tracks trace AND metric quality; refit if either changes.
+    pub fn mos8580() -> Self {
+        // All-zero cutoff_knots -> the linear base+step map (the 8580 DAC is near-linear).
+        FilterParams { base_hz: 30.0, step_hz: 6.0, q_min: 0.707, q_max: 2.4, notch_leak: 0.04, input_a2: 0.2, lp_leak: 0.0, hp_gain: 1.0, fc_mod: 0.0, cutoff_knots: [0.0; CUTOFF_KNOTS] }
+    }
+
+    /// 6581 personality: ONE chip, the SOASC MOS6581R4 capture. The cutoff table is
+    /// MEASURED per register bucket (2026-12-11, `soasc_compare --tf`: the filter each
+    /// recording applied, fitted per held setting on ten tunes): flat near 290 Hz up to
+    /// fc ~770, then rising about 3.5x per 256 steps. Knots above fc 1408 are
+    /// EXTRAPOLATED (no tune dwells there with enough routed signal).
+    ///
+    /// It replaced a power curve (60 + 8940*(fc/2047)^2) fitted on Delta alone, which
+    /// was 3x too low at the bottom and 2-4x too high through the middle for every other
+    /// tune. Delta reads 2-6x brighter at the same register values and scored worse on
+    /// this table (0.71 -> 1.14). That turned out to be the signal-dependent cutoff
+    /// (`fc_mod`), which only a tune routing nearly everything through the filter
+    /// shows; this table is the small-signal curve. The SOASC MOS6581R3 chip reads 5-30x
+    /// higher still; a different chip is a different table.
+    /// step_hz stays as the (unused) linear fallback.
+    pub fn mos6581() -> Self {
+        FilterParams {
+            base_hz: 30.0,
+            step_hz: 4.0,
+            q_min: 0.707,
+            q_max: 1.2,
+            notch_leak: 0.04,
+            input_a2: 0.2,
+            // 0.03 = a floor 30 dB down. REFITTED 2026-12-12 with `fc_mod` in place, which
+            // supplies part of the stopband energy the leak used to stand in for: it was
+            // 0.05, a user decision by ear on Katakis (2026-12-11), and Katakis' own
+            // optimum is now 0.02-0.03. Ghouls'n Ghosts wants more, Green Beret and Wizball
+            // want none (see the plan).
+            lp_leak: 0.03,
+            // MEASURED 2026-12-12 with `soasc_compare --tf`: on the three tunes that sum
+            // the high-pass tap with another (RoboCop 3 LP+HP, Bionic Commando BP+HP,
+            // Wizball LP+BP+HP) the recording's other taps read 4.6 to 6 dB over it. The
+            // harness sweep has its minimum at the same value.
+            hp_gain: 0.58,
+            // FITTED 2026-12-12 on 23 tunes, stick v3, and set by the user: 500 is the
+            // largest value that raises no tune's distance; at 1000 Delta, CiaTno and
+            // Wizball (tunes that route nearly everything through the filter) improve
+            // further and Noisy Pillars gets 0.16 dB worse. See the plan.
+            fc_mod: 1000.0,
+            cutoff_knots: [
+                280.0, 280.0, 285.0, 290.0, 290.0, 300.0, 340.0, 560.0, 670.0, 944.0, 2200.0, 3300.0, 5000.0, 7000.0, 9000.0, 10500.0,
+                12000.0,
+            ],
+        }
+    }
+
+    /// Cutoff at fc, in Hz. All-zero `cutoff_knots` selects the linear base+step map;
+    /// otherwise a piecewise-LINEAR interpolation of the knot table, evaluated with
+    /// integer segment selection + one lerp (no libm on this per-cycle path).
+    fn cutoff_hz(&self, fc: u16) -> f64 {
+        if self.cutoff_knots[CUTOFF_KNOTS - 1] == 0.0 {
+            return self.base_hz + self.step_hz * fc as f64;
+        }
+        const SEG: usize = 2048 / (CUTOFF_KNOTS - 1); // fc registers per knot interval
+        let fc = (fc as usize).min(2047);
+        let seg = (fc / SEG).min(CUTOFF_KNOTS - 2);
+        let t = (fc - seg * SEG) as f64 / SEG as f64;
+        let a = self.cutoff_knots[seg] as f64;
+        let b = self.cutoff_knots[seg + 1] as f64;
+        a + (b - a) * t
+    }
+
+    /// The cutoff curve as one line per knot interval, already in integrator-coefficient
+    /// units: w(fc) = line.0 + line.1 * fc for fc inside interval i. This is what the
+    /// signal-dependent path evaluates every cycle, so it is built once per parameter
+    /// set and costs a multiply, a truncation and a multiply-add to read.
+    fn w_lines(&self) -> [(f64, f64); CUTOFF_KNOTS - 1] {
+        const SEG: usize = 2048 / (CUTOFF_KNOTS - 1);
+        let scale = core::f64::consts::TAU / PAL_CLOCK_HZ as f64;
+        let mut lines = [(0.0, 0.0); CUTOFF_KNOTS - 1];
+        for (i, line) in lines.iter_mut().enumerate() {
+            let a = self.cutoff_hz((i * SEG) as u16);
+            let slope = if self.cutoff_knots[CUTOFF_KNOTS - 1] == 0.0 {
+                self.step_hz
+            } else {
+                (self.cutoff_knots[i + 1] as f64 - self.cutoff_knots[i] as f64) / SEG as f64
+            };
+            *line = (scale * (a - slope * (i * SEG) as f64), scale * slope);
+        }
+        lines
+    }
+
+    fn damping(&self, res: u8) -> f64 {
+        let q = self.q_min + (self.q_max - self.q_min) * (res & 0x0F) as f64 / 15.0;
+        1.0 / q
+    }
+}
+
+/// The two-integrator loop. State is two integrator values; everything else is
+/// combinational in (params, fc, res).
+#[derive(Clone)]
+pub struct Filter {
+    params: FilterParams,
+    lp: f64,
+    bp: f64,
+    // Coefficient cache: `w` and `damp` depend only on (params, fc, res), which change on
+    // register writes, not per cycle. Recomputed with the SAME expressions when the key
+    // changes, so the output bits are identical to evaluating them every cycle. Derived
+    // data, never serialized.
+    coef_valid: bool,
+    coef_fc: u16,
+    coef_res: u8,
+    w: f64,
+    damp: f64,
+    // Derived from params alone (see FilterParams::w_lines); used when fc_mod is set.
+    w_lines: [(f64, f64); CUTOFF_KNOTS - 1],
+    fc_mod_norm: f64,
+}
+
+impl Filter {
+    pub fn new(params: FilterParams) -> Self {
+        let mut f = Filter { params, lp: 0.0, bp: 0.0, coef_valid: false, coef_fc: 0, coef_res: 0, w: 0.0, damp: 0.0, w_lines: [(0.0, 0.0); CUTOFF_KNOTS - 1], fc_mod_norm: 0.0 };
+        f.derive();
+        f
+    }
+
+    fn derive(&mut self) {
+        self.w_lines = self.params.w_lines();
+        // fc_mod is per unit of the three-voice full scale (3 * 2048 * 255).
+        self.fc_mod_norm = self.params.fc_mod * (1.0 / 1_566_720.0);
+    }
+
+    /// Replace the parameter set (model personality or a harness fit). Invalidates the
+    /// coefficient cache; integrator state is kept.
+    pub fn set_params(&mut self, params: FilterParams) {
+        self.params = params;
+        self.coef_valid = false;
+        self.derive();
+    }
+
+    /// Advance one chip cycle: `input` is the summed routed voices (voice units), `fc`
+    /// the 11-bit cutoff register, `res` the resonance nibble, `mode` the $18 mode bits.
+    /// Returns the filter's contribution to the mix (selected taps summed; LP+HP without
+    /// BP is the notch, as on the chip).
+    pub fn clock(&mut self, input: f64, fc: u16, res: u8, mode: u8) -> f64 {
+        // Input-stage distortion (see FilterParams::input_a2); the constant is the
+        // full-scale of the summed routed voices (3 * 2048 * 255). Plain f64 mul only:
+        // no libm on this path (determinism law).
+        let xn = input * (1.0 / 1_566_720.0);
+        let a2 = self.params.input_a2;
+        let input = (xn + a2 * xn * xn - 0.5 * a2 * xn * xn * xn) * 1_566_720.0;
+        // Integrator coefficient and loop damping, refreshed only when their inputs move.
+        if !self.coef_valid || fc != self.coef_fc || res != self.coef_res {
+            self.w = core::f64::consts::TAU * self.params.cutoff_hz(fc) / PAL_CLOCK_HZ as f64;
+            self.damp = self.params.damping(res);
+            self.coef_fc = fc;
+            self.coef_res = res;
+            self.coef_valid = true;
+        }
+        let w = self.w;
+        let hp = input - self.lp - self.damp * self.bp;
+        if self.params.fc_mod == 0.0 {
+            self.bp += w * hp;
+            self.lp += w * self.bp;
+        } else {
+            // The cutoff follows the signal: the integrator coefficient is read off the
+            // cutoff curve at the register value shifted by the band-pass node.
+            let x = fc as f64 + self.fc_mod_norm * self.bp;
+            let x = if x < 0.0 { 0.0 } else if x > 2047.0 { 2047.0 } else { x };
+            const PER_SEG: f64 = (CUTOFF_KNOTS - 1) as f64 / 2048.0;
+            let (c0, c1) = self.w_lines[(x * PER_SEG) as usize];
+            let w = c0 + c1 * x;
+            self.bp += w * hp;
+            self.lp += w * self.bp;
+        }
+        let mut out = 0.0;
+        if mode & MODE_LP != 0 {
+            out += self.lp;
+        }
+        if mode & MODE_BP != 0 {
+            out += self.bp;
+        }
+        if mode & MODE_HP != 0 {
+            out += self.params.hp_gain * hp;
+        }
+        // Imperfect analog summing: LP+HP never nulls exactly on the chip; the residue
+        // is BP-phased. Only observable in notch mode, so only applied there.
+        if mode & MODE_LP != 0 && mode & MODE_HP != 0 {
+            out += self.params.notch_leak * self.bp;
+        } else if mode & MODE_LP != 0 {
+            // Subtracted: LP and HP are in antiphase, so adding them would carve a
+            // notch at f0 / sqrt(leak) instead of a floor.
+            out -= self.params.lp_leak * hp;
+        }
+        out
+    }
+
+    /// Fixed-layout state serialization for the runner snapshot.
+    pub(crate) fn save(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.lp.to_bits().to_le_bytes());
+        out.extend_from_slice(&self.bp.to_bits().to_le_bytes());
+    }
+
+    pub(crate) fn load(&mut self, r: &mut crate::snap::Reader) -> Option<()> {
+        // Reject non-finite integrator state: a NaN/Inf here would recirculate through
+        // the loop and poison the audio output until the next keyframe.
+        let lp = f64::from_bits(r.u64()?);
+        let bp = f64::from_bits(r.u64()?);
+        if !lp.is_finite() || !bp.is_finite() {
+            return None;
+        }
+        self.lp = lp;
+        self.bp = bp;
+        Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cutoff_map_is_linear_for_8580_and_the_scurve_for_6581() {
+        // 8580: all-zero knots -> the linear base+step map, exactly.
+        let p8 = FilterParams::mos8580();
+        assert!((p8.cutoff_hz(0) - p8.base_hz).abs() < 1e-9);
+        assert!((p8.cutoff_hz(1000) - (p8.base_hz + p8.step_hz * 1000.0)).abs() < 1e-9);
+
+        // 6581: the fitted S-curve. Endpoints hit the first/last knot exactly, a mid-register
+        // value interpolates between knots, and crucially the curve sits BELOW the old linear
+        // 30+4*fc map through the mid register (the whole point: less treble, more bass).
+        let p6 = FilterParams::mos6581();
+        assert!((p6.cutoff_hz(0) - p6.cutoff_knots[0] as f64).abs() < 1e-6, "fc=0 -> first knot");
+        // fc maxes at 2047 (one register below the top knot at fc=2048), so within ~one step.
+        assert!((p6.cutoff_hz(2047) - p6.cutoff_knots[CUTOFF_KNOTS - 1] as f64).abs() < 12.0, "fc=max -> ~last knot");
+        // fc=128 is exactly the 2nd knot; fc=192 interpolates halfway to the 3rd.
+        assert!((p6.cutoff_hz(128) - p6.cutoff_knots[1] as f64).abs() < 1e-6);
+        let mid = 0.5 * (p6.cutoff_knots[1] as f64 + p6.cutoff_knots[2] as f64);
+        assert!((p6.cutoff_hz(192) - mid).abs() < 1e-3, "halfway between knots 1 and 2");
+        // Monotonic non-decreasing across the register (a filter cutoff must not fold back).
+        let mut prev = -1.0;
+        for fc in (0..=2047).step_by(64) {
+            let c = p6.cutoff_hz(fc);
+            assert!(c >= prev - 1e-9, "cutoff must be monotonic, fc={fc}");
+            prev = c;
+        }
+        // The S-curve is well under the old linear 6581 map (30+4*fc) in the mid register.
+        assert!(p6.cutoff_hz(1000) < 30.0 + 4.0 * 1000.0, "mid-register cutoff must sit below the old linear map");
+    }
+
+    /// Goertzel amplitude of `signal` at `hz` (test-side analysis; libm is fine here).
+    fn goertzel(signal: &[f64], hz: f64, rate: f64) -> f64 {
+        let w = std::f64::consts::TAU * hz / rate;
+        let coeff = 2.0 * w.cos();
+        let (mut s1, mut s2) = (0.0, 0.0);
+        for &x in signal {
+            let s0 = x + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        ((s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0)).sqrt() * 2.0 / signal.len() as f64
+    }
+
+    /// Run a sine of `hz` through the filter at chip rate; return steady-state gain.
+    fn gain(hz: f64, fc: u16, res: u8, mode: u8) -> f64 {
+        let rate = PAL_CLOCK_HZ as f64;
+        let mut f = Filter::new(FilterParams::mos8580());
+        let n = (rate * 0.08) as usize; // 80 ms: settle + measure window
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let x = (std::f64::consts::TAU * hz * i as f64 / rate).sin();
+            out.push(f.clock(x, fc, res, mode));
+        }
+        let tail = &out[n / 2..];
+        goertzel(tail, hz, rate) / goertzel(&(0..n / 2).map(|i| (std::f64::consts::TAU * hz * i as f64 / rate).sin()).collect::<Vec<_>>(), hz, rate)
+    }
+
+    #[test]
+    fn lowpass_passes_low_and_attenuates_high() {
+        let fc = 512;
+        let p = FilterParams::mos8580();
+        let f_lo = 200.0;
+        let f_hi = 4.0 * (p.base_hz + p.step_hz * fc as f64);
+        let g_lo = gain(f_lo, fc, 0, MODE_LP);
+        let g_hi = gain(f_hi, fc, 0, MODE_LP);
+        assert!((0.8..1.2).contains(&g_lo), "passband gain {g_lo}");
+        // 2-pole: -12 dB/oct -> 4x above cutoff is about -24 dB; allow generous slack.
+        assert!(g_hi < 0.12, "stopband gain {g_hi} at 4x cutoff");
+    }
+
+    #[test]
+    fn cutoff_is_monotonic_in_the_register() {
+        let probe = 2_000.0;
+        let gains: Vec<f64> = [100u16, 300, 600, 1200, 2000].iter().map(|&fc| gain(probe, fc, 0, MODE_LP)).collect();
+        for pair in gains.windows(2) {
+            assert!(pair[1] > pair[0] * 0.98, "gain must rise with cutoff: {gains:?}");
+        }
+    }
+
+    #[test]
+    fn resonance_peaks_the_cutoff() {
+        let fc = 512;
+        let p = FilterParams::mos8580();
+        let f_at = p.base_hz + p.step_hz * fc as f64;
+        let g0 = gain(f_at, fc, 0, MODE_BP);
+        let g15 = gain(f_at, fc, 15, MODE_BP);
+        assert!(g15 > g0 * 1.3, "resonance must peak the response: res0 {g0}, res15 {g15}");
+    }
+
+    #[test]
+    fn highpass_mirrors_lowpass_and_notch_dips() {
+        let fc = 512;
+        let p = FilterParams::mos8580();
+        let f_at = p.base_hz + p.step_hz * fc as f64;
+        let g_low_hp = gain(200.0, fc, 0, MODE_HP);
+        let g_high_hp = gain(4.0 * f_at, fc, 0, MODE_HP);
+        assert!(g_low_hp < 0.12, "HP must reject lows ({g_low_hp})");
+        assert!(g_high_hp > 0.8, "HP must pass highs ({g_high_hp})");
+        // LP+HP = notch: strong dip at the cutoff, passband on both sides.
+        let g_notch_at = gain(f_at, fc, 0, MODE_LP | MODE_HP);
+        let g_notch_lo = gain(f_at / 8.0, fc, 0, MODE_LP | MODE_HP);
+        assert!(g_notch_at < 0.5 * g_notch_lo, "notch must dip at cutoff ({g_notch_at} vs {g_notch_lo})");
+    }
+
+    #[test]
+    fn state_roundtrips_through_snapshot() {
+        let mut f = Filter::new(FilterParams::mos8580());
+        for i in 0..1000 {
+            f.clock((i as f64 * 0.01).sin(), 700, 9, MODE_LP);
+        }
+        let mut bytes = Vec::new();
+        f.save(&mut bytes);
+        let mut g = Filter::new(FilterParams::mos8580());
+        let mut r = crate::snap::Reader(&bytes);
+        g.load(&mut r).unwrap();
+        let a = f.clock(0.5, 700, 9, MODE_LP);
+        let b = g.clock(0.5, 700, 9, MODE_LP);
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+}

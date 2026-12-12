@@ -1,0 +1,14 @@
+# The spectral-distance metric + detector battery, extracted from the SOASC harness
+# (crates/sid-core/examples/soasc_compare.rs) so the neural acceptance harness reuses the same
+# machinery. Zero dependencies: hand-rolled FFT
+# plus arithmetic. The SOASC gate is the regression harness for this extraction: its
+# numbers must not change.
+[package]
+name = "specmetric"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Level- and EQ-tolerant band-log spectral distance with a multi-detector battery (MUSIC/BALANCE/ACTIVITY/EVOLUTION)."
+publish = false
+
+[dependencies]

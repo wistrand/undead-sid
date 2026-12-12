@@ -1,0 +1,188 @@
+:root {
+  color-scheme: dark;
+  --bg: #0e0d1a;
+  --panel: #17162a;
+  --panel-2: #1f1d38;
+  --border: #2f2c55;
+  --text: #e8e6f5;
+  --muted: #9a96bd;
+  --accent: #8b7ff0;      /* the C64 light blue, lifted for contrast */
+  --accent-2: #b5acff;
+  --v1: #ff9e64;
+  --v2: #7ee0a2;
+  --v3: #6cc5ff;
+  --v4: #e58fd0;
+  --warn: #e5b567;
+  --mono: 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f6f5fb;
+    --panel: #ffffff;
+    --panel-2: #efedf9;
+    --border: #d5d1ee;
+    --text: #1c1a33;
+    --muted: #5f5b85;
+    --accent: #4a3bc4;
+    --accent-2: #3e31a2;
+    --v1: #c2590f;
+    --v2: #14804a;
+    --v3: #0b6fb8;
+    --v4: #a8338a;
+    --warn: #8a5a00;
+  }
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: var(--sans);
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.6;
+  font-size: 16px;
+}
+
+a { color: var(--accent-2); }
+a:hover { text-decoration: none; }
+
+.container { max-width: 860px; margin: 0 auto; padding: 0 24px; }
+
+h1, h2, h3, .mono, button, select, code, pre, th { font-family: var(--mono); }
+
+nav { border-bottom: 1px solid var(--border); padding: 14px 0; }
+nav .container { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px 24px; }
+nav .brand { font-family: var(--mono); font-weight: 700; color: var(--text); text-decoration: none; }
+nav .links { display: flex; gap: 20px; font-size: 0.9rem; flex-wrap: wrap; }
+nav .links a { text-decoration: none; color: var(--muted); }
+nav .links a:hover { color: var(--text); }
+
+header.hero { padding: 56px 0 28px; }
+header.hero h1 { font-size: clamp(1.7rem, 4.5vw, 2.5rem); line-height: 1.2; letter-spacing: -0.02em; }
+header.hero p { color: var(--muted); max-width: 62ch; margin-top: 14px; font-size: 1.05rem; }
+
+section { padding: 36px 0; border-top: 1px solid var(--border); }
+section h2 { font-size: 1.25rem; margin-bottom: 14px; }
+section h3 { font-size: 0.95rem; margin-bottom: 6px; color: var(--accent-2); }
+section p { margin-bottom: 12px; max-width: 70ch; }
+section p.muted, .muted { color: var(--muted); }
+section ul { margin: 0 0 12px 20px; max-width: 70ch; }
+section li { margin-bottom: 6px; }
+
+/* Player */
+.player {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 20px;
+  margin-bottom: 8px;
+}
+.player.drag { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+
+.drop {
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 18px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--panel-2);
+}
+.drop strong { color: var(--text); font-family: var(--mono); font-weight: 600; }
+.drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.drop label { color: var(--accent-2); text-decoration: underline; cursor: pointer; }
+.drop input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* Every row of the player has a fixed height and never wraps, so loading a tune changes
+   text but not layout. */
+.meta { margin: 18px 0 14px; }
+.meta .title, .meta .by, .filterline, .status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta .title { font-family: var(--mono); font-size: 1.2rem; font-weight: 700; line-height: 1.6; height: 1.6em; }
+.meta .by { color: var(--muted); line-height: 1.6; height: 1.6em; }
+.meta .tags { margin-top: 6px; display: flex; gap: 8px; flex-wrap: nowrap; overflow: hidden; height: 1.6rem; align-items: center; }
+.tag { font-family: var(--mono); font-size: 0.75rem; white-space: nowrap; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); }
+
+.controls { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; }
+button, select {
+  font-size: 0.9rem;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+button:hover:not(:disabled), select:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled, select:disabled { opacity: 0.45; cursor: default; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 5.5em; font-weight: 600; }
+.controls .group { display: flex; align-items: center; gap: 6px; }
+.controls label { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); }
+.controls .time { font-family: var(--mono); font-variant-numeric: tabular-nums; margin-left: auto; color: var(--muted); min-width: 4.5ch; text-align: right; }
+#song { display: inline-block; min-width: 5ch; text-align: center; font-variant-numeric: tabular-nums; }
+input[type=range] { accent-color: var(--accent); width: 110px; }
+
+canvas#scope { display: block; width: 100%; height: 110px; margin-top: 16px; background: var(--panel-2); border-radius: 8px; }
+
+canvas#roll { display: block; width: 100%; height: 260px; margin-top: 10px; background: var(--panel-2); border-radius: 8px; }
+.voices { margin-top: 10px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px 14px; }
+.voice { display: flex; gap: 8px; align-items: baseline; line-height: 1.5; height: 1.5em; overflow: hidden; font-family: var(--mono); font-size: 0.8rem; min-width: 0; opacity: 0.45; transition: opacity 0.08s; }
+.voice.on { opacity: 1; }
+.voice .n { font-weight: 700; }
+.voice .note { font-variant-numeric: tabular-nums; min-width: 2.6em; }
+.voice .wave { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.voice[data-v="0"] { color: var(--v1); }
+.voice[data-v="1"] { color: var(--v2); }
+.voice[data-v="2"] { color: var(--v3); }
+.voice[data-v="d"] { color: var(--v4); }
+.filterline { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); margin-top: 10px; line-height: 1.5; height: 1.5em; }
+
+/* The graphics block. Normally it is just a wrapper; full screen it fills the display,
+   with the piano roll taking whatever height is left. */
+.fs-title { display: none; }
+#viz:fullscreen {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  padding: 24px;
+}
+#viz:fullscreen .fs-title {
+  display: block;
+  font-family: var(--mono);
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#viz:fullscreen canvas#scope { height: 22vh; flex: none; }
+#viz:fullscreen canvas#roll { flex: 1; min-height: 0; height: auto; }
+
+.status { margin-top: 12px; font-size: 0.9rem; color: var(--warn); line-height: 1.5; height: 1.5em; }
+.hint { font-size: 0.9rem; color: var(--muted); margin-top: 10px; }
+
+/* Pipeline */
+.pipeline { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 18px 0; }
+.stage { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; position: relative; }
+.stage .crate { font-family: var(--mono); font-size: 0.75rem; color: var(--accent-2); }
+.stage h3 { color: var(--text); margin: 2px 0 6px; }
+.stage p { font-size: 0.88rem; color: var(--muted); margin: 0; }
+@media (max-width: 760px) {
+  .pipeline { grid-template-columns: 1fr 1fr; }
+  .voices { grid-template-columns: 1fr; }
+  .controls .time { margin-left: 0; }
+}
+@media (max-width: 460px) { .pipeline { grid-template-columns: 1fr; } }
+
+.tablewrap { overflow-x: auto; margin: 14px 0; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; padding: 7px 12px 7px 0; border-bottom: 1px solid var(--border); white-space: nowrap; }
+th { font-size: 0.75rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+pre { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: 0.85rem; line-height: 1.55; margin: 12px 0; }
+code { font-size: 0.9em; }
+p code, li code, td code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; }
+
+footer { border-top: 1px solid var(--border); padding: 24px 0 40px; color: var(--muted); font-size: 0.85rem; }

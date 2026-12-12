@@ -1,0 +1,121 @@
+//! The PSID machine model: flat 64 KB RAM with two traps.
+//!
+//! - SID ($D400-$D7FF, mirrored every 32 bytes): writes are recorded as timestamped
+//!   events (the product) AND applied to an embedded native sid-core chip advanced
+//!   along machine time, so reads of OSC3/ENV3 ($1B/$1C) return live values (players
+//!   use the noise oscillator as an RNG and poll envelopes).
+//! - CIA 1 timer A ($DC04/$DC05): the latch is captured for CIA-speed scheduling. The
+//!   rest of the CIA/VIC space behaves as plain RAM (PSID subset; RSID needs more).
+
+use mos6502::Bus;
+use sid_core::trace::RegWrite;
+use sid_core::{ChipModel, Sid};
+
+pub struct C64Bus {
+    ram: Box<[u8; 65536]>,
+    /// Recorded SID writes (absolute machine-time cycles), drained per frame.
+    pub writes: Vec<RegWrite>,
+    /// Machine time of the instruction being executed (set by the player per step).
+    pub now: u64,
+    /// cpu.cycles -> machine time mapping for the current call.
+    pub time_offset: i64,
+    /// Last value written to CIA 1 timer A ($DC04 lo / $DC05 hi).
+    pub cia_latch: Option<u16>,
+    /// Local chip for register reads, advanced lazily along machine time.
+    sid: Sid,
+    sid_cycle: u64,
+}
+
+impl C64Bus {
+    pub fn new() -> Self {
+        C64Bus {
+            ram: vec![0u8; 65536].into_boxed_slice().try_into().unwrap(),
+            writes: Vec::new(),
+            now: 0,
+            time_offset: 0,
+            cia_latch: None,
+            sid: Sid::new(ChipModel::Mos8580),
+            sid_cycle: 0,
+        }
+    }
+
+    /// Copy tune data into RAM at the load address.
+    pub fn load(&mut self, addr: u16, data: &[u8]) {
+        let start = addr as usize;
+        let n = data.len().min(65536 - start);
+        self.ram[start..start + n].copy_from_slice(&data[..n]);
+    }
+
+    /// Direct RAM write (player internals: fake return addresses).
+    pub fn ram_write(&mut self, addr: u16, val: u8) {
+        self.ram[addr as usize] = val;
+    }
+
+    /// Clock the local chip up to machine time `t` (lazy; cheap between frames).
+    pub fn advance_sid_to(&mut self, t: u64) {
+        while self.sid_cycle < t {
+            self.sid.clock();
+            self.sid_cycle += 1;
+        }
+    }
+}
+
+impl Default for C64Bus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Bus for C64Bus {
+    fn read(&mut self, addr: u16) -> u8 {
+        if (0xD400..0xD800).contains(&addr) {
+            let reg = (addr & 0x1F) as u8;
+            if reg == 0x1B || reg == 0x1C {
+                self.advance_sid_to(self.now);
+            }
+            return self.sid.read(reg);
+        }
+        match addr {
+            // CIA 1 timer A, LIVE: players read the free-running countdown as an
+            // LFO/randomness source (Galway's engines especially). A flat-RAM zero here
+            // FREEZES those modulations: Wizball's drone lost all its movement (found
+            // by ear + a 931-write cutoff divergence vs siddump). Counts down from the
+            // latch at the machine clock; default latch is the PAL KERNAL's ~60 Hz
+            // jiffy value when the tune never programs it.
+            0xDC04 | 0xDC05 => {
+                let latch = self.cia_latch.unwrap_or(0x4025) as u64;
+                let t = (latch - self.now % (latch + 1)) as u16;
+                if addr == 0xDC04 {
+                    t as u8
+                } else {
+                    (t >> 8) as u8
+                }
+            }
+            // VIC raster line, LIVE (low 8 bits): the other classic mod/random source.
+            // PAL: 312 lines of 63 cycles.
+            0xD012 => ((self.now / 63) % 312) as u8,
+            _ => self.ram[addr as usize],
+        }
+    }
+
+    fn write(&mut self, addr: u16, val: u8) {
+        match addr {
+            0xD400..=0xD7FF => {
+                let reg = (addr & 0x1F) as u8;
+                self.writes.push(RegWrite { cycle: self.now, addr: reg, val });
+                // Keep the local read-model chip in sync, in order.
+                self.advance_sid_to(self.now);
+                self.sid.write(reg, val);
+            }
+            0xDC04 => {
+                let hi = self.cia_latch.unwrap_or(0) & 0xFF00;
+                self.cia_latch = Some(hi | val as u16);
+            }
+            0xDC05 => {
+                let lo = self.cia_latch.unwrap_or(0) & 0x00FF;
+                self.cia_latch = Some((val as u16) << 8 | lo);
+            }
+            _ => self.ram[addr as usize] = val,
+        }
+    }
+}

@@ -1,0 +1,148 @@
+//! PSID header parsing (the documented SID file format, v1-v4). RSID and
+//! play-address-0 files are rejected here: both need a fuller machine than the PSID
+//! subset provides (phase 5 if ever wanted).
+
+#[derive(Clone, Debug)]
+pub struct Psid {
+    pub version: u16,
+    pub data_offset: usize,
+    pub load_address: u16,
+    pub init_address: u16,
+    pub play_address: u16,
+    pub songs: u32,
+    pub start_song: u32,
+    /// One bit per song (bit n = song n+1): 0 = VBI (frame rate), 1 = CIA timer A.
+    pub speed: u32,
+    pub name: String,
+    pub author: String,
+    pub released: String,
+    /// The file is an RSID: it needs the full-machine host (rsid.rs).
+    pub rsid: bool,
+    /// RSID only: the tune is a BASIC program (header flag bit 1). Not hostable here.
+    pub basic: bool,
+}
+
+impl Psid {
+    /// Parse for the PSID-subset player: RSID and play-address-0 files are rejected.
+    pub fn parse(bytes: &[u8]) -> Result<Psid, String> {
+        // The file type is judged before anything else about the file.
+        if bytes.len() >= 4 && &bytes[0..4] == b"RSID" {
+            return Err("RSID needs full-machine hosting (raster IRQs, banking); the PSID subset rejects it".into());
+        }
+        // Likewise the play address, as before parse_any existed: a play-0 file is
+        // refused for what it is, not for whatever else is wrong with it.
+        if bytes.len() >= 14 && &bytes[0..4] == b"PSID" && bytes[12] == 0 && bytes[13] == 0 {
+            return Err("play address 0: the tune installs its own IRQ handler; needs more than the PSID-subset scheduler".into());
+        }
+        let h = Self::parse_any(bytes)?;
+        Ok(h)
+    }
+
+    /// Parse any SID file, RSID included (`rsid` says which host it needs).
+    pub fn parse_any(bytes: &[u8]) -> Result<Psid, String> {
+        if bytes.len() < 0x76 {
+            return Err("file too short for a SID header".into());
+        }
+        let rsid = match &bytes[0..4] {
+            b"PSID" => false,
+            b"RSID" => true,
+            _ => return Err("not a SID file (no PSID/RSID magic)".into()),
+        };
+        let u16be = |o: usize| u16::from_be_bytes([bytes[o], bytes[o + 1]]);
+        let version = u16be(4);
+        let header_data_offset = u16be(6) as usize;
+        let mut load_address = u16be(8);
+        let init_address = u16be(10);
+        let play_address = u16be(12);
+        let songs = u16be(14) as u32;
+        let start_song = u16be(16) as u32;
+        let speed = u32::from_be_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]);
+        let text = |o: usize| String::from_utf8_lossy(&bytes[o..o + 32]).trim_end_matches('\0').to_string();
+        let (name, author, released) = (text(22), text(54), text(86));
+
+        let basic = rsid && bytes.len() >= 0x78 && u16be(0x76) & 0x02 != 0;
+        let mut data_offset = header_data_offset;
+        if data_offset >= bytes.len() {
+            return Err("data offset beyond end of file".into());
+        }
+        // load address 0: the first two data bytes carry it (little-endian).
+        if load_address == 0 {
+            if bytes.len() < data_offset + 2 {
+                return Err("missing embedded load address".into());
+            }
+            load_address = u16::from_le_bytes([bytes[data_offset], bytes[data_offset + 1]]);
+            data_offset += 2;
+        }
+        if songs == 0 {
+            return Err("zero songs".into());
+        }
+        Ok(Psid {
+            version,
+            data_offset,
+            load_address,
+            init_address,
+            play_address,
+            songs,
+            start_song,
+            speed,
+            name,
+            author,
+            released,
+            rsid,
+            basic,
+        })
+    }
+
+    /// Whether `subsong` (0-based) is CIA-timer driven (the header speed bit; songs
+    /// beyond 32 share bit 31, per the spec).
+    pub fn cia_speed(&self, subsong: u32) -> bool {
+        self.speed & (1 << subsong.min(31)) != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(magic: &[u8; 4], load: u16, init: u16, play: u16, songs: u16, speed: u32, data: &[u8]) -> Vec<u8> {
+        let mut b = vec![0u8; 0x7C];
+        b[0..4].copy_from_slice(magic);
+        b[4..6].copy_from_slice(&2u16.to_be_bytes()); // version 2
+        b[6..8].copy_from_slice(&0x7Cu16.to_be_bytes());
+        b[8..10].copy_from_slice(&load.to_be_bytes());
+        b[10..12].copy_from_slice(&init.to_be_bytes());
+        b[12..14].copy_from_slice(&play.to_be_bytes());
+        b[14..16].copy_from_slice(&songs.to_be_bytes());
+        b[16..18].copy_from_slice(&1u16.to_be_bytes());
+        b[18..22].copy_from_slice(&speed.to_be_bytes());
+        b[22..25].copy_from_slice(b"t\0\0");
+        b.extend_from_slice(data);
+        b
+    }
+
+    #[test]
+    fn parses_a_v2_header() {
+        let b = header(b"PSID", 0x1000, 0x1000, 0x1003, 3, 0b101, &[0xEA, 0xEA]);
+        let h = Psid::parse(&b).unwrap();
+        assert_eq!((h.load_address, h.init_address, h.play_address), (0x1000, 0x1000, 0x1003));
+        assert_eq!(h.songs, 3);
+        assert!(h.cia_speed(0) && !h.cia_speed(1) && h.cia_speed(2));
+        assert_eq!(h.data_offset, 0x7C);
+    }
+
+    #[test]
+    fn embedded_load_address() {
+        let b = header(b"PSID", 0, 0x2000, 0x2003, 1, 0, &[0x00, 0x20, 0xEA]);
+        let h = Psid::parse(&b).unwrap();
+        assert_eq!(h.load_address, 0x2000);
+        assert_eq!(h.data_offset, 0x7C + 2);
+    }
+
+    #[test]
+    fn rejects_rsid_and_play_zero() {
+        let b = header(b"RSID", 0x1000, 0x1000, 0x1003, 1, 0, &[]);
+        assert!(Psid::parse(&b).unwrap_err().contains("RSID"));
+        let b = header(b"PSID", 0x1000, 0x1000, 0x0000, 1, 0, &[]);
+        assert!(Psid::parse(&b).unwrap_err().contains("play address 0"));
+    }
+}

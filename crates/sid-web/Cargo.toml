@@ -1,0 +1,17 @@
+# The browser build of the player: sid-player + sid-core behind a small C ABI, compiled to
+# wasm32-unknown-unknown for the docs/ site (scripts/build-web.sh -> docs/sid_web.wasm).
+# Depends only on the sibling crates.
+[package]
+name = "sid-web"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "wasm32 ABI over sid-player + sid-core: load a .sid, pull samples."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sid-core = { path = "../sid-core" }
+sid-player = { path = "../sid-player" }
