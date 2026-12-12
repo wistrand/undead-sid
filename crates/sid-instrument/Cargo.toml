@@ -1,0 +1,14 @@
+# A playable instrument over the chip: MIDI-style notes in, register writes scheduled into
+# a SidRunner, samples out. The engine of the VST3 plugin in the sibling repository
+# undead-sid-vst3, kept here because it has no dependency beyond sid-core and is testable
+# headless.
+[package]
+name = "sid-instrument"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Notes, voice allocation, patches and register scheduling over sid-core."
+publish = false
+
+[dependencies]
+sid-core = { path = "../sid-core" }

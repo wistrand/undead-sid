@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)">
 <meta name="color-scheme" content="dark light">
 <link rel="canonical" href="https://wistrand.github.io/undead-sid/">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230e0d1a'/%3E%3Cpath d='M1 8h3V4h4v8h4V8h3' fill='none' stroke='%238b7ff0' stroke-width='1.6'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 240'%3E%3Crect width='240' height='240' rx='52' fill='%238b7ff0'/%3E%3Cpath d='M40 120H82' fill='none' stroke='%234b419f' stroke-width='14' stroke-linecap='square'/%3E%3Cpath d='M90 120V84H126V156H162V84H200' fill='none' stroke='%230e0d1a' stroke-width='14' stroke-linecap='square'/%3E%3C/svg%3E">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="undead-sid">
 <meta property="og:title" content="undead-sid: SID chip model and tune player">
@@ -20,13 +20,13 @@
 <meta property="og:image:height" content="935">
 <meta property="og:image:alt" content="The player with a tune loaded: oscilloscope, piano roll of the three voices, and the filter state">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="style.css?v=20261212j">
+<link rel="stylesheet" href="style.css?v=20261212l">
 </head>
 <body>
 
 <nav>
   <div class="container">
-    <a class="brand" href="#top">undead-sid</a>
+    <a class="brand" href="#top"><img src="logo.svg" alt="" width="24" height="24">undead-sid</a>
     <button id="menuBtn" class="menu" aria-expanded="false" aria-controls="navLinks" aria-label="Menu"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
     <div class="links" id="navLinks">
       <a href="#play">Play</a>
@@ -365,7 +365,8 @@ node scripts/serve.mjs                      # http://127.0.0.1:8000/</code></pre
         <tbody>
           <tr><td><code>sid-core</code></td><td>chip model, resampler, register-trace tools</td></tr>
           <tr><td><code>mos6502</code></td><td>CPU core</td></tr>
-          <tr><td><code>sid-player</code></td><td>PSID and RSID hosts, <code>sid2wav</code></td></tr>
+          <tr><td><code>sid-player</code></td><td>PSID and RSID hosts, <code>sid2wav</code>, the terminal player <code>sidterm</code></td></tr>
+          <tr><td><code>sid-instrument</code></td><td>a playable instrument over the chip: notes in, samples out</td></tr>
           <tr><td><code>specmetric</code></td><td>spectral distance metric</td></tr>
           <tr><td><code>sid-web</code></td><td>WebAssembly build used by this page</td></tr>
         </tbody>
@@ -382,6 +383,6 @@ node scripts/serve.mjs                      # http://127.0.0.1:8000/</code></pre
   </div>
 </footer>
 
-<script src="player.js?v=20261212j" type="module"></script>
+<script src="player.js?v=20261212l" type="module"></script>
 </body>
 </html>

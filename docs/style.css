@@ -54,8 +54,8 @@ a:hover { text-decoration: none; }
 h1, h2, h3, .mono, button, select, code, pre, th { font-family: var(--mono); }
 
 nav { border-bottom: 1px solid var(--border); padding: 14px 0; }
-nav .container { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px 24px; }
-nav .brand { font-family: var(--mono); font-weight: 700; color: var(--text); text-decoration: none; }
+nav .container { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px 24px; }
+nav .brand { font-family: var(--mono); font-weight: 700; color: var(--text); text-decoration: none; display: inline-flex; align-items: center; gap: 10px; }
 nav .links { display: flex; gap: 20px; font-size: 0.9rem; flex-wrap: wrap; }
 nav .links a { text-decoration: none; color: var(--muted); }
 nav .links a:hover { color: var(--text); }

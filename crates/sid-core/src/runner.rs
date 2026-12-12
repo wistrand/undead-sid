@@ -168,6 +168,13 @@ impl SidRunner {
         self.sid.set_env_phase(phase);
     }
 
+    /// Preallocate room for `additional` queued writes beyond those pending, so that
+    /// [Self::enqueue] does not allocate while the queue stays within it. For callers
+    /// that enqueue on a real-time thread (the VST3 instrument); the queue never shrinks.
+    pub fn reserve_events(&mut self, additional: usize) {
+        self.queue.reserve(additional);
+    }
+
     /// Queue a register write for an absolute chip cycle. A cycle already in the past is
     /// clamped to "now" (applied before the next clock); order among equal cycles is
     /// arrival order (register writes are order-sensitive).

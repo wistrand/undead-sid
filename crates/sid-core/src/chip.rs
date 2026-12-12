@@ -148,6 +148,12 @@ impl Sid {
         }
     }
 
+    /// Current 8-bit envelope value of voice `voice` (0..=2), 0 for any other index. Not
+    /// a chip register (only voice 3 has one, ENV3): for meters and displays.
+    pub fn envelope(&self, voice: usize) -> u8 {
+        self.env.get(voice).map_or(0, |env| env.value())
+    }
+
     /// Advance one chip cycle.
     pub fn clock(&mut self) {
         for o in &mut self.osc {

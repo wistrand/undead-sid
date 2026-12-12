@@ -63,3 +63,9 @@ Non-obvious traps in the SID crates and the harness, with the symptom that revea
   the capture machines' frame-rate buzz are all in the reference. Compare through
   `analog::OutputPath` and the band-log metric, never by raw waveform distance, and treat a
   low-band residual as buzz until the debuzzed measurement says otherwise.
+
+- **`SidRunner::advance_to_cycle` desynchronizes a runner that then renders.** It moves the
+  cycle count but not the sample position, so the next `process` clocks one cycle per
+  sample until the position catches up: slow motion, heard as silence and a late first
+  note. It is for the snapshot-and-restore path. To skip time before rendering, `process`
+  into a scratch buffer and discard it, as `sid-instrument` does at construction.

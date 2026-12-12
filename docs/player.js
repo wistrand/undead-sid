@@ -13,7 +13,7 @@ const voices = [...document.querySelectorAll('.voice')].map((v) => ({
 
 // Changed whenever player.js, sid-worklet.js or sid_web.wasm change together, so a browser
 // or a host that caches them never pairs a new script with an old worklet or wasm.
-const BUILD = '20261212j';
+const BUILD = '20261212l';
 const PAL_CLOCK = 985248;
 const FRAME_BYTES = 37;      // per-frame record from the wasm; layout in crates/sid-web/src/lib.rs
 const DIGI_MIN_CHANGES = 8;  // volume changes in one play call that count as sample playback

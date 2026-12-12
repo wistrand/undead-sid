@@ -14,7 +14,8 @@ tune.sid -> sid-player (mos6502 + SID-trap bus + frame/CIA scheduler) -> registe
 ```
 
 `sid-core` is also built to wasm32 as an event kernel for external consumers, which also use
-`sid-player` natively. Those consumers are outside this repo.
+`sid-player` natively. Those consumers are outside this repo. One is the planned VST3
+instrument in the sibling repository `undead-sid-vst3`, which owns its own plan.
 
 ## Layout
 
@@ -25,9 +26,10 @@ tune.sid -> sid-player (mos6502 + SID-trap bus + frame/CIA scheduler) -> registe
 | `crates/sid-core/examples/` | `render_trace` (trace to WAV), `soasc_compare` (the metric harness), `gen_fixtures`                      |
 | `crates/sid-core/tools/`    | `gen_resample_tables.py`, the generator for `src/resample_tables.rs`                                     |
 | `crates/mos6502/`           | the CPU core. `testdata/` is fetched GPL-3.0 test data, gitignored                                       |
-| `crates/sid-player/`        | `psid.rs` (loader), `machine.rs` (flat 64 KB machine), `rsid.rs` (RSID host), `patch.rs` + `extract.rs` (instrument patches), `stream.rs` (`TuneStream`: pull samples in real time; used by `sidterm` and `sid-web`), `view.rs` (registers decoded to notes, waveforms, filter state for display), `src/bin/sid2wav.rs`, `src/bin/sidterm.rs` (terminal player), examples (`psid_trace` is the harness's trace generator) |
+| `crates/sid-player/`        | `psid.rs` (loader), `machine.rs` (flat 64 KB machine), `rsid.rs` (RSID host), `patch.rs` + `extract.rs` (instrument patches), `stream.rs` (`TuneStream`: pull samples in real time; used by `sidterm` and `sid-web`), `view.rs` (registers decoded to notes, waveforms, filter state for display), `src/bin/sid2wav.rs`, `src/bin/sidterm.rs` (terminal player), examples (`psid_trace` is the harness's trace generator; `compose` writes the original demo tune `clean_room.sid` with its own assembled 6502 player) |
+| `crates/sid-instrument/`    | a playable instrument over `sid-core`: notes, voice allocation, `Patch`, register scheduling into a `SidRunner`. No allocation after construction. The engine of the VST3 plugin in `undead-sid-vst3`; `examples/render_chord.rs` renders a scripted phrase |
 | `crates/sid-web/`           | the browser ABI (`web_*` exports) over `sid-player` + `sid-core`, built to `docs/sid_web.wasm`            |
-| `docs/`                     | the static showcase site: `index.html`, `style.css`, `player.js` (UI), `sid-worklet.js` (audio thread), `sid_web.wasm` (committed build product) |
+| `docs/`                     | the static showcase site: `index.html`, `style.css`, `player.js` (UI), `sid-worklet.js` (audio thread), `sid_web.wasm` (committed build product), `logo.svg`, `player.png` (README screenshot and link-preview image), `tunes/` (the two original demo tunes) |
 | `crates/specmetric/`        | spectral distance + four-detector battery; `Cfg::soasc()` is the calibrated configuration               |
 | `scripts/`                  | user-run: `fetch-soasc.sh` + `soasc-manifest.tsv`, `soasc-harness.sh`, `fetch-dormann.sh`, `verify-player.sh` + `siddump-regstream.sh` (siddump cross-check), `build-sid-wasm.sh`, `build-web.sh` + `serve.mjs` (the site) |
 | `.soasc/`                   | fetched recordings, `.sid` files, and harness caches. A gitignored symlink to a shared data dir, several GB |
@@ -41,6 +43,7 @@ cargo build --release --workspace --examples           # + the example tools
 ./target/release/sid2wav tune.sid out.wav --secs 60 --model 6581   # --help lists options
 ./target/release/sidterm tune.sid [--model 8580]                   # terminal player, alternate screen, piano roll; needs a tty
 ./target/release/examples/psid_trace tune.sid 30 > t.regstream
+./target/release/examples/compose [out.sid]            # the demo tune; then copy it to docs/tunes/clean_room.sid
 ./target/release/examples/render_trace t.regstream out.wav 48000 50 --c64 --model 8580
 cargo test -p sid-core                                 # likewise -p sid-player, -p specmetric
 cargo test -p mos6502 --release                        # needs ./scripts/fetch-dormann.sh once
@@ -80,8 +83,9 @@ permissive license at risk and cannot be undone by reverting a commit.
 
 Technical rules.
 
-- `sid-core`, `mos6502`, and `specmetric` have zero dependencies; `sid-player` depends only
-  on the sibling crates. Never add an external dependency without the user.
+- `sid-core`, `mos6502`, and `specmetric` have zero dependencies; `sid-player`,
+  `sid-instrument` and `sid-web` depend only on the sibling crates. Never add an external
+  dependency without the user.
 - The chip is deterministic: one register trace gives bit-identical samples on every target,
   native and wasm32. Never introduce target-dependent float behavior (host libm
   transcendentals in the sample path, threads, time, randomness without a fixed seed).
