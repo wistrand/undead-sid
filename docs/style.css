@@ -59,6 +59,21 @@ nav .brand { font-family: var(--mono); font-weight: 700; color: var(--text); tex
 nav .links { display: flex; gap: 20px; font-size: 0.9rem; flex-wrap: wrap; }
 nav .links a { text-decoration: none; color: var(--muted); }
 nav .links a:hover { color: var(--text); }
+nav .menu { display: none; }
+@media (max-width: 760px) {
+  nav .container { align-items: center; }
+  nav { position: relative; }
+  nav .menu { display: flex; align-items: center; padding: 6px 8px; }
+  /* The open menu lies over the page, so opening it moves nothing. */
+  nav .links {
+    display: none; flex-direction: column; gap: 0;
+    position: absolute; top: 100%; left: 0; right: 0; z-index: 20;
+    background: var(--bg); border-bottom: 1px solid var(--border);
+    box-shadow: 0 12px 24px rgba(0, 0, 0, 0.25);
+  }
+  nav.open .links { display: flex; }
+  nav .links a { padding: 12px 24px; border-top: 1px solid var(--border); }
+}
 
 header.hero { padding: 56px 0 28px; }
 header.hero h1 { font-size: clamp(1.7rem, 4.5vw, 2.5rem); line-height: 1.2; letter-spacing: -0.02em; }
@@ -93,8 +108,13 @@ section li { margin-bottom: 6px; }
 .drop strong { color: var(--text); font-family: var(--mono); font-weight: 600; }
 .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .drop label { color: var(--accent-2); text-decoration: underline; cursor: pointer; }
-.drop .demos { margin-top: 10px; }
+.drop .demos { margin-top: 10px; line-height: 2.6; }
+.drop .demos .row { white-space: nowrap; display: inline-block; }
 .drop .demo { margin-left: 6px; }
+@media (max-width: 380px) {
+  .drop { padding: 14px 8px; }
+  .drop .demo { margin-left: 0; padding-left: 6px; padding-right: 6px; font-size: 0.75rem; }
+}
 .drop input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 /* Every row of the player has a fixed height and never wraps, so loading a tune changes

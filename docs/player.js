@@ -13,7 +13,7 @@ const voices = [...document.querySelectorAll('.voice')].map((v) => ({
 
 // Changed whenever player.js, sid-worklet.js or sid_web.wasm change together, so a browser
 // or a host that caches them never pairs a new script with an old worklet or wasm.
-const BUILD = '20261212c';
+const BUILD = '20261212h';
 const PAL_CLOCK = 985248;
 const FRAME_BYTES = 37;      // per-frame record from the wasm; layout in crates/sid-web/src/lib.rs
 const DIGI_MIN_CHANGES = 8;  // volume changes in one play call that count as sample playback
@@ -346,6 +346,16 @@ async function openFile(f) {
   fileName = f.name;
   sid = await f.arrayBuffer();
   load(-1);
+}
+
+// The top menu collapses on narrow screens (see the nav rules in style.css).
+{
+  const nav = document.querySelector('nav'), btn = $('menuBtn');
+  const setOpen = (on) => { nav.classList.toggle('open', on); btn.setAttribute('aria-expanded', String(on)); };
+  btn.addEventListener('click', () => setOpen(!nav.classList.contains('open')));
+  $('navLinks').addEventListener('click', (e) => { if (e.target.closest('a')) setOpen(false); });
+  document.addEventListener('click', (e) => { if (!nav.contains(e.target)) setOpen(false); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setOpen(false); });
 }
 
 // The bundled demo tunes: written for this project, so they can be shipped.

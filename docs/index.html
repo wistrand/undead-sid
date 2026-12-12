@@ -20,14 +20,15 @@
 <meta property="og:image:height" content="935">
 <meta property="og:image:alt" content="The player with a tune loaded: oscilloscope, piano roll of the three voices, and the filter state">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="style.css?v=20261212c">
+<link rel="stylesheet" href="style.css?v=20261212h">
 </head>
 <body>
 
 <nav>
   <div class="container">
     <a class="brand" href="#top">undead-sid</a>
-    <div class="links">
+    <button id="menuBtn" class="menu" aria-expanded="false" aria-controls="navLinks" aria-label="Menu"><svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+    <div class="links" id="navLinks">
       <a href="#play">Play</a>
       <a href="#how">How it works</a>
       <a href="#cleanroom">Clean room</a>
@@ -61,8 +62,8 @@
         <input type="file" id="file" accept=".sid,.psid,.rsid">
         <label for="file">Choose a .sid file</label> or <strong>drop one here</strong>
         <div class="demos">or play a demo:
-          <button class="demo" data-tune="tunes/clean_room.sid">Clean Room</button>
-          <button class="demo" data-tune="tunes/kite_circuit.sid">Kite Circuit</button>
+          <span class="row"><button class="demo" data-tune="tunes/clean_room.sid">Clean Room</button>
+          <button class="demo" data-tune="tunes/kite_circuit.sid">Kite Circuit</button></span>
         </div>
       </div>
 
@@ -381,6 +382,6 @@ node scripts/serve.mjs                      # http://127.0.0.1:8000/</code></pre
   </div>
 </footer>
 
-<script src="player.js?v=20261212c" type="module"></script>
+<script src="player.js?v=20261212h" type="module"></script>
 </body>
 </html>
