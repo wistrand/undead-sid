@@ -1365,34 +1365,10 @@ that conclusion as the invariant working.
 
 ## Open questions / risks
 
-- `crates/sid-instrument/` (added 2026-12-12, the engine of the VST3 plugin in the sibling
-  repository) has knob-style modulation shared by its three voices: vibrato, pulse-width
-  sweep and arpeggio, stepped 50 times a second, plus pitch bend and per-voice filter
-  routing. It stays separate from the register programs of `crates/sid-player/src/patch.rs`
-  (user, 2026-12-12). Since 2026-12-13 (user: the plugin should also play a tune's
-  instruments as the tune did) a patch may carry a `Program`: up to eight waveform steps,
-  a pulse program and a pitch program, read by the age of the note in ticks, in place of
-  the waveform knob and the modulation. It is still its own type, not `patch.rs`'s: the
-  audio thread needs fixed size and no allocation, and `PatchSynth::frame` allocates. The
-  plugin repository converts one to the other. Its pitch part stops at the release, as
-  `PatchSynth`'s does. Six unit tests cover `Program` here (2026-12-13: wave steps, pulse and pitch programs,
-  what it overrides, release, block-size independence); it was also checked by rendering
-  against `PatchSynth` from the plugin repository's standalone
-  (`undead-sid --sid FILE --wav OUT`).
-- Partly fixed 2026-12-13 (found the same day): a note whose attack rate is faster than
-  the release rate the envelope was idling on starts up to 33 ms late, because the
-  envelope's rate counter has to wrap. The chip does this and `sid-core` models it. With
-  attack 0 and release 6 the counter is past the attack period 97 % of the time, so
-  nearly every such note was late. `sid-instrument` now parks a voice once its release
-  has run out (timed from the datasheet release time, plus two ticks): it writes release
-  rate 0, the shortest period, so the counter is never past any attack period and a note
-  on a silent voice starts at once. Register writes only; nothing in `sid-core` changed.
-  Still late, as on the chip: a note that retriggers or steals a voice that is still
-  sounding, a note within 33 ms of the moment a voice parks, and the first notes after a
-  chip-model switch. A cure for those needs look-ahead (the players' hard restart two
-  frames early) or a different voice-allocation order (prefer parked voices); neither is
-  done. `PatchSynth` writes the envelope
-  registers at each note-on and has the same exposure after its first note.
+- `crates/sid-instrument/` (added 2026-12-12; modulation, `Program` and voice parking
+  2026-12-13): its design, decisions and limits are in
+  [architecture-instrument.md](architecture-instrument.md). Open there: notes that
+  retrigger or steal a sounding voice still start up to 33 ms late.
 - RoboCop 3's low-band residual: mostly capture-machine buzz, not a model fault (see
   "6581 on RoboCop 3: diagnosis" and "Measuring stick v2"). No longer an open model issue.
 - The 6581 personality: the cutoff curve is measured and the low-pass leak is fitted (see

@@ -50,7 +50,22 @@ All in `crates/`.
 | `specmetric`     | spectral distance metric used to compare renders with recordings  |
 
 `sid-instrument` is the engine of a VST3 plugin that is being developed in a separate
-repository.
+repository. To hear it without a host:
+
+```bash
+cargo run --release -p sid-instrument --example render_chord -- 8580 chord.wav
+```
+
+```rust
+use sid_instrument::{ChipModel, Instrument, Patch};
+
+let mut instrument = Instrument::new(ChipModel::Mos8580, 48_000);
+instrument.set_patch(&Patch::default());
+instrument.note_on(69);                    // MIDI note number: A4
+let mut samples = [0.0f32; 4800];
+instrument.render(&mut samples);           // mono, 100 ms
+instrument.note_off(69);
+```
 
 ## Validation against real hardware
 

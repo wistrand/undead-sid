@@ -45,7 +45,8 @@ cargo build --release --workspace --examples           # + the example tools
 ./target/release/examples/psid_trace tune.sid 30 > t.regstream
 ./target/release/examples/compose [out.sid]            # the demo tune; then copy it to docs/tunes/clean_room.sid
 ./target/release/examples/render_trace t.regstream out.wav 48000 50 --c64 --model 8580
-cargo test -p sid-core                                 # likewise -p sid-player, -p specmetric
+cargo test -p sid-core                                 # likewise -p sid-player, -p sid-instrument, -p specmetric
+cargo run --release -p sid-instrument --example render_chord -- [6581|8580] [out.wav]   # a scripted phrase through the instrument
 cargo test -p mos6502 --release                        # needs ./scripts/fetch-dormann.sh once
 ./scripts/soasc-harness.sh [HVSC/path.sid ...]         # needs ffmpeg + ./scripts/fetch-soasc.sh; MODEL=6581, STICK=v1|v2, --fit
 ./scripts/build-sid-wasm.sh                            # sid-core -> crates/sid-core/sid_core.wasm (wasm32-unknown-unknown)
@@ -56,6 +57,7 @@ node scripts/serve.mjs [port]                          # serve docs/ on 127.0.0.
 ## Docs
 
 - [agent_docs/plan-sid-instrument.md](agent_docs/plan-sid-instrument.md): the phased plan and the measurement record. Read "Chip model: settled facts" before changing any chip parameter, and "Measuring stick v2" plus "Capture noise: measuring stick v3" before quoting or comparing any harness ratio. "Open questions / risks" lists the remaining work (6581 joint filter refit and resonance, the undiagnosed tunes, NTSC). Its wire, kernel VM, and jam sections describe host code outside this repo.
+- [agent_docs/architecture-instrument.md](agent_docs/architecture-instrument.md): the playable instrument in `crates/sid-instrument/`: design, the reasons behind it, its local invariants and known limits. Read before changing that crate or anything the VST3 plugin relies on.
 - [agent_docs/research-sid-instruments.md](agent_docs/research-sid-instruments.md): what a SID instrument is as data (per-note register programs), measured from the repertoire. Read before touching `crates/sid-player/src/patch.rs` or `extract.rs`.
 - [agent_docs/gotchas.md](agent_docs/gotchas.md): traps that each cost a diagnosis round. Skim before touching the player's timing, the harness caches, or the snapshot format.
 
