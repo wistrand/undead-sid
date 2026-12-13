@@ -45,7 +45,7 @@ All in `crates/`.
 | `sid-core`       | the chip: oscillators, envelopes, filter, output path, resampler  |
 | `mos6502`        | NMOS 6502 CPU core                                                |
 | `sid-player`     | PSID/RSID hosts, patch extraction, `sid2wav`, `sidterm`           |
-| `sid-instrument` | a playable instrument: notes in, samples out, three voices        |
+| `sid-instrument` | a playable instrument: notes in, samples out, knobs or a program  |
 | `sid-web`        | the WebAssembly build behind the `docs/` site                     |
 | `specmetric`     | spectral distance metric used to compare renders with recordings  |
 

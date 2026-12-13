@@ -15,7 +15,23 @@ tooling, self-hosted on our player:
   mapper (3 voices, oldest-steal, wave/pulse/pitch/filter programs at frame rate).
 - `crates/sid-player/src/extract.rs`: the extractor (segment at gate-on, classify, cluster on
   program SHAPE with per-note quantities merged as medians); fast enough to run at
-  startup, so the GUI extracts from a .sid on the fly.
+  startup, so the GUI extracts from a .sid on the fly. Since 2026-12-13: it runs RSID
+  tunes on the RSID host (chosen by the file's magic; before, it refused them);
+  `Extractor` does the same work in steps (`step(frames)` returns progress, then
+  `finish`) for a caller that must keep drawing, and `extract` is a loop over it;
+  instruments with equal note counts come out in key order, not in the hash map's.
+  Measured that day: about 1.2 s for 60 s of `docs/tunes/kite_circuit.sid` in a release
+  build, process start included, so "fast" means a second, not a tenth.
+- `crates/sid-instrument` (`Program`, 2026-12-13): a second player of these programs, for
+  the VST3 plugin's audio thread. Fixed size, no allocation, a pure function of the ticks
+  since the note began; one program for all three voices, with envelope and filter left
+  to the instrument's own patch. It does not read `patch.rs`: the plugin repository
+  converts an extracted `Patch` to a `Program` (`sid_params::tune::to_program` there).
+  What it drops against `PatchSynth`: waveform programs longer than eight steps,
+  arpeggios longer than eight notes, the test bit, per-note pressure and bend programs,
+  and vibrato is a triangle where `PatchSynth` uses a sine. Measured against
+  `PatchSynth` on the 18 instruments of the two original tunes: 1.7 to 5.9 dB band
+  distance, where two exact renders are about 3 dB apart.
 - `crates/sid-player/examples/extract_patches.rs`: thin wrapper writing a curated .sidpatch.
 - `crates/sid-player/examples/patch_demo.rs`: headless render of a patch set to WAV.
 - GUI patch mode: `<host client> --gui --sid-patches session|FILE`. With `session` the
@@ -122,6 +138,10 @@ filter). A future patch-format extension could OPTIONALLY pin a modulator freque
 patch (what the composer did); the unpinned behavior is the more interesting instrument.
 
 ## Extraction caveats (fix if this becomes a real extractor)
+
+- A tune that errors mid-run is extracted from what played until then; a tune whose
+  machine time never advances would keep `Extractor::step` below 1 for ever (not seen).
+- Only one subsong per call; other subsongs of the same file give other instrument sets.
 
 - Gate-retriggered arps count each chord step as a note: inflates counts, does not
   affect clustering.

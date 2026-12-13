@@ -1,9 +1,13 @@
 //! Patch extraction: run a tune on the player, segment each voice's register timeline
 //! at gate-on, classify the per-note programs (wave / pulse / pitch / filter, per
 //! research-sid-instruments.md), cluster identical programs, and return the top ones as
-//! playable [Patch]es. Fast enough to run at startup (~0.1 s for a minute of tune), so
-//! callers can take a .sid directly and extract on the fly; the `extract_patches`
-//! example is a thin wrapper for writing curated .sidpatch files.
+//! playable [Patch]es. Fast enough to run at startup (about a second for a minute of
+//! tune, measured 2026-12-13), so callers can take a .sid directly and extract on the fly;
+//! the `extract_patches` example is a thin wrapper for writing curated .sidpatch files.
+//!
+//! [extract] does it in one call. [Extractor] does it in steps, for a caller that draws
+//! between them. Both run PSID tunes on the PSID subset and RSID tunes on the RSID host,
+//! and give the same list for the same tune on every run.
 
 use crate::patch::{FilterProg, Patch, PitchProg, PulseProg};
 use crate::PsidPlayer;
@@ -29,22 +33,110 @@ struct Note {
     res: u8,
 }
 
+/// The machine that runs the tune: the PSID subset, or the RSID host for tunes that
+/// install their own interrupt handlers. Both hand back one frame of register writes.
+enum Host {
+    Psid(PsidPlayer),
+    Rsid(crate::rsid::RsidPlayer),
+}
+
+impl Host {
+    fn load(bytes: &[u8], subsong: u32) -> Result<Host, String> {
+        if bytes.starts_with(b"RSID") {
+            crate::rsid::RsidPlayer::load(bytes, subsong).map(Host::Rsid)
+        } else {
+            PsidPlayer::load(bytes, subsong).map(Host::Psid)
+        }
+    }
+
+    fn machine_time(&self) -> u64 {
+        match self {
+            Host::Psid(player) => player.machine_time(),
+            Host::Rsid(player) => player.machine_time(),
+        }
+    }
+
+    fn play_frame(&mut self) -> Result<Vec<crate::RegWrite>, String> {
+        match self {
+            Host::Psid(player) => player.play_frame(),
+            Host::Rsid(player) => player.play_frame(),
+        }
+    }
+}
+
 /// Extract up to `max_patches` instrument patches from the first `secs` of `subsong`,
 /// ranked by note count (returned alongside each patch). Patch names are
 /// role-and-rank based (`bass-1`, `drum-2`, ...).
 pub fn extract(sid_bytes: &[u8], subsong: u32, secs: f64, max_patches: usize) -> Result<Vec<(Patch, usize)>, String> {
-    let mut player = PsidPlayer::load(sid_bytes, subsong)?;
-    let target_cycles = (secs * 985_248.0) as u64;
+    let mut extractor = Extractor::new(sid_bytes, subsong, secs, max_patches)?;
+    while extractor.step(u32::MAX) < 1.0 {}
+    extractor.finish()
+}
 
-    // Build per-frame voice states + global filter state from the write stream.
-    let mut vs = [VState::default(); 3];
-    let (mut fc, mut res_filt, mut mode) = (0u16, 0u8, 0u8);
-    let mut notes: Vec<Note> = Vec::new();
-    let mut open: [Option<Note>; 3] = [None, None, None];
-    while player.machine_time() < target_cycles {
+/// [extract] in steps, for a caller that must not stall (a user interface, a page):
+/// [Extractor::step] until it returns 1, then [Extractor::finish]. Same result.
+pub struct Extractor {
+    player: Host,
+    target_cycles: u64,
+    max_patches: usize,
+    /// The tune errored or the window is played through: nothing left to step.
+    played: bool,
+    // Per-frame voice states + global filter state, built from the write stream.
+    vs: [VState; 3],
+    fc: u16,
+    res_filt: u8,
+    mode: u8,
+    notes: Vec<Note>,
+    open: [Option<Note>; 3],
+}
+
+impl Extractor {
+    pub fn new(sid_bytes: &[u8], subsong: u32, secs: f64, max_patches: usize) -> Result<Extractor, String> {
+        Ok(Extractor {
+            player: Host::load(sid_bytes, subsong)?,
+            target_cycles: (secs * 985_248.0) as u64,
+            max_patches,
+            played: false,
+            vs: [VState::default(); 3],
+            fc: 0,
+            res_filt: 0,
+            mode: 0,
+            notes: Vec::new(),
+            open: [None, None, None],
+        })
+    }
+
+    /// Plays up to `frames` more frames of the tune. Returns how far the run has come,
+    /// 0 to 1; at 1 there is nothing left to play.
+    pub fn step(&mut self, frames: u32) -> f32 {
+        for _ in 0..frames {
+            if self.played || self.player.machine_time() >= self.target_cycles {
+                self.played = true;
+                break;
+            }
+            self.frame();
+        }
+        if self.played || self.player.machine_time() >= self.target_cycles {
+            self.played = true;
+            return 1.0;
+        }
+        (self.player.machine_time() as f64 / self.target_cycles.max(1) as f64).min(0.999) as f32
+    }
+
+    fn frame(&mut self) {
+        let Extractor { player, vs, fc, res_filt, mode, notes, open, played, .. } = self;
+        Self::frame_inner(player, vs, fc, res_filt, mode, notes, open, played);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn frame_inner(player: &mut Host, vs: &mut [VState; 3], fc_ref: &mut u16, res_filt_ref: &mut u8, mode_ref: &mut u8, notes: &mut Vec<Note>, open: &mut [Option<Note>; 3], played: &mut bool) {
+        let (mut fc, mut res_filt, mut mode) = (*fc_ref, *res_filt_ref, *mode_ref);
         let writes = match player.play_frame() {
             Ok(w) => w,
-            Err(_) => break, // tune errored mid-run: extract from what we have
+            Err(_) => {
+                *played = true; // tune errored mid-run: extract from what we have
+                return;
+            }
         };
         for w in &writes {
             let a = w.addr as usize;
@@ -109,25 +201,39 @@ pub fn extract(sid_bytes: &[u8], subsong: u32, secs: f64, max_patches: usize) ->
                 }
             }
         }
+        (*fc_ref, *res_filt_ref, *mode_ref) = (fc, res_filt, mode);
     }
+
+    /// The instruments of what was played so far.
+    pub fn finish(self) -> Result<Vec<(Patch, usize)>, String> {
+        let Extractor { mut notes, open, max_patches, .. } = self;
+        finish(&mut notes, open, max_patches)
+    }
+}
+
+fn finish(notes: &mut Vec<Note>, open: [Option<Note>; 3], max_patches: usize) -> Result<Vec<(Patch, usize)>, String> {
     for n in open.into_iter().flatten() {
         notes.push(n);
     }
+    let notes = &*notes;
 
     // Classify, then cluster on a COARSE key: program shapes and classes identify an
     // instrument; per-note quantities (pulse width, cutoff) are performance data and
     // merge into the cluster as medians (a swept bass is ONE instrument, not one
     // cluster per cutoff value).
     let mut clusters: HashMap<String, Vec<Patch>> = HashMap::new();
-    for n in &notes {
+    for n in notes {
         if n.ctrl.is_empty() {
             continue;
         }
         let Some(p) = classify(n) else { continue };
         clusters.entry(coarse_key(&p)).or_default().push(p);
     }
-    let mut ranked: Vec<(Patch, usize)> = clusters.into_values().map(|members| (merge(&members), members.len())).collect();
-    ranked.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
+    // Most used first; equal counts in key order, so the same tune always gives the same
+    // list (a HashMap's own order changes from run to run).
+    let mut keyed: Vec<(String, Vec<Patch>)> = clusters.into_iter().collect();
+    keyed.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+    let mut ranked: Vec<(Patch, usize)> = keyed.iter().map(|(_, members)| (merge(members), members.len())).collect();
     ranked.truncate(max_patches);
     for (i, (p, _)) in ranked.iter_mut().enumerate() {
         p.name = format!("{}-{}", p.name, i + 1);
@@ -280,4 +386,138 @@ fn classify(n: &Note) -> Option<Patch> {
     // Role-based base name; extract() appends the rank.
     let name = if filter.is_some() && role == "tone" { "bass" } else { role };
     Some(Patch { name: name.into(), adsr: n.adsr, wave, pulse, pitch, filter })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A header for code loaded and initialised at $1000. `play` 0 is the RSID form.
+    fn header(magic: &[u8; 4], play: u16) -> Vec<u8> {
+        let mut b = vec![0u8; 0x7C];
+        b[0..4].copy_from_slice(magic);
+        b[4..6].copy_from_slice(&2u16.to_be_bytes());
+        b[6..8].copy_from_slice(&0x7Cu16.to_be_bytes());
+        b[8..10].copy_from_slice(&0x1000u16.to_be_bytes());
+        b[10..12].copy_from_slice(&0x1000u16.to_be_bytes());
+        b[12..14].copy_from_slice(&play.to_be_bytes());
+        b[14..16].copy_from_slice(&1u16.to_be_bytes());
+        b[16..18].copy_from_slice(&1u16.to_be_bytes());
+        b
+    }
+
+    /// One instrument, hand-assembled: every 16 calls a pulse note on voice 1 with ADSR
+    /// $48A9 and pulse width $800, gate off 8 calls later.
+    #[rustfmt::skip]
+    const PLAY: [u8; 49] = [
+        0xE6, 0x20, 0xA5, 0x20, 0x29, 0x0F, 0xD0, 0x1F, // INC $20; LDA $20; AND #$0F; BNE off
+        0xA9, 0x48, 0x8D, 0x05, 0xD4,                   // LDA #$48; STA $D405
+        0xA9, 0xA9, 0x8D, 0x06, 0xD4,                   // LDA #$A9; STA $D406
+        0xA9, 0x00, 0x8D, 0x00, 0xD4,                   // LDA #$00; STA $D400
+        0xA9, 0x1C, 0x8D, 0x01, 0xD4,                   // LDA #$1C; STA $D401
+        0xA9, 0x08, 0x8D, 0x03, 0xD4,                   // LDA #$08; STA $D403
+        0xA9, 0x41, 0x8D, 0x04, 0xD4, 0x60,             // LDA #$41; STA $D404; RTS
+        0xC9, 0x08, 0xD0, 0x05,                         // off: CMP #$08; BNE done
+        0xA9, 0x40, 0x8D, 0x04, 0xD4,                   // LDA #$40; STA $D404
+        0x60,                                           // done: RTS
+    ];
+
+    /// The instrument as a PSID: play at $1020, called once a frame.
+    fn psid() -> Vec<u8> {
+        let mut b = header(b"PSID", 0x1020);
+        let mut image = vec![0xEA; 0x20];
+        image[..6].copy_from_slice(&[0xA9, 0x0F, 0x8D, 0x18, 0xD4, 0x60]); // LDA #$0F; STA $D418; RTS
+        b.extend_from_slice(&image);
+        b.extend_from_slice(&PLAY);
+        b
+    }
+
+    /// The same instrument as an RSID: init hooks $0314, and the handler at $1010 calls
+    /// the routine and leaves through the system handler.
+    fn rsid() -> Vec<u8> {
+        let mut b = header(b"RSID", 0);
+        let mut image = vec![0xEA; 0x20];
+        #[rustfmt::skip]
+        let init = [
+            0x78,                         // SEI
+            0xA9, 0x10, 0x8D, 0x14, 0x03, // LDA #<handler; STA $0314
+            0xA9, 0x10, 0x8D, 0x15, 0x03, // LDA #>handler; STA $0315
+            0x58, 0x60,                   // CLI; RTS
+        ];
+        image[..init.len()].copy_from_slice(&init);
+        image[0x10..0x16].copy_from_slice(&[0x20, 0x20, 0x10, 0x4C, 0x31, 0xEA]); // JSR $1020; JMP $EA31
+        b.extend_from_slice(&image);
+        b.extend_from_slice(&PLAY);
+        b
+    }
+
+    #[test]
+    fn one_instrument_comes_out_as_one_patch() {
+        let ranked = extract(&psid(), 0, 4.0, 8).unwrap();
+        assert_eq!(ranked.len(), 1);
+        let (patch, notes) = &ranked[0];
+        // 200 frames, a note every 16.
+        assert_eq!(*notes, 12);
+        assert_eq!(patch.adsr, 0x48A9);
+        assert_eq!(patch.wave.first().map(|step| step.0), Some(0x41));
+        assert!(patch.to_line().starts_with("patch tone-1 48A9 41 const:800 steady"), "{}", patch.to_line());
+    }
+
+    #[test]
+    fn stepping_gives_the_same_result_as_one_call() {
+        let whole = extract(&psid(), 0, 4.0, 8).unwrap();
+        for frames in [1, 7, 64, 1000] {
+            let mut extractor = Extractor::new(&psid(), 0, 4.0, 8).unwrap();
+            let mut last = 0.0;
+            let mut steps = 0;
+            loop {
+                let progress = extractor.step(frames);
+                assert!(progress >= last && progress <= 1.0, "progress went from {last} to {progress}");
+                last = progress;
+                steps += 1;
+                if progress >= 1.0 {
+                    break;
+                }
+                assert!(steps < 10_000, "never finished");
+            }
+            // 4 s is 200 frames and a little: a small step cannot finish in one call.
+            assert!(frames >= 1000 || steps > 1);
+            // Stepping a finished run changes nothing.
+            assert_eq!(extractor.step(50), 1.0);
+            assert_eq!(extractor.finish().unwrap(), whole, "steps of {frames}");
+        }
+    }
+
+    #[test]
+    fn finishing_early_reports_what_was_played_so_far() {
+        let mut extractor = Extractor::new(&psid(), 0, 4.0, 8).unwrap();
+        let progress = extractor.step(50);
+        assert!(progress > 0.2 && progress < 0.3, "{progress}");
+        let early = extractor.finish().unwrap();
+        assert_eq!(early.len(), 1);
+        // Notes start on calls 16, 32 and 48.
+        assert_eq!(early[0].1, 3);
+        assert_eq!(early[0].0.adsr, 0x48A9);
+    }
+
+    #[test]
+    fn an_rsid_tune_is_played_through_its_own_interrupt_handler() {
+        // The PSID host would never call this tune: its header has no play address.
+        let ranked = extract(&rsid(), 0, 4.0, 8).unwrap();
+        assert!(!ranked.is_empty());
+        let (patch, notes) = &ranked[0];
+        assert_eq!(patch.adsr, 0x48A9);
+        assert_eq!(patch.wave.first().map(|step| step.0), Some(0x41));
+        // The system interrupt runs faster than the PAL frame, so there are at least as
+        // many notes as the once-a-frame PSID plays in the same time.
+        assert!(*notes >= 12, "{notes}");
+        // The limit on the number of patches holds here too.
+        assert_eq!(extract(&rsid(), 0, 4.0, 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_tune_is_an_error() {
+        assert!(extract(b"XXXXjunk", 0, 1.0, 8).is_err());
+        assert!(Extractor::new(&[], 0, 1.0, 8).is_err());
+    }
 }

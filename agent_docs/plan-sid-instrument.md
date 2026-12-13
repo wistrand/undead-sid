@@ -1369,9 +1369,21 @@ that conclusion as the invariant working.
   repository) has knob-style modulation shared by its three voices: vibrato, pulse-width
   sweep and arpeggio, stepped 50 times a second, plus pitch bend and per-voice filter
   routing. It stays separate from the register programs of `crates/sid-player/src/patch.rs`
-  (user, 2026-12-12). Open: per-tick waveform sequences (drums), which
-  [research-sid-instruments.md](research-sid-instruments.md) found in most real instruments;
-  they would need an optional step table and reopen the question of sharing `patch.rs`.
+  (user, 2026-12-12). Since 2026-12-13 (user: the plugin should also play a tune's
+  instruments as the tune did) a patch may carry a `Program`: up to eight waveform steps,
+  a pulse program and a pitch program, read by the age of the note in ticks, in place of
+  the waveform knob and the modulation. It is still its own type, not `patch.rs`'s: the
+  audio thread needs fixed size and no allocation, and `PatchSynth::frame` allocates. The
+  plugin repository converts one to the other. Its pitch part stops at the release, as
+  `PatchSynth`'s does. Six unit tests cover `Program` here (2026-12-13: wave steps, pulse and pitch programs,
+  what it overrides, release, block-size independence); it was also checked by rendering
+  against `PatchSynth` from the plugin repository's standalone
+  (`undead-sid --sid FILE --wav OUT`).
+- Open (found 2026-12-13): a note whose attack rate is faster than the release rate the
+  envelope was idling on starts up to 33 ms late, because the envelope's rate counter has
+  to wrap. The chip does this and `sid-core` models it; `sid-instrument` has no hard
+  restart, so such patches speak late from a keyboard. `PatchSynth` writes the envelope
+  registers at each note-on and has the same exposure after its first note.
 - RoboCop 3's low-band residual: mostly capture-machine buzz, not a model fault (see
   "6581 on RoboCop 3: diagnosis" and "Measuring stick v2"). No longer an open model issue.
 - The 6581 personality: the cutoff curve is measured and the low-pass leak is fitted (see
