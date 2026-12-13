@@ -139,8 +139,10 @@ patch (what the composer did); the unpinned behavior is the more interesting ins
 
 ## Extraction caveats (fix if this becomes a real extractor)
 
-- A tune that errors mid-run is extracted from what played until then; a tune whose
-  machine time never advances would keep `Extractor::step` below 1 for ever (not seen).
+- A tune that errors mid-run is extracted from what played until then; no tune can
+  stop either host's time (every frame adds at least `MIN_FRAME_CYCLES`, or errors), and
+  since 2026-12-13 `Extractor` also ends a run after more frames than the window can
+  hold, so a later change to a host cannot hang it.
 - Only one subsong per call; other subsongs of the same file give other instrument sets.
 
 - Gate-retriggered arps count each chord step as a note: inflates counts, does not

@@ -75,12 +75,20 @@ pub fn extract(sid_bytes: &[u8], subsong: u32, secs: f64, max_patches: usize) ->
 
 /// [extract] in steps, for a caller that must not stall (a user interface, a page):
 /// [Extractor::step] until it returns 1, then [Extractor::finish]. Same result.
+/// Frames allowed beyond what the window holds at the shortest frame: a CIA-timed PSID's
+/// first frame can be shorter than that, before its rate is clamped.
+const FRAME_SLACK: u64 = 16;
+
 pub struct Extractor {
     player: Host,
     target_cycles: u64,
     max_patches: usize,
     /// The tune errored or the window is played through: nothing left to step.
     played: bool,
+    /// Frames this run may still play. No correct run uses them up: it is more than the
+    /// window holds at the shortest frame a host produces. It is here so that a host
+    /// whose time stopped advancing would end the run instead of hanging the caller.
+    frames_left: u64,
     // Per-frame voice states + global filter state, built from the write stream.
     vs: [VState; 3],
     fc: u16,
@@ -92,11 +100,13 @@ pub struct Extractor {
 
 impl Extractor {
     pub fn new(sid_bytes: &[u8], subsong: u32, secs: f64, max_patches: usize) -> Result<Extractor, String> {
+        let target_cycles = (secs * 985_248.0) as u64;
         Ok(Extractor {
             player: Host::load(sid_bytes, subsong)?,
-            target_cycles: (secs * 985_248.0) as u64,
+            target_cycles,
             max_patches,
             played: false,
+            frames_left: target_cycles / crate::MIN_FRAME_CYCLES + FRAME_SLACK,
             vs: [VState::default(); 3],
             fc: 0,
             res_filt: 0,
@@ -110,10 +120,11 @@ impl Extractor {
     /// 0 to 1; at 1 there is nothing left to play.
     pub fn step(&mut self, frames: u32) -> f32 {
         for _ in 0..frames {
-            if self.played || self.player.machine_time() >= self.target_cycles {
+            if self.played || self.frames_left == 0 || self.player.machine_time() >= self.target_cycles {
                 self.played = true;
                 break;
             }
+            self.frames_left -= 1;
             self.frame();
         }
         if self.played || self.player.machine_time() >= self.target_cycles {
@@ -513,6 +524,27 @@ mod tests {
         assert!(*notes >= 12, "{notes}");
         // The limit on the number of patches holds here too.
         assert_eq!(extract(&rsid(), 0, 4.0, 1).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_run_ends_when_its_frames_are_used_up() {
+        // No tune can stop a host's time, so the limit is lowered by hand.
+        let mut extractor = Extractor::new(&psid(), 0, 4.0, 8).unwrap();
+        let allowed = extractor.frames_left;
+        // The limit is out of reach for a real run: 4 s is 201 PAL frames.
+        assert!(allowed > 4000);
+        extractor.frames_left = 20;
+        assert_eq!(extractor.step(u32::MAX), 1.0);
+        assert_eq!(extractor.player.machine_time(), 20 * crate::PAL_FRAME_CYCLES);
+        assert_eq!(extractor.frames_left, 0);
+        // What was played is still reported: one note, started on call 16.
+        let ranked = extractor.finish().unwrap();
+        assert_eq!((ranked.len(), ranked[0].1), (1, 1));
+
+        // A whole run uses far fewer frames than it is allowed.
+        let mut extractor = Extractor::new(&psid(), 0, 4.0, 8).unwrap();
+        while extractor.step(64) < 1.0 {}
+        assert_eq!(allowed - extractor.frames_left, 201);
     }
 
     #[test]

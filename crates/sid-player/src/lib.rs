@@ -43,6 +43,9 @@ pub const PSID_DEFAULT_VOLUME: u8 = 0x0F;
 const INIT_CAP: u64 = 40_000_000;
 /// Cycle cap for one play call, as a multiple of the frame period.
 const PLAY_CAP_FRAMES: u64 = 8;
+/// The shortest frame either host produces after its first: the fastest rate a CIA-timed
+/// PSID may set (about 1 kHz). The RSID host's frames are always a PAL frame.
+pub(crate) const MIN_FRAME_CYCLES: u64 = 985;
 /// Return-address sentinel for called routines: execution stops when PC lands here.
 const SENTINEL: u16 = 0xFFF9;
 
@@ -188,7 +191,7 @@ impl PsidPlayer {
         // (~25 Hz .. ~1 kHz).
         if self.cia {
             if let Some(l) = self.bus.cia_latch {
-                self.frame_cycles = (l as u64 + 1).clamp(985, 40_000);
+                self.frame_cycles = (l as u64 + 1).clamp(MIN_FRAME_CYCLES, 40_000);
             }
         }
         Ok(out)
