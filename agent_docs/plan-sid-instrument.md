@@ -1379,10 +1379,19 @@ that conclusion as the invariant working.
   what it overrides, release, block-size independence); it was also checked by rendering
   against `PatchSynth` from the plugin repository's standalone
   (`undead-sid --sid FILE --wav OUT`).
-- Open (found 2026-12-13): a note whose attack rate is faster than the release rate the
-  envelope was idling on starts up to 33 ms late, because the envelope's rate counter has
-  to wrap. The chip does this and `sid-core` models it; `sid-instrument` has no hard
-  restart, so such patches speak late from a keyboard. `PatchSynth` writes the envelope
+- Partly fixed 2026-12-13 (found the same day): a note whose attack rate is faster than
+  the release rate the envelope was idling on starts up to 33 ms late, because the
+  envelope's rate counter has to wrap. The chip does this and `sid-core` models it. With
+  attack 0 and release 6 the counter is past the attack period 97 % of the time, so
+  nearly every such note was late. `sid-instrument` now parks a voice once its release
+  has run out (timed from the datasheet release time, plus two ticks): it writes release
+  rate 0, the shortest period, so the counter is never past any attack period and a note
+  on a silent voice starts at once. Register writes only; nothing in `sid-core` changed.
+  Still late, as on the chip: a note that retriggers or steals a voice that is still
+  sounding, a note within 33 ms of the moment a voice parks, and the first notes after a
+  chip-model switch. A cure for those needs look-ahead (the players' hard restart two
+  frames early) or a different voice-allocation order (prefer parked voices); neither is
+  done. `PatchSynth` writes the envelope
   registers at each note-on and has the same exposure after its first note.
 - RoboCop 3's low-band residual: mostly capture-machine buzz, not a model fault (see
   "6581 on RoboCop 3: diagnosis" and "Measuring stick v2"). No longer an open model issue.

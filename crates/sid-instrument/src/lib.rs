@@ -30,6 +30,11 @@
 //! A caller that wants a note or a setting to land on an exact sample must end one render
 //! call there and start the next: changes take effect at the first sample of a render.
 //!
+//! A note on a silent voice starts at once (idle voices are parked, see
+//! [Instrument::targets]). A note that retriggers or steals a voice that is still
+//! sounding can start up to 33 ms late, as it does on the chip: this instrument has no
+//! look-ahead for the hard restart the old players used.
+//!
 //! Note velocity is ignored: the chip has no per-voice level.
 
 use sid_core::analog::OutputPath;
@@ -77,6 +82,14 @@ const VIBRATO_DELAY_TICKS: u32 = 4;
 const SWEEP_PHASE_STEP: u32 = 262;
 /// Pulse-width sweep peak deviation per depth step, of the 4096 register steps.
 const SWEEP_DEPTH_STEP: i32 = 128;
+
+/// Datasheet release times per rate nibble, in milliseconds, from full level to zero.
+const RELEASE_MS: [u32; 16] = [6, 24, 48, 72, 114, 168, 204, 240, 300, 750, 1500, 2400, 3000, 9000, 15000, 24000];
+
+/// Ticks after which a release at rate `nibble` has ended, with two ticks to spare.
+fn release_ticks(nibble: u8) -> u32 {
+    RELEASE_MS[(nibble & 0x0F) as usize] * TICKS_PER_SECOND / 1000 + 2
+}
 
 /// A triangle wave over a 16-bit phase, -32768..=32766, zero and rising at phase 0.
 fn triangle(phase: u32) -> i32 {
@@ -374,6 +387,9 @@ struct Voice {
     /// The age a [Program] reads its pitch at: `age` while the note is held, and where it
     /// stood at the release after that, so a released note rings out on one pitch.
     pitch_age: u32,
+    /// Ticks until a released voice's envelope has certainly reached zero. At zero an
+    /// unheld voice is parked (see [Instrument::targets]).
+    release_left: u32,
 }
 
 struct Chip {
@@ -442,7 +458,7 @@ impl Instrument {
             active: chip_index(model),
             output: OutputPath::c64(sample_rate as f64),
             patch: Patch::default(),
-            voices: [Voice { note: 60, held: false, order: 0, retrigger: false, age: 0, pitch_age: 0 }; VOICES],
+            voices: [Voice { note: 60, held: false, order: 0, retrigger: false, age: 0, pitch_age: 0, release_left: 0 }; VOICES],
             note_ons: 0,
             reset: false,
             level: 1.0,
@@ -481,6 +497,12 @@ impl Instrument {
 
     /// Takes effect at the next rendered sample, on sounding notes too.
     pub fn set_patch(&mut self, patch: &Patch) {
+        for (voice, (old, new)) in self.voices.iter_mut().zip(self.patch.voices.iter().zip(&patch.voices)) {
+            // A release still running at a rate that just changed: time it afresh.
+            if !voice.held && voice.release_left > 0 && old.release & 0x0F != new.release & 0x0F {
+                voice.release_left = release_ticks(new.release);
+            }
+        }
         self.patch = *patch;
         self.set_pitch_bend(self.bend_position);
     }
@@ -515,23 +537,27 @@ impl Instrument {
                 oldest
             });
         self.note_ons += 1;
-        self.voices[index] = Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0, pitch_age: 0 };
+        self.voices[index] = Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0, pitch_age: 0, release_left: 0 };
     }
 
     /// Releases every voice holding `note`. A note that was stolen is no longer held by
     /// any voice, so its note-off does nothing.
     pub fn note_off(&mut self, note: u8) {
-        for voice in &mut self.voices {
+        for (voice, patch) in self.voices.iter_mut().zip(&self.patch.voices) {
             if voice.held && voice.note == note {
                 voice.held = false;
+                voice.release_left = release_ticks(patch.release);
             }
         }
     }
 
     /// Releases every voice; envelopes run their release.
     pub fn all_notes_off(&mut self) {
-        for voice in &mut self.voices {
-            voice.held = false;
+        for (voice, patch) in self.voices.iter_mut().zip(&self.patch.voices) {
+            if voice.held {
+                voice.held = false;
+                voice.release_left = release_ticks(patch.release);
+            }
         }
     }
 
@@ -539,6 +565,10 @@ impl Instrument {
     pub fn reset(&mut self) {
         self.all_notes_off();
         self.reset = true;
+        // The test bit empties the envelopes at once: nothing is left to ring out.
+        for voice in &mut self.voices {
+            voice.release_left = 0;
+        }
     }
 
     /// The note voice `index` holds, if any. For display and tests.
@@ -553,6 +583,13 @@ impl Instrument {
     }
 
     /// The registers the patch and the held notes call for.
+    ///
+    /// A voice with no note and no release still running is parked: its release rate is
+    /// written as 0. The chip's envelope steps when a free-running counter equals the
+    /// current rate's period, and the counter is not reset by the gate, so a note whose
+    /// attack period is shorter than the period the idle voice was counting to would wait
+    /// for the counter to wrap, up to 33 ms. Rate 0 has the shortest period there is, so
+    /// a parked voice starts any attack at once. Inaudible: its envelope is at zero.
     fn targets(&self) -> [u8; REGS] {
         let mut regs = [0u8; REGS];
         let modulation = &self.patch.modulation;
@@ -573,7 +610,7 @@ impl Instrument {
                 regs[base + 3] = (width >> 8) as u8;
                 regs[base + 4] = program.control(voice.age) | if voice.held { CTRL_GATE } else { 0 };
                 regs[base + 5] = (patch.attack & 0x0F) << 4 | (patch.decay & 0x0F);
-                regs[base + 6] = (patch.sustain & 0x0F) << 4 | (patch.release & 0x0F);
+                regs[base + 6] = (patch.sustain & 0x0F) << 4 | if voice.held || voice.release_left > 0 { patch.release & 0x0F } else { 0 };
                 continue;
             }
             let steps = modulation.arp.steps();
@@ -604,7 +641,7 @@ impl Instrument {
             regs[base + 3] = (width >> 8) as u8;
             regs[base + 4] = patch.waveform.bits() | if voice.held { CTRL_GATE } else { 0 };
             regs[base + 5] = (patch.attack & 0x0F) << 4 | (patch.decay & 0x0F);
-            regs[base + 6] = (patch.sustain & 0x0F) << 4 | (patch.release & 0x0F);
+            regs[base + 6] = (patch.sustain & 0x0F) << 4 | if voice.held || voice.release_left > 0 { patch.release & 0x0F } else { 0 };
         }
         let cutoff = self.patch.cutoff & 0x07FF;
         let mut mode = 0;
@@ -678,6 +715,9 @@ impl Instrument {
                 self.to_tick = self.samples_per_tick;
                 for voice in &mut self.voices {
                     voice.age = voice.age.saturating_add(1);
+                    if !voice.held {
+                        voice.release_left = voice.release_left.saturating_sub(1);
+                    }
                     if voice.held {
                         voice.pitch_age = voice.age;
                     }
@@ -1152,5 +1192,72 @@ mod tests {
         for block in [1, 13, 64, 959, 960, 961] {
             assert!(run(block) == reference, "block {block}");
         }
+    }
+
+    /// The envelope of voice 0, 2 ms after a note-on with the fastest attack. At that
+    /// rate it has climbed most of the way; a start delayed by the counter wrap is at 0.
+    fn envelope_soon_after_note_on(instrument: &mut Instrument, note: u8) -> u8 {
+        instrument.note_on(note);
+        render(instrument, RATE as usize / 500);
+        instrument.envelope(0)
+    }
+
+    #[test]
+    fn a_note_on_a_silent_voice_starts_at_once() {
+        let mut patch = Patch::default();
+        for voice in &mut patch.voices {
+            voice.attack = 0;
+            voice.release = 9; // 750 ms: a long idle period for the counter to be caught in
+        }
+        // Whatever moment the key is pressed at, before any note has been played.
+        for wait in 0..40 {
+            let mut instrument = Instrument::new(ChipModel::Mos6581, RATE);
+            instrument.set_patch(&patch);
+            render(&mut instrument, 2000 + wait * 53);
+            assert_eq!(instrument.targets()[6] & 0x0F, 0, "an idle voice is parked");
+            let level = envelope_soon_after_note_on(&mut instrument, 60);
+            assert!(level > 100, "wait {wait}: envelope {level}");
+            assert_eq!(instrument.targets()[6] & 0x0F, 9, "a held voice has the patch's release");
+        }
+        // And after a note has rung out.
+        for wait in 0..10 {
+            let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+            instrument.set_patch(&patch);
+            assert!(envelope_soon_after_note_on(&mut instrument, 60) > 100);
+            render(&mut instrument, 4800);
+            instrument.note_off(60);
+            render(&mut instrument, RATE as usize + wait * 211);
+            assert_eq!(instrument.envelope(0), 0);
+            let level = envelope_soon_after_note_on(&mut instrument, 62);
+            assert!(level > 100, "wait {wait}: envelope {level}");
+        }
+    }
+
+    #[test]
+    fn parking_waits_for_the_release_to_finish() {
+        let mut patch = Patch::default();
+        patch.voices[0].release = 9; // 750 ms
+        let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+        instrument.set_patch(&patch);
+        instrument.note_on(60);
+        render(&mut instrument, 9600);
+        instrument.note_off(60);
+        // Half way through the release it still sounds and still has its rate.
+        render(&mut instrument, RATE as usize * 3 / 8);
+        assert!(instrument.envelope(0) > 0);
+        assert_eq!(instrument.targets()[6] & 0x0F, 9);
+        // A slower rate set during the tail restarts the wait.
+        patch.voices[0].release = 10; // 1.5 s
+        instrument.set_patch(&patch);
+        render(&mut instrument, RATE as usize);
+        assert_eq!(instrument.targets()[6] & 0x0F, 10);
+        render(&mut instrument, RATE as usize);
+        assert_eq!(instrument.envelope(0), 0);
+        assert_eq!(instrument.targets()[6] & 0x0F, 0);
+        // A reset empties the envelope with the test bit, so it parks at once.
+        instrument.note_on(60);
+        render(&mut instrument, 4800);
+        instrument.reset();
+        assert_eq!(instrument.targets()[6] & 0x0F, 0);
     }
 }
