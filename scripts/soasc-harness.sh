@@ -5,8 +5,8 @@
 # render our chip model over the same trace, and run soasc_compare's four-detector
 # battery: MUSIC (same piece?), BALANCE (right instrument?), ACTIVITY (did one side
 # die?), and the EVOLUTION distance against the cross-revision acceptance scale
-# (model-vs-8580 must sit well below 6581-vs-8580 of the same tune). See the plan's
-# "The metric" section.
+# (model-vs-8580 must sit well below 6581-vs-8580 of the same tune). See
+# agent_docs/architecture-validation.md, "The metric".
 #
 # Needs: ffmpeg, fetched .soasc data (scripts/fetch-soasc.sh); builds the release
 # examples it uses.
@@ -18,7 +18,7 @@
 # SUBSONG select the window and subsong. MODEL=6581 scores the 6581 model against the
 # MOS6581R4 recording (cross = the 8580 one); default is 8580.
 #
-# The measuring stick is v2 by default (2026-12-11, plan-sid-instrument.md "Measuring
+# The measuring stick is v2 by default (2026-12-11, agent_docs/findings-measurements.md "Measuring
 # stick v2"): the cross-revision pair is scored over the SAME window as the model
 # (--crosswin), the audibility mask is gain-matched (--gainmask), and the capture
 # machines' frame-rate buzz is notched out of every signal (--debuzz). Stick v3 (same

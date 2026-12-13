@@ -3,7 +3,7 @@
 //!
 //! This is the ONE implementation of "apply timestamped writes while clocking and
 //! decimate": the native trace renderer ([crate::trace::render]), the wasm kernel ABI
-//! ([crate::wasm_abi], phase 1 of the SID plan), and the backend's reference chip all
+//! ([crate::wasm_abi], phase 1 of the SID plan) and the instrument all
 //! run it, which is what makes native-vs-wasm renders bit-identical by construction
 //! (same ops in the same order; no transcendentals, no FMA).
 //!
@@ -43,7 +43,7 @@
 //! ([resync_settle_samples], 0.6 to 1.1 ms) the output is bit-identical to the reference.
 //! Restore KEEPS the old history instead of zeroing it, so a resync of a runner that
 //! was already playing fades between the two states over that window and does not
-//! drop to silence. That makes keyframe resync exact without coupling the snapshot to
+//! drop to silence. That makes a restore exact without coupling the snapshot to
 //! any producer sample rate.
 
 use crate::chip::{ChipModel, Sid, PAL_CLOCK_HZ};
@@ -276,8 +276,8 @@ impl SidRunner {
         }
     }
 
-    /// Clock (and consume events) up to an absolute cycle WITHOUT producing samples: the
-    /// backend's reference chip advances this way to take keyframe snapshots. It does not
+    /// Clock (and consume events) up to an absolute cycle WITHOUT producing samples: a
+    /// reference chip advances this way to take snapshots. It does not
     /// feed the resampler, so a [Self::process] after it starts from stale history and
     /// needs [resync_settle_samples] to be exact again.
     pub fn advance_to_cycle(&mut self, target: u64) {
@@ -344,7 +344,7 @@ mod tests {
         let mut ref_out = vec![0.0f32; total as usize];
         reference.process(&mut ref_out);
 
-        // Backend-style reference chip advanced (no samples) to a frame boundary.
+        // A reference chip advanced (no samples) to a frame boundary.
         let key_cycle = 20 * PAL_FRAME_CYCLES;
         let mut advancer = SidRunner::new(ChipModel::Mos8580, 48_000);
         for (c, a, v) in scale_writes() {

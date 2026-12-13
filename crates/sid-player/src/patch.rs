@@ -6,11 +6,8 @@
 //! optional filter settings — a few dozen bytes. [PatchSynth] is the note-to-register
 //! mapper: note-on/off in, one frame of register writes out per call, expanded exactly
 //! the way the original players did it (frame-rate programs over the 3 hardware voices).
-//! This is the phase-4 live-mode mapper's core, driven by extracted patches.
-//!
-//! Backend-value note (design-backend-value.md): a patch is a closed-form function of
-//! (note, velocity), so this is CLIENT-SIDE data feeding the local event kernel; it is
-//! a showcase and live-mode groundwork, never an argument for the backend.
+//! This is the phase-4 live-mode mapper's core, driven by extracted patches. A patch is
+//! a closed-form function of (note, velocity): plain data.
 //!
 //! The .sidpatch text format, one patch per line:
 //!
@@ -249,7 +246,7 @@ struct Slot {
     released: bool,
     frames_since_off: u32,
     age: u64, // note-on order, for oldest-steal
-    // live expression (phase 4: MPE into the running programs)
+    // live expression (phase 4: per-note bend and pressure into the running programs)
     bend_st: f32,          // per-note pitch bend, semitones
     pressure: f32,         // per-note pressure 0..1 (PW or cutoff by patch policy)
     pedal_hold: bool,      // note-off arrived while the pedal was down
@@ -286,9 +283,9 @@ impl Slot {
 /// Expands live note events into per-frame SID register writes over the 3 hardware
 /// voices (round-robin with oldest-steal), the way the original players did.
 ///
-/// JAM MODE ([PatchSynth::with_voices]): allocation is restricted to the voices a jam
-/// player OWNS, and the shared `$17` register is composed with the routing bits last
-/// OBSERVED from bandmates ([PatchSynth::observe_filter]) so one player's filter routing
+/// SHARED CHIP ([PatchSynth::with_voices]): allocation is restricted to the voices this
+/// synth OWNS, and the shared `$17` register is composed with the routing bits last
+/// OBSERVED from the other writers ([PatchSynth::observe_filter]) so one player's filter routing
 /// does not clobber another's -- the whole-byte-write merge rule for the one register
 /// bank the room genuinely shares. Resonance/mode/cutoff stay last-write-wins (shared
 /// knobs; musically a shared wah, not a correctness issue).
@@ -296,7 +293,7 @@ pub struct PatchSynth {
     patches: Vec<Patch>,
     slots: [Slot; 3],
     allowed: [bool; 3], // voices this synth may allocate (all true solo; the OWNED subset in a jam)
-    foreign_routing: u8, // $17 routing bits last observed from bandmates, masked to non-owned voices
+    foreign_routing: u8, // $17 routing bits last observed from other writers, masked to non-owned voices
     res_filt: u8, // shared $17 state (routing bits + resonance nibble)
     mode_vol: u8, // shared $18 state (filter mode + volume F)
     counter: u64,
@@ -337,16 +334,16 @@ impl PatchSynth {
         &self.patches
     }
 
-    /// Record a BANDMATE's `$17` write (relayed over the wire): remember their routing
+    /// Record another writer's `$17` write to the same chip: remember their routing
     /// bits for the voices this synth does NOT own, so the next own `$17` emission
-    /// carries them instead of silencing the bandmate's filter routing. Their res nibble
+    /// carries them instead of silencing the other writer's filter routing. Their res nibble
     /// is not adopted (symmetric last-write-wins on the shared knob).
     pub fn observe_filter(&mut self, val: u8) {
         let own_mask: u8 = (0..3).filter(|&v| self.allowed[v]).map(|v| 1u8 << v).sum();
         self.foreign_routing = val & 0x0F & !own_mask;
     }
 
-    /// The composed `$17` byte: own res nibble + own voices' routing + bandmates' last
+    /// The composed `$17` byte: own res nibble + own voices' routing + the others' last
     /// observed routing.
     fn filt_byte(&self) -> u8 {
         self.res_filt | self.foreign_routing
@@ -447,7 +444,7 @@ impl PatchSynth {
         }
     }
 
-    /// Per-note pitch bend in semitones (MPE: the note's member channel bend).
+    /// Per-note pitch bend in semitones.
     pub fn bend(&mut self, midi: u8, st: f32) {
         if let Some(v) = (0..3).filter(|&i| self.slots[i].midi == Some(midi) && !self.slots[i].released).max_by_key(|&i| self.slots[i].age) {
             self.slots[v].bend_st = st;
@@ -603,7 +600,7 @@ mod tests {
         Patch::parse_line("patch bass 00F0 41 const:800 steady lp:500:F").unwrap().unwrap()
     }
 
-    // Jam mode: a subset synth allocates ONLY its owned voices (steal stays inside the
+    // Shared chip: a subset synth allocates ONLY its owned voices (steal stays inside the
     // subset), and an empty subset is a listener (note-on is a no-op).
     #[test]
     fn subset_synth_allocates_only_owned_voices() {

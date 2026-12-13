@@ -13,7 +13,7 @@ Stage 0: chip clock -> clock/PRE by averaging PRE=2 adjacent cycles (one add per
          it halves the stage-1 work). Its null sits on clock/2, so the band that folds
          onto 0..20 kHz there is down 24 dB or more, on top of the source's own rolloff
          at ~470 kHz. This is the weakest link by design; the measured result is in
-         plan-sid-instrument.md.
+         agent_docs/findings-measurements.md, "Resampler".
 Stage 1: clock/PRE -> clock/D, an N1-tap Kaiser lowpass. Protects 0..20 kHz from the
          images around multiples of clock/D.
 Stage 2: clock/D -> the output rate, a P-phase windowed sinc, linearly interpolated

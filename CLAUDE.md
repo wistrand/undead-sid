@@ -56,7 +56,11 @@ node scripts/serve.mjs [port]                          # serve docs/ on 127.0.0.
 
 ## Docs
 
-- [agent_docs/plan-sid-instrument.md](agent_docs/plan-sid-instrument.md): the phased plan and the measurement record. Read "Chip model: settled facts" before changing any chip parameter, and "Measuring stick v2" plus "Capture noise: measuring stick v3" before quoting or comparing any harness ratio. "Open questions / risks" lists the remaining work (6581 joint filter refit and resonance, the undiagnosed tunes, NTSC). Its wire, kernel VM, and jam sections describe host code outside this repo.
+- [agent_docs/architecture-chip.md](agent_docs/architecture-chip.md): the chip model in `crates/sid-core/`: where each part lives and "Chip model: settled facts". Read the settled facts before changing any chip parameter.
+- [agent_docs/architecture-player.md](agent_docs/architecture-player.md): the 6502 core, the PSID and RSID hosts, and `PatchSynth`. Read before changing `crates/mos6502/` or `crates/sid-player/`.
+- [agent_docs/architecture-validation.md](agent_docs/architecture-validation.md): the SOASC harness and the four-detector metric. Read before running, changing or interpreting the harness.
+- [agent_docs/findings-measurements.md](agent_docs/findings-measurements.md): the dated measurement record. Read "Measuring stick v2" and "Capture noise: measuring stick v3" before quoting or comparing any harness ratio.
+- [agent_docs/plan-sid-instrument.md](agent_docs/plan-sid-instrument.md): the phases and "Open questions / risks": the remaining work (6581 resonance and input distortion, the undiagnosed tunes, NTSC).
 - [agent_docs/architecture-instrument.md](agent_docs/architecture-instrument.md): the playable instrument in `crates/sid-instrument/`: design, the reasons behind it, its local invariants and known limits. Read before changing that crate or anything the VST3 plugin relies on.
 - [agent_docs/research-sid-instruments.md](agent_docs/research-sid-instruments.md): what a SID instrument is as data (per-note register programs), measured from the repertoire. Read before touching `crates/sid-player/src/patch.rs` or `extract.rs`.
 - [agent_docs/gotchas.md](agent_docs/gotchas.md): traps that each cost a diagnosis round. Skim before touching the player's timing, the harness caches, or the snapshot format.
@@ -104,7 +108,8 @@ Technical rules.
 - Verify headless: WAV and register-trace assertions, harness ratios. Never by ear alone;
   listening is for taste decisions after the metrics pass.
 - Harness ratios are a trend gate. A chip-model change must not raise them; record the
-  before and after numbers in the plan's "Measurement history" with the stick version.
+  before and after numbers as a new dated section in
+  [agent_docs/findings-measurements.md](agent_docs/findings-measurements.md), with the stick version.
 - Mark unmeasured chip behavior `PROVISIONAL` in the source, as the existing sites do, and
   remove the marker when a measurement settles it.
 - Scripts are user-run. They download data or need ffmpeg/siddump; write or edit them, do

@@ -1,0 +1,93 @@
+# Architecture: the player
+
+`crates/mos6502/` and `crates/sid-player/`: a .sid file from HVSC is 6502 code (init and play
+routines), not note data. Running it is what produces the register stream. This is our own
+implementation from scratch, never an existing player. Timing traps are in
+[gotchas.md](gotchas.md); instrument extraction is in
+[research-sid-instruments.md](research-sid-instruments.md).
+
+## Where things live
+
+| Piece             | Where                                         | Role                                                                     |
+|-------------------|-----------------------------------------------|--------------------------------------------------------------------------|
+| CPU               | `crates/mos6502/`                             | NMOS 6502: documented opcodes, decimal mode, the documented bugs, cycle counts |
+| loader            | `crates/sid-player/src/psid.rs`               | PSID v1-v4 and RSID headers                                              |
+| PSID host         | `src/lib.rs` (`PsidPlayer`), `src/machine.rs` | flat 64 KB machine, SID trap bus, frame/CIA scheduler                    |
+| RSID host         | `src/rsid.rs` (`RsidPlayer`)                  | enough of a C64 to run tunes that install their own interrupt handlers   |
+| host choice       | `src/lib.rs` (`Tune`)                         | picks the host by the file's magic                                       |
+| real-time pull    | `src/stream.rs` (`TuneStream`)                | samples on demand, for `sidterm` and the site                            |
+| display decoding  | `src/view.rs`                                 | registers to notes, waveforms, filter state                              |
+| instruments       | `src/patch.rs`, `src/extract.rs`              | `.sidpatch` programs, `PatchSynth`, `extract` and `Extractor`            |
+| tools             | `src/bin/`, `examples/`                       | `sid2wav`, `sidterm`; `psid_trace`, `probe_reads`, `cia_probe`, `extract_patches`, `compose` |
+
+## The CPU
+
+- Implemented from instruction-set documentation. Zero dependencies.
+- Verified with Klaus Dormann's 6502 functional test suite, which gives full instruction
+  coverage without authoring tests. The suite is GPL-3.0 (checked 2026-07-13): it is
+  dev-side TEST DATA, fetched on demand by `scripts/fetch-dormann.sh` into a gitignored
+  dir and executed as an opaque binary. Never vendor it; never read its source while
+  working on the core.
+- `cargo test -p mos6502 --release` runs hand-authored quirk tests plus the suite (skips
+  with a message if the test data is missing).
+- Undocumented opcodes: the stable ones real tunes needed are implemented; the unstable
+  ones still panic. The list and the tunes that forced each are in
+  [findings-measurements.md](findings-measurements.md), "Coverage sweep" and "Demo-scene
+  sweep".
+
+## The PSID host
+
+- Flat 64 KB RAM: load, call init(subsong), call play at the frame rate or the CIA-timer
+  rate. No VIC, no banking. This covers the large majority of HVSC.
+- A SID trap bus records writes as machine-time events with REAL sub-frame timestamps
+  (frame start + CPU cycles inside the call). An embedded native chip serves live
+  OSC3/ENV3 reads, which players use as a random-number source.
+- The CIA rate is tracked LIVE: `play_frame` re-samples the timer latch after every call,
+  clamped between `MIN_FRAME_CYCLES` and its upper bound. Consumers loop on
+  `machine_time()`, never on a frame count derived at load. Players reprogram the timer
+  from the play routine; reading it only at load ran one tune three times too slow.
+- The machine serves live CIA timer-A and VIC raster reads. Players use them as LFO and
+  randomness sources; flat-RAM zeros freeze such modulation.
+- A play routine that does not return within its cycle cap is an error, never a hang.
+
+## The RSID host
+
+Design, what is modeled and what is not, and the measured results are in
+[findings-measurements.md](findings-measurements.md), "RSID host and digi playback, stage
+1" and the two sweep sections after it.
+
+## Verification record
+
+- Cross-check against siddump (2026-07-13, per-frame end-state of all 25 registers, 30 s
+  each): Commando, Monty, Delta, Cybernoid II, RoboCop 3, Katakis = 0.00% mismatches
+  (~37k checks per tune). Ghouls = 1.0%, confined to $15: the siddump CONVERTER's
+  quantized cutoff reconstruction, not the player. Wizball diverges broadly as expected:
+  siddump calls CIA-speed tunes at frame rate, our player runs the tune's real latched CIA
+  period, so ours is the more faithful side.
+- Verdict: player verified. siddump's only remaining job is the user-run
+  `scripts/verify-player.sh`.
+- The harness is self-hosted on `psid_trace`: no trace in the measuring loop comes from
+  another tool.
+
+## Live instruments from a tune
+
+`extract` turns a tune's register programs into ranked `.sidpatch` instruments;
+`PatchSynth` is a 3-voice mapper that plays them, stepped once per frame.
+
+- Per-note bend is folded into the pitch programs. Per-note pressure follows a patch
+  policy: a filtered patch moves cutoff, a pulse patch moves pulse width. The sustain
+  pedal holds gates.
+- Frequency, pulse width and cutoff are emitted ON CHANGE, so a sustained steady note
+  costs zero writes.
+- `PatchSynth::with_voices` restricts the synth to a subset of the three voices;
+  allocation and stealing stay inside the subset.
+- `$17` (filter routing and resonance) is one byte shared by all voices. A synth that owns
+  only some voices is told of other writers' `$17` values through
+  `PatchSynth::observe_filter`, and each of its own writes composes its resonance and
+  routing with the routing last seen from the others
+  (test: `foreign_filter_routing_survives_own_filter_writes`).
+- Ring modulation couples ADJACENT voices, so with a ring-modulated patch one voice's
+  timbre depends on what the neighbouring voice plays.
+- `PatchSynth::frame` allocates, so it is not for an audio thread. The fixed-size player
+  of these programs is `sid_instrument::Program`; see
+  [architecture-instrument.md](architecture-instrument.md).

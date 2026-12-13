@@ -1,7 +1,6 @@
-//! The shipped-kernel ABI: sid-core compiled to wasm32-unknown-unknown and run inside
-//! the client's kernel VM (the plan's phase 1). This is the generic EVENT-KERNEL ABI the
-//! VM extension speaks — a singleton instance with a cycle-timestamped event queue and a
-//! state snapshot — with the SID as its first user:
+//! The kernel ABI: sid-core compiled to wasm32-unknown-unknown for a host that runs it
+//! as a sandboxed module (plan-sid-instrument.md phase 1). A generic EVENT-KERNEL ABI:
+//! a singleton instance with a cycle-timestamped event queue and a state snapshot.
 //!
 //! - `ev_reset(arg, sample_rate)`: (re)create the instance. `arg` selects the chip model
 //!   (1 = 6581, anything else = 8580).
@@ -10,7 +9,7 @@
 //! - `ev_process(n) -> produced`: render `n` samples (capped at the buffer size) into
 //!   the buffer at `ev_out_ptr()`, applying queued events sample-accurately.
 //! - `ev_state_save() -> len` / `ev_state_load(len) -> ok`: runner snapshot in/out via
-//!   the buffer at `ev_state_ptr()` (keyframe resync; see runner.rs for the semantics).
+//!   the buffer at `ev_state_ptr()` (see runner.rs for the restore semantics).
 //!
 //! Everything is clamped, nothing panics across the boundary; wasm is single-threaded so
 //! the static singleton is sound. Build via scripts/build-sid-wasm.sh.

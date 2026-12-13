@@ -68,7 +68,8 @@ Instrument::render(out)
   shortest period, so a parked voice starts any attack at once. Register writes only;
   `sid-core` is unchanged.
 - **Reset uses the test bit**, which the chip model drains the envelope with (a settled,
-  measured fact: see the plan's "Chip model: settled facts").
+  measured fact: see "Chip model: settled facts" in
+  [architecture-chip.md](architecture-chip.md)).
 - **Velocity is ignored.** The chip has no per-voice level.
 
 ## Invariants

@@ -1,0 +1,104 @@
+# Architecture: validation against real chips
+
+How a chip-model change is judged: our render of a tune against a recording of the same
+tune on a real chip, scored by a spectral metric. Code: `crates/specmetric/` (the metric),
+`crates/sid-core/examples/soasc_compare.rs` (the harness), `scripts/soasc-harness.sh` and
+`scripts/fetch-soasc.sh` (user-run).
+
+Never quote or compare a harness ratio before reading "Measuring stick v2" and "Capture
+noise: measuring stick v3" in [findings-measurements.md](findings-measurements.md): the
+stick has changed, and numbers from different sticks are not comparable. The rules about
+`Cfg::soasc()` and the trend gate are in [CLAUDE.md](../CLAUDE.md).
+
+## Validation: the SOASC harness
+
+SOASC (Stone Oakvalley's Authentic SID Collection) is thousands of HVSC tunes recorded from real
+chips across revisions. Mirror facts, verified 2026-07-13:
+
+- Layout: `<https://ftp.acc.umu.se/mirror/media/Oakvalley/soasc/hvsc/>` has one directory per
+  HVSC release (049 to 077), each with `MP3/`, `FLAC/`, and `SID/` trees organized by HVSC path.
+  Release 049 is the full base run (all of HVSC 49); later releases hold only that release's
+  additions. FLAC exists only for the later batches; the classics are MP3, 224 kbps mono
+  44.1 kHz (fine for the level/EQ-tolerant metric; still treat codec-unreliable detail as
+  unmeasurable).
+- The `SID/` tree hosts the .sid files themselves, version-matched to the recordings, so the
+  harness needs no separate HVSC fetch.
+- Chips in the base run: MOS6581R3, MOS6581R4, CSG8580R5 (three recordings per subsong; the
+  FAQ's R2/R4AR claim did not match the files). Recording name:
+  `<stem>_T<subsong 3 digits>.sid_<chip>.mp3`.
+- HVSC ships PSID conversions (`X_PSID.sid`) next to RSID originals (`X.sid`); SOASC recorded
+  the RSID originals only. Pairing a conversion with the original's recording assumes the
+  conversion drives identical register writes; spot-check per tune.
+- The mirror server is slow and intermittently 302s on HEAD requests; fetch scripts should
+  retry and verify sizes/hashes, not trust single responses.
+
+Starter manifest: `scripts/soasc-manifest.tsv`, 31 verified tunes (29 usable now, 2 deferred:
+one NTSC, one PSID play=$0000 needing IRQ-install support). Fetch with the user-run
+`scripts/fetch-soasc.sh` (resumes, retries, validates magic bytes, records/verifies SHA-256
+into `.soasc/SHA256SUMS`; data lands in `.soasc/`, gitignored). All are PSID v2 per their headers;
+multispeed tags come from the header CIA-speed bits; the other category tags were confirmed
+by the register-program analysis in
+[research-sid-instruments.md](research-sid-instruments.md). Grow toward the "few hundred"
+target as the probe set needs it.
+
+- Manifest, not mirror: a curated few hundred PSID tunes, stratified by what they stress
+  (pulse-heavy, noise-heavy, combined-waveform tunes, filter sweeps, multispeed). A script under
+  `scripts/` fetches exactly the manifest and verifies hashes.
+- Pairing: the HVSC .sid is the program; its register trace (our player; PAL clock, matching
+  subsong) drives our chip core; the SOASC file of the same tune on a known revision is ground
+  truth. The comparison chain includes the C64 output-path model, because the recordings
+  include the real one.
+- Acceptance bar: our render's distance to the recording must sit well below the SAME tune's
+  cross-revision distance (6581 recording vs 8580 recording), which is a computable scale for
+  "sounds like this chip, not merely like a SID". The probe set runs as a TREND GATE: a chip
+  change must not increase any tune's ratio.
+- The recordings are lossy-compressed and include a capture chain; treat sub-band detail beyond
+  the codec's reliability as unmeasurable rather than chasing it. Never raw waveform distance
+  against a recording.
+
+## The metric: a four-detector battery
+
+`crates/sid-core/examples/soasc_compare.rs`, driven by the user-run `scripts/soasc-harness.sh`.
+Each detector catches a failure class the others are blind to; every detector below exists
+because a real failure got past the previous version (see
+[findings-measurements.md](findings-measurements.md)).
+
+1. MUSIC: is it the same piece at all? Envelope correlation as a true overlap-Pearson r
+   (a full-series normalization was gameable: a known mispair once scored 0.992, higher
+   than two real recordings of the same tune). Threshold 0.45, calibrated on this corpus.
+   Below it the verdict is MISMATCH and nothing else is meaningful.
+2. BALANCE: right notes, wrong instrument. Band-group (bass/mid/treble) static level
+   deltas with global gain removed -- exactly the class the mean-removed evolution metric
+   deliberately ignores. Flagged over 6 dB; over 15 dB with a rhythm match the verdict is
+   SUSPECT PAIRING (related piece, or a catastrophic model error).
+3. ACTIVITY: did one side die? Non-silent frame fraction over the aligned overlap, flagged
+   over a 25 percent difference (SUSPECT ACTIVITY). A model that goes silent mid-tune can
+   still win envelope correlation off a loud opening.
+4. EVOLUTION: the score. 32 log-band (60 Hz-10 kHz) spectral distance, per-band time-mean
+   removed (level- and static-EQ-tolerant), with three hardenings:
+   - Fine alignment: the coarse Pearson lag is refined by scoring candidate lags around it
+     with the metric itself (alignment is a nuisance parameter; a sub-beat miss on a
+     groove-periodic envelope once faked a 3x regression on Delta).
+   - Silence floor: band logs clamp at (own peak - 80 dB); digital silence against a
+     recording's noise floor otherwise reads as a fake 60 dB per-band error.
+   - Masking: per-cell audibility weight, full within 45 dB of the frame's loudest band,
+     fading over the next 15 dB; a clean silent band under a loud lead must not count like
+     an error in the carrying bands.
+   Reported against the cross-revision scale as the acceptance ratio.
+
+Diagnostics: `--map` prints a band x time heat map of the weighted error (the metric says
+WHERE, not WHAT) with the cross pair as a chip-lottery reference; `--bands` prints per-band
+distance vs the cross scale; `--fit` grid-searches FilterParams (aligned ONCE, on the
+default-params render, so alignment cannot absorb cell error); `--params`, `--leak`,
+`--envphase` are one-off experiment knobs.
+
+Rules paid for in lost days:
+- Always verify pairing with the verdict line, and check the RECORDING's length and
+  activity before arguing about subsong identity.
+- Always key every cache on everything that selects content. Two separate cache bugs (a
+  trace cache without the subsong, a decoded-wav cache without the recording T-number) each
+  burned a diagnosis round by silently impersonating another tune.
+- A decisive per-tune tool: the DIRECT TRANSFER-FUNCTION MEASUREMENT. Render the same trace
+  with filter routing stripped, then average recording-vs-dry level at the tune's own note
+  frequencies. On a static-cutoff tune this reads the real chip's filter response off the
+  recording, independent of the metric.

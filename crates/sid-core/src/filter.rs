@@ -296,7 +296,7 @@ impl Filter {
 
     pub(crate) fn load(&mut self, r: &mut crate::snap::Reader) -> Option<()> {
         // Reject non-finite integrator state: a NaN/Inf here would recirculate through
-        // the loop and poison the audio output until the next keyframe.
+        // the loop and poison the audio output until the next restore.
         let lp = f64::from_bits(r.u64()?);
         let bp = f64::from_bits(r.u64()?);
         if !lp.is_finite() || !bp.is_finite() {

@@ -1,9 +1,9 @@
 # Research: instrument programs inside .sid tunes
 
-What a SID "instrument" is as data, measured from the real repertoire. Input for a future
-instrument-extraction feature and for the SID plan's live mode
+What a SID "instrument" is as data, measured from the real repertoire. Input for
+instrument extraction and for the plan's live mode
 ([plan-sid-instrument.md](plan-sid-instrument.md) phase 4): extracted programs are exactly
-what the MPE-to-register mapper should emit per note.
+what a note-to-register mapper should emit per note.
 
 Method and findings from a 2026-07-13 analysis pass. Corpus: the 29 usable tunes of the
 SOASC starter manifest (`scripts/soasc-manifest.tsv`, fetched into `.soasc/`), siddump
@@ -15,7 +15,7 @@ tooling, self-hosted on our player:
   mapper (3 voices, oldest-steal, wave/pulse/pitch/filter programs at frame rate).
 - `crates/sid-player/src/extract.rs`: the extractor (segment at gate-on, classify, cluster on
   program SHAPE with per-note quantities merged as medians); fast enough to run at
-  startup, so the GUI extracts from a .sid on the fly. Since 2026-12-13: it runs RSID
+  startup, so a caller can extract from a .sid on the fly. Since 2026-12-13: it runs RSID
   tunes on the RSID host (chosen by the file's magic; before, it refused them);
   `Extractor` does the same work in steps (`step(frames)` returns progress, then
   `finish`) for a caller that must keep drawing, and `extract` is a loop over it;
@@ -34,13 +34,7 @@ tooling, self-hosted on our player:
   distance, where two exact renders are about 3 dB apart.
 - `crates/sid-player/examples/extract_patches.rs`: thin wrapper writing a curated .sidpatch.
 - `crates/sid-player/examples/patch_demo.rs`: headless render of a patch set to WAV.
-- GUI patch mode: `<host client> --gui --sid-patches session|FILE`. With `session` the
-  BACKEND delivers everything over the wire: it extracts patches from its `--sid-tune`
-  and ships them (`SidPatches`, .sidpatch text as the payload) alongside the event
-  kernel, so the client plays a tune's instruments with zero local files (compact
-  parameters on the wire, never audio). FILE = a local .sid (dynamic extraction) or a
-  curated .sidpatch. Keys play patches on the local event kernel, 1-9 select. Extracted
-  files stay out of git like the tune-derived regstreams.
+- Extracted files stay out of git like the tune-derived regstreams.
 
 ## What an instrument is, empirically
 
@@ -78,8 +72,8 @@ waveforms (the manifest's category hypothesis, confirmed by `51` control bytes),
 Delta/Hawkeye/RoboCop 3 are heavily filter-routed while Commando/Monty run filterless
 (matches the FCut scan done when the siddump converter was verified).
 
-The hard-restart `09` frame's mechanism was later settled by measurement (see the plan's
-"Chip model: settled facts"): the test bit DRAINS the envelope to zero and holds it, so
+The hard-restart `09` frame's mechanism was later settled by measurement (see "Chip model: settled facts" in
+[architecture-chip.md](architecture-chip.md)): the test bit DRAINS the envelope to zero and holds it, so
 the note's attack always starts from a known state. That is why Tel leads every program
 with it, and any faithful playback of these patches depends on that envelope behavior.
 
@@ -100,14 +94,10 @@ with it, and any faithful playback of these patches depends on that envelope beh
 - An extracted instrument is a tiny data patch: roughly (adsr u16, control program ~4 B,
   pw program ~4 B, pitch program ~4 B, filter ~3 B). "The Comic Bakery bass" fits in a
   few dozen bytes.
-- Playing one live = expanding note-on into this register program at frame rate,
-  client-side, into the event kernel. That is exactly the phase-4 live-mode mapper's
-  job; extracted patches are its patch format. Onset-critical writes stay local (the
-  design law).
-- Backend-value check (design-backend-value.md): an extracted patch is a closed-form
-  function of (note, velocity). As a solo local instrument it makes the backend a patch
-  server, which the invariant rejects. Extracted patches are CLIENT-SIDE data for live
-  and jam modes, never a new argument for the backend.
+- Playing one live = expanding note-on into this register program at frame rate. That
+  is `PatchSynth`'s job; extracted patches are its patch format.
+- An extracted patch is a closed-form function of (note, velocity): plain data, with no
+  state beyond the note's age.
 
 ## Finding: polyphonic cross-voice patches (the Commando bell)
 
@@ -129,9 +119,9 @@ round-robin allocation, each chord note's modulator IS another held note, so:
 - Allocation roulette: oldest-steal permutes who-modulates-whom per retrigger; the same
   chord voices differently depending on strike order.
 
-This is the plan's singleton-kernel argument made audible: ring, sync, and the shared
-filter couple the voices, which is exactly why the chip ships as ONE instrument-level
-kernel (per-voice render-and-sum could not produce these patches at all). Siblings worth
+This is the one-chip argument made audible: ring, sync, and the shared filter couple the
+voices, which is exactly why the chip is modeled as ONE unit (per-voice render-and-sum
+could not produce these patches at all). Siblings worth
 playing the same way: hard-sync patches (Commando's `43`, Delta's bass), combined
 waveforms (Kentilla/Ghouls `51`), and filter patches (all routed voices share the one
 filter). A future patch-format extension could OPTIONALLY pin a modulator frequency per

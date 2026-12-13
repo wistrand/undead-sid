@@ -50,8 +50,7 @@ pub(crate) const MIN_FRAME_CYCLES: u64 = 985;
 const SENTINEL: u16 = 0xFFF9;
 
 /// A tune on whichever host its file needs: the PSID subset (frame-called play routine)
-/// or the RSID machine (interrupt-driven, rsid.rs). Offline tools use this; the live
-/// backend still takes [PsidPlayer] only.
+/// or the RSID machine (interrupt-driven, rsid.rs).
 pub enum Tune {
     Psid(PsidPlayer),
     Rsid(rsid::RsidPlayer),

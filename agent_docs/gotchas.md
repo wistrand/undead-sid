@@ -49,7 +49,7 @@ Non-obvious traps in the SID crates and the harness, with the symptom that revea
   forever. After changing `snap.rs` or what `SidRunner::snapshot`/`restore` carry, rebuild the wasm
   (`./scripts/build-sid-wasm.sh`) and every native consumer together.
 
-- **Read the plan's "Measuring stick" sections before comparing two harness numbers.** The
+- **Read the "Measuring stick" sections of [findings-measurements.md](findings-measurements.md) before comparing two harness numbers.** The
   acceptance ratios were re-based when three harness defects were fixed (same-window cross
   pair, gain-matched mask, frame-rate buzz notch), and again when the model was given the
   recording's noise floor. A ratio recorded under one stick is not comparable with one

@@ -43,7 +43,7 @@ const VOLUME_DC_8580: f64 = -0.08;
 /// tau 19.5-27 ms on both chips (5.9-8.2 Hz; 6.5 Hz taken), which is the whole capture
 /// chain, not the board alone. It lives in the chip, not the renderer, because the DC
 /// term above must never reach a consumer uncoupled, and because chip state rides the
-/// snapshot (a keyframe resync stays exact). `2*pi*f/clock`: the one-pole coefficient
+/// snapshot (a restore stays exact). `2*pi*f/clock`: the one-pole coefficient
 /// to first order, exact enough at 4e-5 and free of libm.
 /// Optional broadband noise floor ("hiss"), OFF by default: the per-cycle peak of a
 /// uniform white source added to the output after the volume stage. MEASURED from the
@@ -285,7 +285,7 @@ impl Sid {
         // `ev_state_load`) would keep the wrong FilterParams and diverge from the reference.
         // NOTE: a custom set_filter_params override is NOT serialized -- snapshots capture
         // model + that model's default params; the fitted-personality harness path does not
-        // snapshot over the wire, so default params are always the correct restore target.
+        // snapshot, so default params are always the correct restore target.
         self.filter.set_params(match self.model {
             ChipModel::Mos6581 => FilterParams::mos6581(),
             ChipModel::Mos8580 => FilterParams::mos8580(),

@@ -1,0 +1,103 @@
+# Architecture: the chip model
+
+`crates/sid-core/`: the MOS 6581/8580, clocked per chip cycle, driven by cycle-stamped
+register writes. Read "Chip model: settled facts" below before changing any chip
+parameter. How each fact was reached is in
+[findings-measurements.md](findings-measurements.md); how to measure a change is in
+[architecture-validation.md](architecture-validation.md).
+
+## What the SID is
+
+A deterministic chip: 3 oscillators (saw/triangle/pulse/noise LFSR) with hard sync and ring
+modulation, per-voice ADSR envelopes with well-documented hardware quirks, and ONE shared
+analog multimode filter (the nonlinear, per-unit-variable part). 29 registers at
+$D400-$D41C, 25 writable; a write address fits in 5 bits. Music is a program poking these
+registers, nominally at the ~50 Hz PAL frame rate, up to kHz rates for sample playback
+through the volume register (the digi trick).
+
+The shared filter couples the voices, so the chip is one stateful unit: per-voice
+render-and-sum is WRONG for it. Its natural input is a timestamped register-write stream,
+order-sensitive and loss-intolerant (a lost gate-off is a stuck note; write order changes
+envelope behavior).
+
+## Where things live
+
+| Piece                  | Where (`crates/sid-core/src/`)   | Role                                                                    |
+|------------------------|----------------------------------|-------------------------------------------------------------------------|
+| register file, `Sid`   | `chip.rs`                        | the 29 registers, routing, voice 3 off, OSC3/ENV3 readback, DC and AC coupling |
+| oscillators            | `oscillator.rs`                  | accumulator, waveforms, combined waveforms, LFSR, sync, ring mod         |
+| envelope               | `envelope.rs`                    | ADSR with the rate counter, the delay bug, the test-bit drain            |
+| filter                 | `filter.rs`                      | two-integrator loop at the chip clock, per-revision `FilterParams`       |
+| C64 output path        | `analog.rs`                      | the board's output stage, used when comparing against recordings         |
+| `SidRunner`            | `runner.rs`                      | the one clock, event queue and resampler behind every consumer           |
+| traces                 | `trace.rs`                       | the `.regstream` text format                                             |
+| snapshot               | `snap.rs`, `SidRunner::snapshot` | chip state + absolute cycle, versioned (`SNAP_VERSION`)                  |
+| wasm ABI               | `wasm_abi.rs`                    | the `ev_*` exports, wasm32 only                                          |
+
+`SidRunner` is the single implementation of cycle-to-sample bookkeeping. The native
+renderers, the wasm kernel and the instrument all go through it. A restored snapshot is
+bit-identical to an uninterrupted run once the resampler history has refilled
+(`runner::resync_settle_samples`).
+
+The same source is built natively and to wasm32 (`scripts/build-sid-wasm.sh`). The chip is
+deterministic, so native and wasm renders of one trace must be bit-identical: assert
+equality, no tolerance bands. That is why the runtime path uses no host libm. The `ev_*`
+ABI and the snapshot format are contracts (see [CLAUDE.md](../CLAUDE.md) "Invariants").
+
+## The chip core, by subcomponent
+
+| Subcomponent           | Fidelity target                        | Source of truth                                   | Verification                                        |
+|------------------------|----------------------------------------|---------------------------------------------------|-----------------------------------------------------|
+| Oscillators, sync, ring mod | bit-exact                         | datasheet + die-level RE literature                | unit vectors from published docs; trace determinism  |
+| Noise LFSR             | bit-exact                              | published LFSR analysis                            | period + tap assertions                              |
+| ADSR envelope          | bit-exact incl. documented quirks (rate counter, delay bug) | published envelope internals analyses | state-machine unit tests from the literature         |
+| Combined waveforms     | within published analytic models       | published combined-waveform studies                | spectral distance vs SOASC tunes that use them       |
+| DAC nonlinearity       | modeled (non-monotonic ladder)         | published measurements                             | level-curve assertions                               |
+| Filter                 | inside real-chip variance, per revision| die-derived circuit topology + fits from SOASC     | response curves + SOASC spectral metric              |
+| C64 output path        | modeled (board op-amp + RC)            | schematics                                         | included in the SOASC comparison chain               |
+
+Sequencing decision: 8580 first (more linear filter, better documented, less unit variance),
+then 6581 as fitted parameter-set personalities. Shipping distinct chip personalities as
+selectable variants is a feature (the chip lottery, as a patch), not scope creep.
+
+The filter is forward circuit modeling (two-integrator loop, saturating stage, cutoff-DAC
+mapping) with a small parameter set fitted per revision. It is the only subcomponent without a
+bit-exact finish line; its acceptance test is the SOASC metric below.
+
+## Chip model: settled facts
+
+Facts established by measurement against SOASC recordings, with the falsified alternatives
+recorded so nobody re-litigates them. PROVISIONAL marks what is still a stand-in.
+
+| Behavior                | Model                                                       | Settled by                                                                 |
+|-------------------------|-------------------------------------------------------------|----------------------------------------------------------------------------|
+| Pulse comparator        | high while acc >= pw; pw=0 constant high                    | flipping it collapsed Kentilla's pw=0 combined arps (0.80 -> 5.67)          |
+| Combined waveforms      | AND + two-pass neighbor pull-down (PROVISIONAL analytic)    | two passes beat one/zero on Kentilla (0.80 -> 0.75); three regressed        |
+| Waveform select 0       | DAC input decays, ~1 ms integer exponential                 | tau swept 1-33 ms: no metric effect; value is taste, not fit                |
+| 8580 filter cutoff      | linear, base 30 Hz + 6.0 Hz/step                            | transfer measurement on RoboCop 3: null at ~420 Hz for fc=64                |
+| 8580 notch depth        | `notch_leak` 0.04 (BP-phased residue, eps*Q = -20 dB)       | measured null ~20 dB deep; an ideal SVF null is 25+ dB too deep             |
+| 8580 resonance          | Q 0.707 to 2.4 linear in res                                | measured null width matches Q 2.4 exactly (-10.7 dB at +-6 percent)         |
+| Filter input distortion | x + 0.2x^2 - 0.1x^3 on normalized input (`input_a2`)        | intermodulation sweep optimum on RoboCop 3; neutral on all other tunes      |
+| Hard restart (test bit) | test DRAINS the envelope to zero and holds it (see below) | rise times exceed the 35.6 ms delay-bug maximum; noise frame silent on chip |
+| CIA default rate        | 60 Hz (latch 16421) when a CIA tune never programs it       | forcing 50 Hz made Wizball measurably worse                                 |
+| CIA rate tracking       | LIVE: the player re-samples the latch after every play call | Galway programs the timer from the play routine; load-time-only was 3x slow |
+| 6581 cutoff             | measured table (`cutoff_knots`), flat near 290 Hz to fc ~770 then 3.5x per 256 steps; moved by the signal (`fc_mod`) | `--tf` per-setting fits on ten R4 recordings; see "6581 cutoff curve" and "6581 signal-dependent cutoff" |
+| 6581 personality        | `lp_leak` 0.03, `hp_gain` 0.58, `fc_mod` 1000, q_max 1.2    | one chip, the MOS6581R4 capture; resonance and `input_a2` are still the 8580's; the DAC is NOT a follow-up (measured faithful on filterless 6581) |
+
+Hard restart in full: while the test bit is held the envelope is forced to zero; stepping
+resumes at the first FREE-RUNNING rate-counter match after release (matches never latch
+during the hold). Proof: Tel's test / noise / pulse three-frame protocol rises 40-48 ms
+after gate-on across five bass notes, beyond the 35.6 ms maximum a delay-bug wrap from the
+gate write could produce, and its one-frame noise burst is silent on the real chip where an
+attacking envelope blasted it 13 dB hot. This is also why the trick exists: the attack
+always starts from zero, so every note sounds the same.
+
+Falsified (do not retry without new evidence): per-voice DC offsets (every value made the
+metric worse; the 8580's centered DACs are the right model), LFSR leak-to-zero under test
+(the silent hard-restart burst is the envelope, not the noise register), envelope
+rate-counter phase as a fit knob (physically real power-on unknowable, plumbed as
+`set_env_phase`/`--envphase`, metrically invisible at 32-band resolution), and cutoff
+base 150 (an artifact of pre-fine-alignment fitting on Delta; Delta is indifferent).
+Vindicated under suspicion: hard-sync semantics, the player's write timing (a unison lead
+pair matches the recording nearly cycle-for-cycle), bass-pulse harmonic ratios, and the
+LFSR taps/output mapping.

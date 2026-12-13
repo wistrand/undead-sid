@@ -3,8 +3,7 @@
 //!
 //! .regstream is line-oriented text: `<cycle> <addr> <val>` per write, cycle as decimal
 //! PAL chip cycles (absolute, monotonically non-decreasing), addr and val as hex bytes.
-//! `#` starts a comment; blank lines are ignored. This is a dev/test fixture format, not
-//! the wire format (phase 1 defines RegFrame/RegKeyframe messages in the repo's proto).
+//! `#` starts a comment; blank lines are ignored. This is a dev/test fixture format.
 
 use crate::chip::PAL_CLOCK_HZ;
 use std::io::{self, Write as _};
