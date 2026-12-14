@@ -471,7 +471,14 @@ What changed:
   It still ends, as a note of the song, where its gate is cleared.
 - A note gated for less than `WAVE_HELD` frames has its pitch read on through those
   frames (`read_frames`). A pitch it only ends on is left out: players write the next
-  note's frequency ahead of its gate. A longer note is read under its gate, as before.
+  note's frequency ahead of its gate, or one the voice rests on. It is kept where it is
+  the instrument's: two notes of one shape move the same way from start to end, and
+  the note after one of them starts on another pitch (`cluster`, `movement`). Found on the demo tune (user: its
+  snare "sounds a bit odd"): the snare's and the kick's last step fall in the two
+  frames after the gate and were dropped, 2 and 3 semitones high. The 50 tunes after:
+  pitch after the gate Bionic Commando 83.5 to 100.0 %, Noisy Pillars 91.5 to 100.0,
+  Nemesis the Warlock 86.5 to 98.6, RoboCop 3 40.2 to 51.7; no tune's sound distance
+  up by more than 0.02 dB. A longer note is read under its gate, as before.
 - The waveform program keeps the steps after the gate where they change the waveform,
   ring or sync. A step that sets the test bit or selects no waveform ends it: that is a
   player ending the note.

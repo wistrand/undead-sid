@@ -42,6 +42,8 @@ struct Note {
     /// The first time the envelope registers were given a faster release after the gate
     /// was cleared: how many frames after, the value, and the cycle of the write.
     cut: Option<(usize, u16, u64)>,
+    /// The frequency the voice's next note starts on. None for the last on a voice.
+    next_freq: Option<u16>,
     ctrl: Vec<u8>,
     freq: Vec<u16>,
     /// Per frame, the cycle of the last frequency write before its end.
@@ -265,6 +267,7 @@ impl Extractor {
                                     gate_off: None,
                                     adsr: s.adsr,
                                     cut: None,
+                                    next_freq: None,
                                     ctrl: Vec::new(),
                                     freq: Vec::new(),
                                     freq_at: Vec::new(),
@@ -343,6 +346,13 @@ impl Extractor {
                 n.end_cycle = n.gate_off.unwrap_or(now);
             }
             notes.push(n);
+        }
+        for voice in 0..3u8 {
+            let mut of_voice: Vec<usize> = (0..notes.len()).filter(|&i| notes[i].voice == voice).collect();
+            of_voice.sort_by_key(|&i| notes[i].start_cycle);
+            for pair in of_voice.windows(2) {
+                notes[pair[0]].next_freq = notes[pair[1]].freq.first().copied();
+            }
         }
         // The middle frame length: a CIA-timed tune's first frames can differ. A tune
         // whose calls are not evenly spaced (two interrupts a frame, a long and a short
@@ -479,22 +489,35 @@ fn ends_at_cut(n: &Note) -> bool {
 /// WAVE_HELD frames or more is read while the gate is set. A shorter one is read on
 /// after it: Commando's drums are gated for one frame, and play noise and then a pitch
 /// that moves in the frames that follow. A pitch the note only ends on, never heard in
-/// it before, is left out: players write the next note's frequency ahead of its gate.
+/// it before, is left out: players write the next note's frequency ahead of its gate, or
+/// one the voice rests on. [cluster] reads it after all where it is the instrument's.
 fn read_frames(n: &Note) -> usize {
+    read_span(n).0
+}
+
+/// [read_frames], and the frames there are to read: more, if an ending was left out.
+fn read_span(n: &Note) -> (usize, usize) {
     let gated = gated_frames(n);
     // Nothing is heard after the envelope is cut.
     let all = n.ctrl.len().min(n.freq.len()).min(n.cut.map_or(usize::MAX, |(frames, _, _)| gated + frames + 1));
     if gated >= WAVE_HELD as usize || all <= gated {
-        return gated;
+        return (gated, gated);
     }
     let last = n.freq[all - 1];
     let run = (0..all).rev().take_while(|&i| n.freq[i] == last).count();
     let start = all - run;
     if start >= gated && !n.freq[..start].contains(&last) {
-        start.max(gated)
+        (start.max(gated), all)
     } else {
-        all
+        (all, all)
     }
+}
+
+/// A note's pitch over its first `frames` frames, in tenths of a semitone from where it
+/// starts. None if the voice's frequency register was zero in one of them.
+fn movement(n: &Note, frames: usize) -> Option<Vec<i32>> {
+    let freq = n.freq.get(..frames).filter(|freq| freq.iter().all(|&f| f > 0))?;
+    Some(freq.iter().map(|&f| ((semitones(f) - semitones(freq[0])) * 10.0).round() as i32).collect())
 }
 
 /// The fewest frames a pitch must last, before and after a step, for the step to start
@@ -586,6 +609,7 @@ fn slice(n: &Note, from: usize, until: usize) -> Note {
         gate_off: n.gate_off,
         adsr: n.adsr,
         cut: n.cut,
+        next_freq: n.next_freq,
         ctrl: n.ctrl[from..until].to_vec(),
         freq: n.freq[from..until].to_vec(),
         freq_at: n.freq_at[from..until].to_vec(),
@@ -640,10 +664,31 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
     let tuning = scale_tuning(notes);
     // A note is read up to where it becomes another under the same gate.
     let cuts_of: Vec<Vec<usize>> = notes.iter().map(|n| if n.ctrl.is_empty() { Vec::new() } else { cuts(n) }).collect();
-    let read = |i: usize| cuts_of[i].first().copied().unwrap_or_else(|| read_frames(&notes[i]));
     // First what each note is apart from its pitch, so that notes of one instrument can
     // be compared frame by frame to find the frames played at a fixed pitch.
     let shapes: Vec<Option<Patch>> = notes.iter().map(|n| if n.ctrl.is_empty() { None } else { shape(n) }).collect();
+    // A pitch a note only ends on is the instrument's, not the next note's written
+    // ahead, if two notes of one shape move the same way from start to end and the note
+    // after one of them starts on another pitch. The demo tune's snare and kick fall a
+    // last step after their gates; six of the kick's 42 hits fall to the bass note
+    // that follows, and are read as the rest are.
+    let spans: Vec<(usize, usize)> = notes.iter().map(read_span).collect();
+    // Per shape and movement: how many notes, and whether one is followed by another pitch.
+    let mut endings: HashMap<(String, Vec<i32>), (usize, bool)> = HashMap::new();
+    let ending = |i: usize| {
+        let (kept, all) = spans[i];
+        let shape = shapes[i].as_ref().filter(|_| kept < all)?;
+        Some((coarse_key(shape), movement(&notes[i], all)?))
+    };
+    for i in 0..notes.len() {
+        if let Some(key) = ending(i) {
+            let seen = endings.entry(key).or_default();
+            seen.0 += 1;
+            seen.1 |= notes[i].next_freq.is_some_and(|next| next != notes[i].freq[spans[i].1 - 1]);
+        }
+    }
+    let reads: Vec<usize> = (0..notes.len()).map(|i| if ending(i).and_then(|key| endings.get(&key)).is_some_and(|&(count, own)| count >= 2 && own) { spans[i].1 } else { spans[i].0 }).collect();
+    let read = |i: usize| cuts_of[i].first().copied().unwrap_or(reads[i]);
     let mut alike: HashMap<String, Vec<(&Note, usize)>> = HashMap::new();
     for (i, (n, shape)) in notes.iter().zip(&shapes).enumerate() {
         if let Some(shape) = shape {
@@ -665,7 +710,7 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
             continue;
         };
         // A note that is one note is read on after its gate, if the gate is short.
-        let gated = if cuts_of[i].is_empty() { read_frames(n) } else { gated_frames(n) };
+        let gated = if cuts_of[i].is_empty() { reads[i] } else { gated_frames(n) };
         let nowhere = [false; FIXED_FRAMES];
         let mut parts = Vec::new();
         // The program of the part before, its cluster, and the frame it started at.
