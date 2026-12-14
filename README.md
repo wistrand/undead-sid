@@ -9,6 +9,8 @@ The chip model is implemented from the datasheet and published die-level reverse
 literature, and validated against real-hardware recordings (SOASC). No existing SID emulator
 was read, run, or used as a test oracle.
 
+Full instrument at [undead-sid-synth](https://wistrand.github.io/undead-sid-synth/)
+
 [![The browser player with Cybernoid II loaded: oscilloscope, piano roll of the three voices, and the filter state](docs/player.png)](https://wistrand.github.io/undead-sid/)
 
 ## Quick start
@@ -49,8 +51,8 @@ All in `crates/`.
 | `sid-web`        | the WebAssembly build behind the `docs/` site                     |
 | `specmetric`     | spectral distance metric used to compare renders with recordings  |
 
-`sid-instrument` is the engine of a VST3 plugin that is being developed in a separate
-repository. To hear it without a host:
+`sid-instrument` is the engine of a VST3 plugin developed in its own repository,
+[undead-sid-synth](https://github.com/wistrand/undead-sid-synth). To hear it without a host:
 
 ```bash
 cargo run --release -p sid-instrument --example render_chord -- 8580 chord.wav

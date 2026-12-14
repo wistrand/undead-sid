@@ -15,7 +15,8 @@ tune.sid -> sid-player (mos6502 + SID-trap bus + frame/CIA scheduler) -> registe
 
 `sid-core` is also built to wasm32 as an event kernel for external consumers, which also use
 `sid-player` natively. Those consumers are outside this repo. One is the planned VST3
-instrument in the sibling repository `undead-sid-synth`, which owns its own plan.
+instrument in the sibling repository [undead-sid-synth](https://github.com/wistrand/undead-sid-synth),
+which owns its own plan.
 
 ## Layout
 

@@ -1,8 +1,8 @@
 # Architecture: the playable instrument
 
 `crates/sid-instrument/`: notes in, samples out, over one chip. It is the engine of the VST3
-plugin in the sibling repository `undead-sid-synth` and is kept here because it depends only on
-`sid-core` and is testable without a host.
+plugin in the sibling repository [undead-sid-synth](https://github.com/wistrand/undead-sid-synth)
+and is kept here because it depends only on `sid-core` and is testable without a host.
 
 The module header of `crates/sid-instrument/src/lib.rs` states the caller-facing rules.
 This file holds the design and the reasons. Where the two disagree, the code is right.

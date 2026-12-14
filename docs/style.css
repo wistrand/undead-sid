@@ -79,7 +79,7 @@ header.hero { padding: 24px 0 16px; }
 /* Kept for screen readers and search engines; the name is already shown in the nav. */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 header.hero h1 { font-size: clamp(1.7rem, 4.5vw, 2.5rem); line-height: 1.2; letter-spacing: -0.02em; }
-header.hero p { color: var(--muted); max-width: 62ch; margin-top: 14px; font-size: 1.05rem; }
+header.hero p { color: var(--muted); margin-top: 14px; font-size: 1.05rem; }
 
 section { padding: 36px 0; border-top: 1px solid var(--border); }
 section h2 { font-size: 1.25rem; margin-bottom: 14px; }
