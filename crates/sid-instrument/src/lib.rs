@@ -296,6 +296,14 @@ pub struct Program {
     /// shorter, so nothing the tune did between frames is left out. Read as 1/16 to 16;
     /// 0 is read as [PROGRAM_SPEED_ONE].
     pub speed: u16,
+    /// Ticks after which the program clears the gate itself, though the note is still
+    /// held: a tune's drum is gated for one frame whatever the length of its note. The
+    /// first tick counts as the wave steps' first does. 0: the gate follows the note.
+    pub gate_ticks: u8,
+    /// What ends the sound: this many ticks after the note-off the envelope registers
+    /// are written with this value (attack and decay in the high byte, sustain and
+    /// release in the low) in place of the patch's. None: the patch's release runs.
+    pub cut: Option<(u8, u16)>,
 }
 
 /// The control-register bits a program may set: the four waveforms, ring and sync.
@@ -476,6 +484,8 @@ struct Voice {
     /// Ticks until a released voice's envelope has certainly reached zero. At zero an
     /// unheld voice is parked (see [Instrument::targets]).
     release_left: u32,
+    /// Ticks since the note was released.
+    off_age: u32,
 }
 
 struct Chip {
@@ -544,7 +554,7 @@ impl Instrument {
             active: chip_index(model),
             output: OutputPath::c64(sample_rate as f64),
             patch: Patch::default(),
-            voices: [Voice { note: 60, held: false, order: 0, retrigger: false, age: 0, pitch_age: 0, slide_over: false, release_left: 0 }; VOICES],
+            voices: [Voice { note: 60, held: false, order: 0, retrigger: false, age: 0, pitch_age: 0, slide_over: false, release_left: 0, off_age: 0 }; VOICES],
             note_ons: 0,
             reset: false,
             level: 1.0,
@@ -632,7 +642,7 @@ impl Instrument {
                 oldest
             });
         self.note_ons += 1;
-        self.voices[index] = Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0, pitch_age: 0, slide_over: false, release_left: 0 };
+        self.voices[index] = Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0, pitch_age: 0, slide_over: false, release_left: 0, off_age: 0 };
     }
 
     /// Ties `note` to the held note `from`: the voice holding `from` moves to `note` with
@@ -662,6 +672,7 @@ impl Instrument {
         for (voice, patch) in self.voices.iter_mut().zip(&self.patch.voices) {
             if voice.held && voice.note == note {
                 voice.held = false;
+                voice.off_age = 0;
                 voice.release_left = release_ticks_at(patch.release, speed);
             }
         }
@@ -673,6 +684,7 @@ impl Instrument {
         for (voice, patch) in self.voices.iter_mut().zip(&self.patch.voices) {
             if voice.held {
                 voice.held = false;
+                voice.off_age = 0;
                 voice.release_left = release_ticks_at(patch.release, speed);
             }
         }
@@ -725,9 +737,16 @@ impl Instrument {
                 regs[base + 1] = (freq >> 8) as u8;
                 regs[base + 2] = width as u8;
                 regs[base + 3] = (width >> 8) as u8;
-                regs[base + 4] = program.control(voice.age) | if voice.held { CTRL_GATE } else { 0 };
+                let gated = voice.held && (program.gate_ticks == 0 || voice.age <= program.gate_ticks as u32);
+                regs[base + 4] = program.control(voice.age) | if gated { CTRL_GATE } else { 0 };
                 regs[base + 5] = (patch.attack & 0x0F) << 4 | (patch.decay & 0x0F);
                 regs[base + 6] = (patch.sustain & 0x0F) << 4 | if voice.held || voice.release_left > 0 { patch.release & 0x0F } else { 0 };
+                // The program's cut takes the envelope over from the patch.
+                if let Some((ticks, value)) = program.cut.filter(|&(ticks, _)| !voice.held && voice.off_age >= ticks as u32) {
+                    let _ = ticks;
+                    regs[base + 5] = (value >> 8) as u8;
+                    regs[base + 6] = value as u8;
+                }
                 continue;
             }
             let steps = modulation.arp.steps();
@@ -834,6 +853,7 @@ impl Instrument {
                     voice.age = voice.age.saturating_add(1);
                     if !voice.held {
                         voice.release_left = voice.release_left.saturating_sub(1);
+                        voice.off_age = voice.off_age.saturating_add(1);
                     }
                     voice.pitch_age = voice.age;
                 }
@@ -1144,7 +1164,7 @@ mod tests {
     fn program(wave: &[(u8, u8)], pulse: PulseProgram, pitch: PitchProgram) -> Program {
         let mut steps = [(0, 0); PROGRAM_WAVE_STEPS];
         steps[..wave.len()].copy_from_slice(wave);
-        Program { wave: steps, wave_len: wave.len() as u8, pulse, pitch, speed: PROGRAM_SPEED_ONE }
+        Program { wave: steps, wave_len: wave.len() as u8, pulse, pitch, speed: PROGRAM_SPEED_ONE, gate_ticks: 0, cut: None }
     }
 
     fn table(steps: &[PitchStep], end: TableEnd) -> PitchProgram {
@@ -1345,6 +1365,25 @@ mod tests {
         patch.low_pass = true;
         patch.voices[1].filtered = false;
         assert_eq!(registers_after(&patch, 0, 0)[0x17] & 0x0F, 0x05);
+    }
+
+    #[test]
+    fn a_program_can_clear_the_gate_itself_and_cut_the_envelope_at_the_note_off() {
+        let mut drum = program(&[(0x41, 1), (0x81, 2), (0x41, 1)], PulseProgram::Knob, PitchProgram::Steady);
+        drum.gate_ticks = 1;
+        drum.cut = Some((0, 0x0000));
+        let per_tick = (RATE / TICKS_PER_SECOND) as usize;
+        let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+        instrument.set_patch(&with_program(drum));
+        instrument.note_on(60);
+        render(&mut instrument, 1);
+        assert_eq!(instrument.targets()[4], 0x41, "gated on the first tick");
+        // Still held, two ticks on: the noise step, and the gate is the program's.
+        render(&mut instrument, 2 * per_tick);
+        assert_eq!(instrument.targets()[4], 0x80);
+        assert_ne!(instrument.targets()[6] & 0x0F, 0, "the patch's release until the note-off");
+        instrument.note_off(60);
+        assert_eq!((instrument.targets()[5], instrument.targets()[6]), (0, 0), "the cut is the envelope from the note-off");
     }
 
     #[test]

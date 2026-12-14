@@ -23,6 +23,8 @@ struct VState {
     pw: u16,
     ctrl: u8,
     adsr: u16,
+    /// Cycle of the last write to either envelope register.
+    adsr_cycle: u64,
 }
 
 struct Note {
@@ -37,6 +39,9 @@ struct Note {
     /// Cycle of the write that cleared the gate, while the note is still being observed.
     gate_off: Option<u64>,
     adsr: u16,
+    /// The first time the envelope registers were given a faster release after the gate
+    /// was cleared: how many frames after, the value, and the cycle of the write.
+    cut: Option<(usize, u16, u64)>,
     ctrl: Vec<u8>,
     freq: Vec<u16>,
     /// Per frame, the cycle of the last frequency write before its end.
@@ -259,6 +264,7 @@ impl Extractor {
                                     end_cycle: w.cycle,
                                     gate_off: None,
                                     adsr: s.adsr,
+                                    cut: None,
                                     ctrl: Vec::new(),
                                     freq: Vec::new(),
                                     freq_at: Vec::new(),
@@ -270,8 +276,8 @@ impl Extractor {
                                 });
                             }
                         }
-                        5 => s.adsr = (s.adsr & 0x00FF) | ((w.val as u16) << 8),
-                        _ => s.adsr = (s.adsr & 0xFF00) | w.val as u16,
+                        5 => (s.adsr, s.adsr_cycle) = ((s.adsr & 0x00FF) | ((w.val as u16) << 8), w.cycle),
+                        _ => (s.adsr, s.adsr_cycle) = ((s.adsr & 0xFF00) | w.val as u16, w.cycle),
                     }
                 }
                 0x15 => self.fc = (self.fc & 0x7F8) | (w.val & 7) as u16,
@@ -314,6 +320,11 @@ impl Extractor {
                 let tail = n.ctrl.iter().rev().take_while(|&&c| c & 1 == 0).count();
                 if tail == 1 {
                     n.end_cycle = n.gate_off.unwrap_or(frame_end);
+                }
+                // A faster release written after the gate ends the sound. Any other
+                // change is the next note's envelope, written ahead of its gate.
+                if n.cut.is_none() && state.adsr != n.adsr && state.adsr & 0x0F < n.adsr & 0x0F {
+                    n.cut = Some((tail - 1, state.adsr, state.adsr_cycle));
                 }
                 if tail >= TAIL_FRAMES {
                     self.notes.extend(self.open[v].take());
@@ -365,7 +376,9 @@ impl Extractor {
         let clock_hz = sid_core::PAL_CLOCK_HZ as u32;
         let mut song_notes: Vec<SongNote> = Vec::with_capacity(notes.len());
         for (n, parts) in notes.iter().zip(&parts_of) {
-            let end = n.end_cycle.max(n.start_cycle);
+            // A note gated briefly and cut later lasts until the cut ([ends_at_cut]).
+            let cut_at = n.cut.filter(|_| parts.len() == 1 && ends_at_cut(n)).map_or(0, |(_, _, cycle)| cycle.min(duration_cycles));
+            let end = n.end_cycle.max(n.start_cycle).max(cut_at);
             // A tied note starts at the frequency write that moved the pitch.
             let starts_at = |part: usize| if part == 0 { n.start_cycle } else { n.freq_at[parts[part].at].clamp(n.start_cycle, end) };
             for (index, part) in parts.iter().enumerate() {
@@ -451,6 +464,17 @@ fn off_scale(cents: i16, tuning: i16) -> u16 {
     ((cents - tuning + 150).rem_euclid(100) - 50).unsigned_abs()
 }
 
+/// Whether a note ends, as a note of the song, where its envelope is cut and not where
+/// its gate is cleared. Commando's drums are gated for one frame and cut 3, 9 or 15
+/// frames later, as long as the score says: the gate is the instrument's, the cut is
+/// the note's length. A note gated for WAVE_HELD frames or more ends with its gate.
+fn ends_at_cut(n: &Note) -> bool {
+    let gated = gated_frames(n);
+    // The frame after the gate has to be one the waveform program keeps ([shape]).
+    let kept = n.ctrl.get(gated).is_some_and(|&control| control & 0x08 == 0 && control & 0xF0 != 0);
+    n.cut.is_some_and(|(frames, _, _)| frames >= 1) && gated < WAVE_HELD as usize && kept
+}
+
 /// How many of a note's frames its pitch is read from. A note whose gate is held for
 /// WAVE_HELD frames or more is read while the gate is set. A shorter one is read on
 /// after it: Commando's drums are gated for one frame, and play noise and then a pitch
@@ -458,7 +482,8 @@ fn off_scale(cents: i16, tuning: i16) -> u16 {
 /// it before, is left out: players write the next note's frequency ahead of its gate.
 fn read_frames(n: &Note) -> usize {
     let gated = gated_frames(n);
-    let all = n.ctrl.len().min(n.freq.len());
+    // Nothing is heard after the envelope is cut.
+    let all = n.ctrl.len().min(n.freq.len()).min(n.cut.map_or(usize::MAX, |(frames, _, _)| gated + frames + 1));
     if gated >= WAVE_HELD as usize || all <= gated {
         return gated;
     }
@@ -560,6 +585,7 @@ fn slice(n: &Note, from: usize, until: usize) -> Note {
         end_cycle: n.end_cycle,
         gate_off: n.gate_off,
         adsr: n.adsr,
+        cut: n.cut,
         ctrl: n.ctrl[from..until].to_vec(),
         freq: n.freq[from..until].to_vec(),
         freq_at: n.freq_at[from..until].to_vec(),
@@ -741,7 +767,7 @@ fn coarse_key(p: &Patch) -> String {
         PitchProg::Vib { .. } => "vib".to_string(),
     };
     let filt = p.filter.as_ref().map(|f| format!("f{:02X}:{:X}", f.mode, f.res)).unwrap_or_else(|| "-".into());
-    format!("{:04X}|{}|{pulse}|{pitch}|{filt}", p.adsr, wave.join(","))
+    format!("{:04X}|{}|{pulse}|{pitch}|{filt}|{:?}", p.adsr, wave.join(","), p.cut)
 }
 
 /// One patch per cluster: the program shape from the first member, numeric fields
@@ -960,7 +986,10 @@ fn shape(n: &Note) -> Option<Patch> {
     // A step after the gate is kept where it changes the waveform, ring or sync: a
     // drum gated for one frame plays noise and then a tone after it. One that only
     // clears the gate is the release itself.
-    while wave.len() > 1 && wave[wave.len() - 1].0 & 1 == 0 && wave[wave.len() - 1].0 & 0xFE == wave[wave.len() - 2].0 & 0xFE {
+    // A note that ends at its cut is held past its gate: there the step that clears
+    // the gate is the program's.
+    let held_on = ends_at_cut(n);
+    while wave.len() > 1 && wave[wave.len() - 1].0 & 1 == 0 && wave[wave.len() - 1].0 & 0xFE == wave[wave.len() - 2].0 & 0xFE && !(held_on && wave[wave.len() - 2].0 & 1 == 1) {
         wave.pop();
     }
     if wave.is_empty() {
@@ -1004,7 +1033,9 @@ fn shape(n: &Note) -> Option<Patch> {
         None
     };
 
-    Some(Patch { name: String::new(), adsr: n.adsr, wave, pulse, pitch: PitchProg::Steady, filter })
+    // A note that ends at its cut is cut by its note-off.
+    let cut = n.cut.map(|(frames, value, _)| (if held_on { 0 } else { frames.min(255) as u8 }, value));
+    Some(Patch { name: String::new(), adsr: n.adsr, wave, pulse, pitch: PitchProg::Steady, filter, cut })
 }
 
 #[cfg(test)]

@@ -35,9 +35,9 @@ close the reconstruction is. Never describe the result as lossless.
 |----------------------------------------------------------------------------------------------|-----------------------------------------------|
 | A note starts at a gate-on and nowhere else. Legato without a gate is one note.              | `extract.rs`, `Extractor::frame_inner`        |
 | A note keeps per-frame control, frequency and pulse width, plus envelope and filter, and since step 1 its voice and the cycles of its gate writes. | `extract.rs`, `Note` |
-| A note is closed at gate-off (the release is not observed).                                  | `extract.rs`, `Extractor::observe`            |
+| A note ends, as a note of the song, at its gate-off, or at its envelope cut if it is gated briefly. It is observed for `TAIL_FRAMES` after the gate. | `extract.rs`, `Extractor::observe`, `ends_at_cut` |
 | `Extractor::finish` returns patches and note counts only; `finish_song` returns the notes too. | `extract.rs`                                  |
-| A note's root is its first pitched frame, or its lowest pitch if it is an arpeggio; its pitch table counts from it. | `extract.rs`, `pitch_program` |
+| A note's root is its first pitched frame, its lowest pitch if it is an arpeggio, or the pitch it settles on if it starts off the tune's scale; its pitch table counts from it. | `extract.rs`, `pitch_program`, `scale_tuning` |
 | Observation is once per call of the tune's player, or once per frame where the calls cannot be told (see "Calls, not frames"). | `extract.rs`, `Extractor::frame` |
 | The clock is PAL, as a literal, in the extractor and in `midi_to_reg`.                        | `extract.rs`, `patch.rs`                      |
 | Window length and patch count are arguments. The 60 s and nine patches are the plugin's choice. | `Extractor::new`; `sid_params::tune` in the plugin repository |
@@ -45,6 +45,7 @@ close the reconstruction is. Never describe the result as lossless.
 | `PatchSynth` plays any patch per note on one chip with the full programs. It chooses the voice itself. | `patch.rs`, `PatchSynth::note_on` |
 | One chip only, in both repositories.                                                         |                                               |
 | The plugin plays one patch per instance, ignores the MIDI channel and has no program change. | plugin repository                             |
+| An export plays right in REAPER on Linux and in Ableton Live on macOS (user, 2026-12-14). No other host or platform is tried. | plugin repository |
 
 ## Split between the repositories
 
@@ -74,10 +75,10 @@ As built in step 1 (`crates/sid-player/src/song.rs` is authoritative):
 ```rust
 pub struct SongNote {
     pub start_cycle: u64,   // the gate-on write's own cycle, not the frame boundary
-    pub end_cycle: u64,     // the gate-off write's cycle, or the cut that closed the note
+    pub end_cycle: u64,     // the gate-off write's cycle; the envelope cut's for a briefly gated note
     pub voice: u8,          // 0..3, the physical voice
     pub root: Option<u8>,   // MIDI note number
-    pub tuning_cents: i16,  // root's offset from equal temperament at A = 440 Hz
+    pub tuning_cents: i16,  // root's offset from A = 440 Hz; up to 100, the root being on the tune's own scale
     pub patch: Option<usize>, // index into Song::patches
     pub tied: bool,           // no new gate: tied to the note before it on the voice
     pub restarts: bool,       // tied, with a pitch movement of its own that starts here
@@ -120,7 +121,9 @@ Decisions:
 - Timing is absolute and unquantized: a fixed tempo and a tick resolution chosen so one
   tick is a millisecond. Cycle-to-tick conversion uses integer arithmetic with one
   rounding rule. Tempo inference is a later, separate feature.
-- Pitch: `frequency = F * clock_hz / 2^24`; root is the nearest MIDI note. A frequency
+- Pitch: `frequency = F * clock_hz / 2^24`; root is the nearest note of the tune's own
+  scale (`scale_tuning`), which the file does not carry: a tune 25 cents flat plays 25
+  cents sharp from its file, in tune with itself. A frequency
   of zero, a noise-only note and a pitch outside MIDI's range are each handled
   explicitly, never by clamping silently.
 - Channels: 16 per file. More than 16 patches need a stated policy (open). Channel 10 has
@@ -136,7 +139,7 @@ The export is judged by playing it back and comparing with the original, in two 
 
 | Layer     | Comparison                                                                                      |
 |-----------|-------------------------------------------------------------------------------------------------|
-| Registers | Per frame and voice: frequency error in cents, gate timing, waveform mismatch, pulse-width and filter differences |
+| Registers | Per frame and voice: frequency error in cents, gate timing, waveform mismatch, pulse-width and filter differences; waveform and pitch of a released voice for `AFTER_GATE` frames |
 | Audio     | Both register streams through `sid-core`, scored with `specmetric` (`Cfg::soasc()` read as is, no alignment); in the `song_check` example only |
 
 Playback is `PatchSynth`, with one addition: a note-on that names the voice, so the
@@ -184,8 +187,10 @@ Each step lands tested and leaves existing callers unchanged.
   table, which settles the arpeggio, drum, slide and vibrato faults of the diagnosis
   ("After the pitch table" below); notes tied under one gate and register slides
   ("After tied notes and register slides"); waveform steps and combined filter modes
-  ("After waveform steps and filter modes"). Left: observing the release; pulse width
-  and cutoff, which are compared but not yet diagnosed. The plugin side of the table
+  ("After waveform steps and filter modes"); the release ("After the gate"); glides and
+  the tune's tuning; the envelope cut. Left: pulse width that runs on across notes,
+  cutoff, the tunes still poor after the gate, the instrument counts the release
+  added. The plugin side of the table
   is step 5's.
 - [ ] 5. Plugin repository: the export package and action. Its own plan.
 - [ ] 6. Multitimbral playback. Only after the user decides whether faithful single-chip
@@ -511,12 +516,72 @@ Three causes.
 A short arpeggio that the next note cuts off before it has come round twice is still a
 loop (`begun` in `pitch_program`): Comic Bakery's four arpeggios had become eight.
 
+### The envelope cut (2026-12-14)
+
+Commando still sounded odd after "After the gate". Replacing one register group at a
+time in the replay with the tune's own, and measuring the sound distance from the tune
+(5.94 dB as it was, 2.83 dB for the tune itself written once a frame):
+
+| Replay with the tune's | Distance |
+|------------------------|----------|
+| envelope registers     | 3.27 dB  |
+| pulse width            | 5.69 dB  |
+| frequency              | 5.85 dB  |
+| gate and waveform      | 5.94 dB  |
+
+Hubbard's players end a note by writing zero to its envelope registers. A drum is gated
+for one frame and zeroed 3, 9, 15 or 21 frames later, as long as the score says; a
+melody note is zeroed in the frame its gate is cleared. The extractor kept the envelope
+of the note's first frame only, so every tail rang at the release it started with (24 s
+on Commando's bass and lead).
+
+What changed:
+
+- `Note::cut`: the first faster release written after the gate. Any other change is
+  taken for the next note's envelope, written ahead of its gate.
+- `Patch::cut`, `cut@F:HHHH` at the end of a `.sidpatch` line: F frames after the
+  note-off the envelope registers are written with HHHH.
+- `ends_at_cut`: a note gated for less than `WAVE_HELD` frames and cut later ends,
+  as a note of the song, at the cut. Its gate is the instrument's: the waveform program
+  keeps the step that clears it, and `PatchSynth` obeys the gate bits of a program
+  that has any. Such a drum is now a MIDI note as long as the score had it.
+- Nothing is read after the cut: the voice is silent.
+- `sid-instrument`: `Program::gate_ticks` and `Program::cut`, the same two things.
+
+Sound distance from the tune, before to after (30 s each, not a harness ratio):
+Commando 6.02 to 3.18, Crazy Comets 21.40 to 4.74, International Karate 17.16 to 8.14,
+Mega Apocalypse 11.06 to 4.61, Thing on a Spring 7.83 to 4.32, Warhawk 7.93 to 6.42,
+2000 A.D. 3.83 to 3.21. Worse: To Be on Top (PSID) 10.07 to 10.74, Dazzler 3.57 to 4.00.
+Commando with every instrument on a chip of its own, as a host plays it: 6.87 to 3.66.
+
+Costs and open points:
+
+- More instruments where the cut differs: kite_circuit 40 to 50, Dazzler 53 to 59,
+  International Karate 27 to 33, Hawkeye 7 to 11, Parallax 11 to 15.
+- "After the gate" pitch counts frames after the cut, where nothing is heard: Crazy
+  Comets reads 98.3 to 83.6 % there. The line needs to stop at the cut. Not done.
+- The plugin stores `gate_ticks` and `cut` since its program format 3 (the same
+  evening). An archive exported before that holds format 2 programs and plays these
+  drums gated for their whole, now longer, notes: export again.
+
+Tested in hosts (user, 2026-12-14): exports made after these changes, opened as the
+REAPER project in REAPER on Linux and as the Live set in Ableton Live on macOS, play
+right. Commando and Comic Bakery were the tunes the faults were reported on. Windows
+and other hosts are not tried.
+
 ## Known limits, stated up front
 
 - A vibrato that the player does not restart with the note is replayed from the
   note-on, so it can be out of phase with the tune by up to its depth (Hawkeye).
 - A tied note changes the pitch movement only. If the tune changed waveform, pulse or
   envelope at that point, the change is lost.
+- A pulse width that the tune sweeps on across notes is restarted with every note
+  (Commando's lead: 13 % mean error; 0.25 dB of its sound distance).
+- A drum that alternates a fixed pitch with the note's is taken for a moving one where
+  too few notes show the fixed pitch: its MIDI number is then the fixed pitch's
+  (Commando's ring-modulated drum, 16 notes, three instruments).
+- Only the first envelope change after the gate is kept, and only a faster release.
+  A tune that restores the envelope and cuts again (Monty on the Run) loses the rest.
 - A tied note whose pitch movement is its own (`SongNote::restarts`) is an ordinary
   note in the MIDI file, often on another track than the note it is tied to: an
   instrument plays it with a new attack that the tune did not have.
@@ -537,9 +602,10 @@ loop (`begun` in `pitch_program`): Comic Bakery's four arpeggios had become eigh
 
 - Separate plugin instances cannot reproduce one chip's shared filter and oscillator
   coupling. An export played that way is a remix source, not a reconstruction.
-- Sub-frame register tricks are not representable as notes and patches.
-- A note's release is not observed today, so note lengths in the first version are gate
-  lengths.
+- Sub-frame register tricks are not representable as notes and patches. Commando
+  written once a frame is 2.83 dB from itself.
+- One plugin instance per instrument: nothing ends a note when the tune's voice is taken
+  by another instrument. The envelope cut covers the tunes that cut their own notes.
 - The instrument's `Program` still drops some of what `PatchSynth` plays (listed in
   [research-sid-instruments.md](research-sid-instruments.md)), so the plugin can sound
   further from the tune than the reconstruction check reports.

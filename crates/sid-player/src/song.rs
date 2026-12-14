@@ -7,14 +7,18 @@
 
 use crate::patch::Patch;
 
-/// One note: from the write that set a voice's gate to the write that cleared it, or one
-/// of several played under one gate.
+/// One note: from the write that set a voice's gate to the write that cleared it (or, for
+/// a note gated briefly, the write that cut its envelope), or one of several played
+/// under one gate.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SongNote {
     /// Chip cycle of the write that set the gate.
     pub start_cycle: u64,
-    /// Chip cycle of the write that cleared the gate. For a note cut short, the cycle of
-    /// what cut it: the end of the run, or the next gate-on on the voice.
+    /// Chip cycle of the write that cleared the gate. For a note gated for a few frames
+    /// and ended later by a write to its envelope registers, the cycle of that write:
+    /// the gate is then the instrument's, and this is the note's length in the score.
+    /// For a note cut short, the cycle of what cut it: the end of the run, or the next
+    /// gate-on on the voice.
     pub end_cycle: u64,
     /// The physical voice, 0 to 2.
     pub voice: u8,

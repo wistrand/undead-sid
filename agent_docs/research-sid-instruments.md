@@ -30,7 +30,8 @@ tooling, self-hosted on our player:
   What it drops against `PatchSynth`: waveform programs longer than eight steps,
   pitch tables longer than `PROGRAM_PITCH_STEPS`, the test bit, per-note pressure and
   bend programs, and a tied note that starts a pitch movement of its own. Pitch tables,
-  the tune's call rate and tied notes that run on are played since 2026-12-14. Measured against
+  the tune's call rate, tied notes that run on, steps after the gate and the envelope
+  cut (`Program::gate_ticks`, `Program::cut`) are played since 2026-12-14. Measured against
   `PatchSynth` on the 18 instruments of the two original tunes: 1.7 to 5.9 dB band
   distance, where two exact renders are about 3 dB apart.
 - `crates/sid-player/examples/extract_patches.rs`: thin wrapper writing a curated .sidpatch.
@@ -42,9 +43,11 @@ tooling, self-hosted on our player:
 Each tune collapses into a small set of recurring per-note REGISTER PROGRAMS. An
 instrument in these players is exactly:
 
-- ADSR word (2 bytes, written at or before gate-on).
+- ADSR word (2 bytes, written at or before gate-on), and in Hubbard's players a second
+  one written after the gate to end the note (`Patch::cut`, 2026-12-14).
 - A control program: per-frame waveform/control bytes from onset (e.g. `41,81,41*` =
-  pulse attack, one frame of noise, pulse body), usually stable within 1-4 frames.
+  pulse attack, one frame of noise, pulse body), usually stable within 1-4 frames. It
+  often goes on after the gate: a drum gated for one frame plays the rest released.
 - A pulse-width program: constant, one-way sweep, or oscillating PWM.
 - A pitch program relative to the note: steady, vibrato, slide, chord arpeggio, or a
   drum pitch-drop.

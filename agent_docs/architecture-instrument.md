@@ -61,6 +61,12 @@ Instrument::render(out)
   envelope, tuning, filter, bend and level stay the patch's. All of it runs on
   after the release, as `PatchSynth`'s does (2026-12-14): a tune's drum is often gated for
   one frame and plays its noise burst and pitch movement after it.
+- **A program can clear the gate itself and cut the envelope** (2026-12-14):
+  `Program::gate_ticks` clears the gate that many ticks into a held note, and
+  `Program::cut` replaces the patch's envelope registers a number of ticks after the
+  note-off. Hubbard's players end every note by zeroing the envelope; without the cut a
+  tail rings at the release the note started with, for seconds. The envelope is
+  otherwise the patch's: the cut is the one exception.
 - **`PitchProgram::Table` is `sid-player`'s pitch table at fixed size** (2026-12-14):
   `PROGRAM_PITCH_STEPS` steps, one a tick, each an offset from the note or a frequency
   register value, then hold, loop from a step, or a register slide. Same reading as
@@ -118,6 +124,9 @@ Local to this crate. The global ones are in `CLAUDE.md`.
   it is tied to: with three voices, an overlap alone cannot tell a legato line from a
   chord. The pitch movement runs on; a tied note that should start a movement of its
   own (another patch in the song) cannot, an instrument having one patch.
+- The tick clock is not restarted by a note-on, so a program's first step lasts between
+  one and two ticks. On a drum whose steps are one tick long the hits come out uneven
+  (found on Commando, 2026-12-14). Open.
 - Changing to a patch whose program has another speed mid-note re-reads sounding notes'
   ages in the new tick length.
 - Events between renders are not ordered in time: two changes before one render both land
@@ -131,5 +140,6 @@ cargo run --release -p sid-instrument --example render_chord -- [6581|8580] [out
 
 The unit tests in `src/lib.rs` cover pitch, allocation and stealing, the write bound,
 block-size independence (plain, modulated, and with a program), each modulation part,
-each program part (the pitch table's three endings and the program speed among them),
+each program part (the pitch table's three endings, the program speed, the program's own
+gate and the envelope cut among them),
 release behaviour and parking.

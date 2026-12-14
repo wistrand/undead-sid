@@ -14,7 +14,7 @@ tune.sid -> sid-player (mos6502 + SID-trap bus + frame/CIA scheduler) -> registe
 ```
 
 `sid-core` is also built to wasm32 as an event kernel for external consumers, which also use
-`sid-player` natively. Those consumers are outside this repo. One is the planned VST3
+`sid-player` natively. Those consumers are outside this repo. One is the VST3
 instrument in the sibling repository [undead-sid-synth](https://github.com/wistrand/undead-sid-synth),
 which owns its own plan.
 
@@ -27,8 +27,8 @@ which owns its own plan.
 | `crates/sid-core/examples/` | `render_trace` (trace to WAV), `soasc_compare` (the metric harness), `gen_fixtures`                      |
 | `crates/sid-core/tools/`    | `gen_resample_tables.py`, the generator for `src/resample_tables.rs`                                     |
 | `crates/mos6502/`           | the CPU core. `testdata/` is fetched GPL-3.0 test data, gitignored                                       |
-| `crates/sid-player/`        | `psid.rs` (loader), `machine.rs` (flat 64 KB machine), `rsid.rs` (RSID host), `song.rs` (a tune as notes: time, voice, pitch and instrument of each), `midi.rs` (a song as a Standard MIDI File), `recon.rs` (a song replayed and compared with the tune's own registers; the tune's volume-register samples on their own), `patch.rs` + `extract.rs` (instrument patches: `extract` in one call, `Extractor` in steps for a caller that must keep drawing; PSID or RSID by the file's magic), `stream.rs` (`TuneStream`: pull samples in real time; used by `sidterm` and `sid-web`), `view.rs` (registers decoded to notes, waveforms, filter state for display), `src/bin/sid2wav.rs`, `src/bin/sidterm.rs` (terminal player), examples (`psid_trace` is the harness's trace generator; `compose` writes the original demo tune `clean_room.sid` with its own assembled 6502 player) |
-| `crates/sid-instrument/`    | a playable instrument over `sid-core`: notes, voice allocation, `Patch` (with vibrato, pulse-width sweep and arpeggio stepped 50 times a second, or an optional `Program`: a fixed-size per-note register program that takes their place, with a pitch table and its own tick speed), tied notes, pitch bend, register scheduling into a `SidRunner`. No allocation after construction. The engine of the VST3 plugin in `undead-sid-synth`; `examples/render_chord.rs` renders a scripted phrase |
+| `crates/sid-player/`        | `psid.rs` (loader), `machine.rs` (flat 64 KB machine), `rsid.rs` (RSID host), `song.rs` (a tune as notes: time, voice, pitch and instrument of each), `midi.rs` (a song as a Standard MIDI File), `recon.rs` (a song replayed and compared with the tune's own registers; the tune's volume-register samples on their own), `patch.rs` + `extract.rs` (instrument patches, each a register program read from a note's gate-on to the end of its release, with the envelope cut that ends it: `extract` in one call, `Extractor` in steps for a caller that must keep drawing; PSID or RSID by the file's magic), `stream.rs` (`TuneStream`: pull samples in real time; used by `sidterm` and `sid-web`), `view.rs` (registers decoded to notes, waveforms, filter state for display), `src/bin/sid2wav.rs`, `src/bin/sidterm.rs` (terminal player), examples (`psid_trace` is the harness's trace generator; `compose` writes the original demo tune `clean_room.sid` with its own assembled 6502 player) |
+| `crates/sid-instrument/`    | a playable instrument over `sid-core`: notes, voice allocation, `Patch` (with vibrato, pulse-width sweep and arpeggio stepped 50 times a second, or an optional `Program`: a fixed-size per-note register program that takes their place, with a pitch table, its own tick speed, its own gate length and an envelope cut), tied notes, pitch bend, register scheduling into a `SidRunner`. No allocation after construction. The engine of the VST3 plugin in `undead-sid-synth`; `examples/render_chord.rs` renders a scripted phrase |
 | `crates/sid-web/`           | the browser ABI (`web_*` exports) over `sid-player` + `sid-core`, built to `docs/sid_web.wasm`            |
 | `docs/`                     | the static showcase site: `index.html`, `style.css`, `player.js` (UI), `sid-worklet.js` (audio thread), `sid_web.wasm` (committed build product), `logo.svg`, `player.png` (README screenshot and link-preview image), `tunes/` (the two original demo tunes) |
 | `crates/specmetric/`        | spectral distance + four-detector battery; `Cfg::soasc()` is the calibrated configuration               |
@@ -45,7 +45,7 @@ cargo build --release --workspace --examples           # + the example tools
 ./target/release/sidterm tune.sid [--model 8580]                   # terminal player, alternate screen, piano roll; needs a tty
 ./target/release/examples/psid_trace tune.sid 30 > t.regstream
 ./target/release/examples/export_song tune.sid out-dir [--secs N] [--subsong N] [--by-voice] [--samples] [--model 6581|8580]   # song.mid + song.sidpatch (+ samples.wav: volume-register samples alone); tune-derived, never into the repo
-./target/release/examples/song_check tune.sid [--secs N] [--subsong N] [--wav DIR]   # how close the exported notes and patches come to the tune
+./target/release/examples/song_check tune.sid [--secs N] [--subsong N] [--wav DIR]   # how close the exported notes and patches come to the tune, in registers (under the gate and after it) and in sound
 ./target/release/examples/compose [out.sid]            # the demo tune; then copy it to docs/tunes/clean_room.sid
 ./target/release/examples/render_trace t.regstream out.wav 48000 50 --c64 --model 8580
 cargo test -p sid-core                                 # likewise -p sid-player, -p sid-instrument, -p specmetric

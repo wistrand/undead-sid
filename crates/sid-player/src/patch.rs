@@ -11,14 +11,14 @@
 //!
 //! The .sidpatch text format, one patch per line:
 //!
-//!   patch <name> <adsr-hex4> <wave-prog> <pulse-spec> <pitch-spec> <filter-spec>
+//!   patch <name> <adsr-hex4> <wave-prog> <pulse-spec> <pitch-spec> <filter-spec> [<cut-spec>]
 //!
 //!   wave-prog:   comma list of control bytes, `HH` or `HHxN` (N frames), played by
-//!                the frame from the note-on, the last entry held. The synth sets the
-//!                gate bit itself: set until note-off, clear after it. An entry written
-//!                with the gate clear is one the tune played after its gate (a drum
-//!                gated for one frame: `41,80x2,40`); it plays where it comes, gated
-//!                if the note is still held
+//!                the frame from the note-on, the last entry held. The gate is clear
+//!                after the note-off. Before it, it is as written: an entry with the
+//!                gate clear is one the tune played after its gate (a drum gated for
+//!                one frame: `41,80x2,40`), and clears it while the note is held. A
+//!                program with no gate bit anywhere is gated for as long as the note
 //!   pulse-spec:  `-` | `const:HHH` | `sweep:START:DELTA` | `pwm:LO:HI:DELTA`
 //!                (12-bit hex pw; DELTA decimal per frame, may be negative for sweep)
 //!   pitch-spec:  `steady` | `arp:o1,o2,..@F` (semitone offsets, F frames per step)
@@ -35,6 +35,8 @@
 //!                `slide@DxN` does so for N frames and then stays)
 //!   filter-spec: `-` | `MODE:FC:R` (MODE one of `lp`, `bp`, `hp`, or several joined
 //!                by `+`, as `bp+hp`; 11-bit hex cutoff, resonance nibble)
+//!   cut-spec:    `cut@F:HHHH`: F frames after the note-off the envelope registers
+//!                are written with HHHH (`cut@0:0000` ends the sound at once)
 
 use std::fmt::Write as _;
 
@@ -118,6 +120,11 @@ pub struct Patch {
     pub pulse: PulseProg,
     pub pitch: PitchProg,
     pub filter: Option<FilterProg>,
+    /// What ends the note's sound: this many frames after the note-off, the envelope
+    /// registers are written with this value (attack and decay in the high byte,
+    /// sustain and release in the low). Hubbard's players end a note by writing zero:
+    /// the release the note started with would ring for seconds.
+    pub cut: Option<(u8, u16)>,
 }
 
 impl Patch {
@@ -136,7 +143,14 @@ impl Patch {
         let pulse = parse_pulse(t.next().ok_or("missing pulse spec")?)?;
         let pitch = parse_pitch(t.next().ok_or("missing pitch spec")?)?;
         let filter = parse_filter(t.next().unwrap_or("-"))?;
-        Ok(Some(Patch { name, adsr, wave, pulse, pitch, filter }))
+        let cut = match t.next() {
+            None => None,
+            Some(spec) => {
+                let (frames, value) = spec.strip_prefix("cut@").and_then(|rest| rest.split_once(':')).ok_or("expected cut@FRAMES:HHHH")?;
+                Some((frames.parse().map_err(|e| format!("cut frames: {e}"))?, u16::from_str_radix(value, 16).map_err(|e| format!("cut value: {e}"))?))
+            }
+        };
+        Ok(Some(Patch { name, adsr, wave, pulse, pitch, filter, cut }))
     }
 
     pub fn parse_file(text: &str) -> Result<Vec<Patch>, String> {
@@ -213,6 +227,9 @@ impl Patch {
                 let m = if names.is_empty() { "lp".to_string() } else { names.join("+") };
                 let _ = write!(s, " {m}:{:03X}:{:X}", f.fc, f.res);
             }
+        }
+        if let Some((frames, value)) = self.cut {
+            let _ = write!(s, " cut@{frames}:{value:04X}");
         }
         s
     }
@@ -619,6 +636,10 @@ impl PatchSynth {
     fn release_slot(&mut self, v: usize) {
         self.slots[v].released = true;
         self.slots[v].pedal_hold = false;
+        if let Some((0, value)) = self.patches[self.slots[v].patch].cut {
+            self.pending.push((v as u8 * 7 + 5, (value >> 8) as u8));
+            self.pending.push((v as u8 * 7 + 6, value as u8));
+        }
         let ctrl = self.current_ctrl(v) & !0x01;
         self.pending.push((v as u8 * 7 + 4, ctrl));
     }
@@ -792,8 +813,18 @@ impl PatchSynth {
                     }
                 }
             }
+            // The envelope cut, the frames it comes after the release.
+            if let Some((frames, value)) = patch.cut {
+                if released && frames > 0 && self.slots[v].frames_since_off == frames as u32 + 1 {
+                    out.push((b + 5, (value >> 8) as u8));
+                    out.push((b + 6, value as u8));
+                }
+            }
             if advance_wave {
-                let gate = if released { 0x00 } else { 0x01 };
+                // Gated as the program says, if it says: one with no gate bit at all
+                // was written by hand, and is gated for as long as the note.
+                let authored = patch.wave.iter().any(|&(control, _)| control & 1 == 1);
+                let gate = if released { 0x00 } else if authored { self.current_ctrl(v) & 0x01 } else { 0x01 };
                 let ctrl = (self.current_ctrl(v) & !0x01) | gate;
                 out.push((b + 4, ctrl));
             }
@@ -1189,6 +1220,30 @@ mod tests {
         assert_eq!(freq_after(&mut synth, 4).last(), Some(&(midi_to_reg(60) - 30)));
         synth.retune_voice(0, 64, 0.0);
         assert_eq!(freq_after(&mut synth, 3), [midi_to_reg(64); 3]);
+    }
+
+    #[test]
+    fn a_program_clears_its_own_gate_and_the_note_off_cuts_the_envelope() {
+        let drum = Patch::parse_line("patch d 064B 41,80x2,40 - steady - cut@0:0000").unwrap().unwrap();
+        assert_eq!(drum.cut, Some((0, 0)));
+        assert_eq!(Patch::parse_line(&drum.to_line()).unwrap().unwrap(), drum);
+        let mut synth = PatchSynth::new(vec![drum]);
+        synth.note_on_voice(0, 60, 0, 0.0);
+        assert!(synth.frame().contains(&(4, 0x41)));
+        // The note is still held: the gate is cleared by the program's second step.
+        assert!(synth.frame().contains(&(4, 0x80)));
+        synth.note_off_voice(0);
+        let off = synth.frame();
+        assert!(off.contains(&(5, 0)) && off.contains(&(6, 0)), "{off:02X?}");
+        // A cut that comes later is written that many frames after the note-off.
+        let late = Patch::parse_line("patch l 08DD 41 - steady - cut@2:0801").unwrap().unwrap();
+        let mut synth = PatchSynth::new(vec![late]);
+        synth.note_on_voice(0, 60, 0, 0.0);
+        let _ = synth.frame();
+        synth.note_off_voice(0);
+        assert!(!synth.frame().iter().any(|&(addr, _)| addr == 6));
+        assert!(!synth.frame().iter().any(|&(addr, _)| addr == 6));
+        assert!(synth.frame().contains(&(6, 0x01)));
     }
 
     #[test]
