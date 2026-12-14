@@ -91,7 +91,11 @@ const RELEASE_MS: [u32; 16] = [6, 24, 48, 72, 114, 168, 204, 240, 300, 750, 1500
 /// Ticks after which a release at rate `nibble` has ended, with two ticks to spare.
 /// Program ticks for every modulation tick under `patch`, in 1/256.
 fn speed_of(patch: &Patch) -> u32 {
-    patch.program.map_or(PROGRAM_SPEED_ONE as u32, |program| (program.speed as u32).clamp(PROGRAM_SPEED_ONE as u32 / 16, PROGRAM_SPEED_ONE as u32 * 16))
+    match patch.program.as_ref().map(|program| program.speed as u32) {
+        // No program, or a speed never set: one program tick a modulation tick.
+        None | Some(0) => PROGRAM_SPEED_ONE as u32,
+        Some(speed) => speed.clamp(PROGRAM_SPEED_ONE as u32 / 16, PROGRAM_SPEED_ONE as u32 * 16),
+    }
 }
 
 fn release_ticks_at(nibble: u8, speed: u32) -> u32 {
@@ -289,7 +293,8 @@ pub struct Program {
     /// Program ticks for every modulation tick, in 1/256: [PROGRAM_SPEED_ONE] for a tune
     /// whose player was called once a frame, twice that for one called twice a frame.
     /// While the patch has this program, every tick of the instrument is that much
-    /// shorter, so nothing the tune did between frames is left out. Read as 1/16 to 16.
+    /// shorter, so nothing the tune did between frames is left out. Read as 1/16 to 16;
+    /// 0 is read as [PROGRAM_SPEED_ONE].
     pub speed: u16,
 }
 

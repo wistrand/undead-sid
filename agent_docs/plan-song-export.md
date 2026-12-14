@@ -35,10 +35,10 @@ close the reconstruction is. Never describe the result as lossless.
 |----------------------------------------------------------------------------------------------|-----------------------------------------------|
 | A note starts at a gate-on and nowhere else. Legato without a gate is one note.              | `extract.rs`, `Extractor::frame_inner`        |
 | A note keeps per-frame control, frequency and pulse width, plus envelope and filter, and since step 1 its voice and the cycles of its gate writes. | `extract.rs`, `Note` |
-| A note is closed at gate-off (the release is not observed) or after a fixed number of frames. | `extract.rs`, `Extractor::frame_inner`        |
+| A note is closed at gate-off (the release is not observed).                                  | `extract.rs`, `Extractor::observe`            |
 | `Extractor::finish` returns patches and note counts only; `finish_song` returns the notes too. | `extract.rs`                                  |
 | A note's root is its first pitched frame, or its lowest pitch if it is an arpeggio; its pitch table counts from it. | `extract.rs`, `pitch_program` |
-| Observation is once per frame, although every register write carries a cycle stamp.          | `RegWrite::cycle`                             |
+| Observation is once per call of the tune's player, or once per frame where the calls cannot be told (see "Calls, not frames"). | `extract.rs`, `Extractor::frame` |
 | The clock is PAL, as a literal, in the extractor and in `midi_to_reg`.                        | `extract.rs`, `patch.rs`                      |
 | Window length and patch count are arguments. The 60 s and nine patches are the plugin's choice. | `Extractor::new`; `sid_params::tune` in the plugin repository |
 | `.sidpatch` is a bank: one patch per line.                                                    | `patch.rs`, `Patch::parse_file`               |
@@ -80,6 +80,7 @@ pub struct SongNote {
     pub tuning_cents: i16,  // root's offset from equal temperament at A = 440 Hz
     pub patch: Option<usize>, // index into Song::patches
     pub tied: bool,           // no new gate: tied to the note before it on the voice
+    pub restarts: bool,       // tied, with a pitch movement of its own that starts here
 }
 
 pub struct Song {
@@ -345,6 +346,8 @@ What is left in pitch, from the frame dumps (wrong frames of the pitched ones):
   file a note runs `midi::TIE_OVERLAP_TICKS` into the note tied to it. A slower
   arpeggio is therefore notes on a steady instrument, not an instrument per chord.
   `TIED_FRAMES` is a choice (user, 2026-12-14: three frames), marked `PROVISIONAL`.
+  Changed later the same day: a tied note can have a patch and a pitch program of its
+  own, see "Calls, not frames, and tied notes with their own movement".
 - A note's patch is read up to its first cut. A note is observed for as long as its
   gate is set, so that a voice that plays a passage under one gate is read to its end.
 - Register slides. `TableEnd::Slide`: after the table's last step the register moves by
@@ -421,29 +424,33 @@ Arkanoid exported badly (47 % of frames on pitch). Three causes, all in the extr
 - A note tied on kept the pitch program of the note before it. Galway plays whole
   passages under one gate, each note with its own slide and vibrato. A tied note now
   keeps that program only if it plays the note, running on (`runs_on`, within
-  `RUNS_ON`); otherwise it gets a program of its own, and so a patch of its own, and
-  `PatchSynth::tie_voice` starts that program without a new gate. A note also ends
+  `RUNS_ON`); otherwise it gets a program of its own, `SongNote::restarts` is set, and
+  `PatchSynth::tie_voice` starts that program without a new gate. Its patch is its own
+  unless the clustering puts it with the note before it, which is why the flag and not
+  the patch says that it restarts. A note also ends
   where it leaves its loop for good (`departs`): the slide after a long vibrato is a
   tied note.
 
 Pitch agreement, first 30 s, before and after: Arkanoid 46.9 to 99.6, Arkanoid (PSID)
 84.0 to 100.0, Digi Demo 19 66.8 to 100.0, RoboCop 3 91.7 to 100.0, To Be on Top 94.0
-to 99.9, International Karate 94.3 to 99.2, Warhawk 91.7 to 96.0, Crazy Comets 94.9 to
+to 99.9, International Karate 94.3 to 99.0, Warhawk 91.7 to 96.0, Crazy Comets 94.9 to
 97.1, Myth 99.2 to 100.0, 2000 A.D. 98.4 to 100.0. No tune lost pitch agreement. Mega
 Apocalypse lost 0.2 % on waveform. More instruments on some tunes (Warhawk 18 to 23,
 International Karate 16 to 20): a tied note with its own movement is its own patch.
 
 Before that round: International Karate went from 68.7 to 94.3 on pitch; no tune got worse. What is left
-is under "Known limits": glides between notes, vibrato that restarts on a tied note,
-uneven call timing, routing within a note. Not looked into: Stairway to Heaven's gate
+is under "Known limits": routing within a note, notes below MIDI's range. Glides between
+notes, vibrato that restarts on a tied note and uneven call timing were dealt with in
+the next section. Not looked into: Stairway to Heaven's gate
 agreement (82.5), Nemesis the Warlock's waveform (79.6) and cutoff (36.2), the two
 Impossible Mission files and Savage, which set no gate in their first 30 s.
 
-The plugin side is not done. `sid-instrument`'s `PitchProgram` has no table, so the
-plugin's `to_program` keeps only the tables an arpeggio can hold and reports the rest
-as lost (the note stays at pitch): drums, slides and vibrato do not reach the plugin
-today. Adding a table there changes the plugin's stored program format, which is the
-plugin's decision.
+The instrument side (2026-12-14): `sid-instrument`'s `PitchProgram::Table` is this
+table at fixed size, `Program::speed` is the tune's call rate, and
+`Instrument::note_on_tied` is a tied note whose pitch program runs on
+([architecture-instrument.md](architecture-instrument.md)). A tied note that restarts
+has no counterpart there: in the MIDI file it does not overlap the note before it, so
+it is an ordinary note-on.
 
 ## Known limits, stated up front
 
@@ -451,9 +458,9 @@ plugin's decision.
   note-on, so it can be out of phase with the tune by up to its depth (Hawkeye).
 - A tied note changes the pitch movement only. If the tune changed waveform, pulse or
   envelope at that point, the change is lost.
-- A tied note whose pitch movement is its own has its own patch, so in the MIDI file's
-  patch layout it is on another track than the note it is tied to, and an instrument
-  per track plays it with a new attack.
+- A tied note whose pitch movement is its own (`SongNote::restarts`) is an ordinary
+  note in the MIDI file, often on another track than the note it is tied to: an
+  instrument plays it with a new attack that the tune did not have.
 - A note whose frequency register is below MIDI's range has no root and is not
   replayed, so its gate is missing from the replay (William Wobbler: three notes).
 - A patch is filtered or not for the whole note. Tunes that route a voice into the
@@ -471,12 +478,11 @@ plugin's decision.
 
 - Separate plugin instances cannot reproduce one chip's shared filter and oscillator
   coupling. An export played that way is a remix source, not a reconstruction.
-- Digi playback and sub-frame register tricks are not representable as notes and patches.
-  Such passages are reported, not approximated.
+- Sub-frame register tricks are not representable as notes and patches.
 - A note's release is not observed today, so note lengths in the first version are gate
   lengths.
-- The plugin's `Program` drops more than `PatchSynth` does (listed in
-  [research-sid-instruments.md](research-sid-instruments.md)), so the plugin will sound
+- The instrument's `Program` still drops some of what `PatchSynth` plays (listed in
+  [research-sid-instruments.md](research-sid-instruments.md)), so the plugin can sound
   further from the tune than the reconstruction check reports.
 
 ## Open questions

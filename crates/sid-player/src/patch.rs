@@ -520,10 +520,9 @@ impl PatchSynth {
         }
     }
 
-    /// A note tied on with an instrument of its own: as [PatchSynth::retune_voice], but
-    /// the pitch program is `patch`'s from its start. Envelope, waveform and pulse still
-    /// run on as they were. With the patch whose pitch program the voice is already in,
-    /// it is [PatchSynth::retune_voice]: the program runs on.
+    /// A note tied on with a pitch movement of its own ([crate::song::SongNote::restarts]):
+    /// as [PatchSynth::retune_voice], but the pitch program is `patch`'s from its start.
+    /// Envelope, waveform and pulse still run on as they were.
     pub fn tie_voice(&mut self, voice: u8, midi: u8, patch: usize, bend_st: f32) {
         let v = voice as usize;
         if v > 2 || self.slots[v].midi.is_none() || self.slots[v].released {
@@ -531,10 +530,8 @@ impl PatchSynth {
         }
         let patch = patch.min(self.patches.len() - 1);
         self.retune_voice(voice, midi, bend_st);
-        if patch != self.slots[v].pitch_patch {
-            let slot = &mut self.slots[v];
-            (slot.pitch_patch, slot.pitch_from, slot.slide_over) = (patch, slot.frame, false);
-        }
+        let slot = &mut self.slots[v];
+        (slot.pitch_patch, slot.pitch_from, slot.slide_over) = (patch, slot.frame, false);
     }
 
     /// Release voice `voice` if it holds a note. The sustain pedal does not apply.

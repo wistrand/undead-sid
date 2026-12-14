@@ -369,6 +369,7 @@ impl Extractor {
                     tuning_cents: pitch.map_or(0, |(_, cents)| cents),
                     patch: part.patch,
                     tied: index > 0,
+                    restarts: part.restarts,
                 });
             }
         }
@@ -473,6 +474,8 @@ struct Part {
     patch: Option<usize>,
     /// The frequency register value its pitch program counts from.
     root: Option<u16>,
+    /// Tied on with a pitch movement of its own, which starts here.
+    restarts: bool,
 }
 
 /// Frames `from..until` of a note as a note of their own.
@@ -552,10 +555,10 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
     // cluster per cutoff value).
     let mut clusters: HashMap<String, (usize, Vec<Patch>)> = HashMap::new();
     // Per note, its parts: the frame each starts at, its cluster, its root.
-    let mut found: Vec<Vec<(usize, Option<String>, Option<u16>)>> = Vec::with_capacity(notes.len());
+    let mut found: Vec<Vec<(usize, Option<String>, Option<u16>, bool)>> = Vec::with_capacity(notes.len());
     for (i, (n, shape)) in notes.iter().zip(shapes).enumerate() {
         let Some(shape) = shape else {
-            found.push(vec![(0, None, None)]);
+            found.push(vec![(0, None, None, false)]);
             continue;
         };
         let gated = gated_frames(n);
@@ -570,7 +573,7 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
             if let Some((program, key, from)) = &before {
                 if let Some(root) = runs_on(n, program, *from, at, until) {
                     clusters.get_mut(key).expect("the part before is in it").0 += 1;
-                    parts.push((at, Some(key.clone()), Some(root)));
+                    parts.push((at, Some(key.clone()), Some(root), false));
                     at = until;
                     continue;
                 }
@@ -594,12 +597,12 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
             let members = clusters.entry(key.clone()).or_default();
             members.0 += 1;
             members.1.push(p);
-            parts.push((at, Some(key.clone()), root));
+            parts.push((at, Some(key.clone()), root, at > 0));
             before = Some((pitch, key, at));
             at = until;
         }
         if parts.is_empty() {
-            parts.push((0, None, None));
+            parts.push((0, None, None, false));
         }
         found.push(parts);
     }
@@ -615,7 +618,7 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
         rank_of.insert(key, rank);
         ranked.push((patch, *uses));
     }
-    let parts_of = found.into_iter().map(|parts| parts.into_iter().map(|(at, key, root)| Part { at, patch: key.and_then(|key| rank_of.get(key.as_str()).copied()), root }).collect()).collect();
+    let parts_of = found.into_iter().map(|parts| parts.into_iter().map(|(at, key, root, restarts)| Part { at, patch: key.and_then(|key| rank_of.get(key.as_str()).copied()), root, restarts }).collect()).collect();
     if ranked.is_empty() {
         return Err("no instruments found (no gate-on events in the analyzed window)".into());
     }

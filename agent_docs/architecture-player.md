@@ -75,7 +75,8 @@ Design, what is modeled and what is not, and the measured results are in
 ## Live instruments from a tune
 
 `extract` turns a tune's register programs into ranked `.sidpatch` instruments;
-`PatchSynth` is a 3-voice mapper that plays them, stepped once per frame.
+`PatchSynth` is a 3-voice mapper that plays them, stepped once per call of the tune's
+player (`Song::frame_cycles`; once a frame for most tunes).
 
 - A patch's pitch program is a table (`PitchProg::Table`): one step a frame from the
   note-on, each cents from the note or a fixed register value, then held, looped or
@@ -83,10 +84,16 @@ Design, what is modeled and what is not, and the measured results are in
   extractor writes nothing else for a pitch that moves; the older `Arp`, `Drum` and
   `Vib` are only read. Why, and what it measures:
   [plan-song-export.md](plan-song-export.md), "After the pitch table".
-- One gate can hold several notes. The song has the later ones as `SongNote::tied`;
-  `PatchSynth::retune_voice` plays one by moving the pitch only. A tied note has no
-  patch of its own, so never start one with `note_on_voice` while its voice still holds
-  the note before it: that restarts the envelope and every program.
+- One gate can hold several notes. The song has the later ones as `SongNote::tied`.
+  `PatchSynth::retune_voice` plays one by moving the pitch only, the pitch program
+  running on; `PatchSynth::tie_voice` plays one that has `SongNote::restarts` set, by
+  starting its patch's pitch program and nothing else. Never start a tied note with
+  `note_on_voice` while its voice still holds the note before it: that restarts the
+  envelope and every program.
+- A tune that runs its player from its own timer is observed once a call, not once a
+  PAL frame (`RsidPlayer::take_irqs`, `Extractor::frame`). Never go back to frames for
+  such a tune: the two drift, steps are doubled or lost, and no pitch table repeats.
+  Why and the exceptions: [plan-song-export.md](plan-song-export.md), "Calls, not frames".
 - A pitch program is read by the note's age, 0 on the frame of the note-on. Never read
   it by `Slot::frame`, which has already counted that frame: an arpeggio then starts on
   its second step.

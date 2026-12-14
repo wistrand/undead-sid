@@ -122,10 +122,13 @@ pub fn to_midi(song: &Song, layout: Layout) -> MidiFile {
     };
     let mut last_patch: [Option<Option<usize>>; 3] = [None; 3];
     for (index, note) in song.notes.iter().enumerate() {
-        // A note runs on into the one tied to it, the way a legato line is written.
+        // A note runs on into the one tied to it, the way a legato line is written. Not
+        // into one that starts a pitch movement of its own: an instrument that plays a
+        // legato line would carry the old movement on, and the new one is worth the
+        // attack that a note-on of its own gives it.
         let next = song.notes[index + 1..].iter().find(|later| later.voice == note.voice);
         let overlap = match next {
-            Some(later) if later.tied && later.root.is_some() && later.root != note.root => TIE_OVERLAP_TICKS,
+            Some(later) if later.tied && !later.restarts && later.root.is_some() && later.root != note.root => TIE_OVERLAP_TICKS,
             _ => 0,
         };
         let Some(key) = note.root else {
@@ -284,7 +287,7 @@ mod tests {
 
     fn note(start_ms: u64, end_ms: u64, voice: u8, root: Option<u8>, patch: Option<usize>) -> SongNote {
         let cycle = |ms: u64| ms * CLOCK as u64 / 1000;
-        SongNote { start_cycle: cycle(start_ms), end_cycle: cycle(end_ms), voice, root, tuning_cents: 0, patch, tied: false }
+        SongNote { start_cycle: cycle(start_ms), end_cycle: cycle(end_ms), voice, root, tuning_cents: 0, patch, tied: false, restarts: false }
     }
 
     fn song() -> Song {

@@ -29,9 +29,13 @@ pub struct SongNote {
     /// The note is tied to the one before it on its voice: the tune moved the pitch
     /// without a new gate, so envelope and programs run on. It starts at the frequency
     /// write, where the note before it ends, and has that note's patch.
-    /// With the patch of that note, the pitch program runs on; with another, that
-    /// patch's pitch program starts here, and envelope, waveform and pulse still run on.
+    /// Envelope, waveform and pulse run on from that note. So does its pitch program,
+    /// unless [SongNote::restarts].
     pub tied: bool,
+    /// A tied note with a pitch movement of its own: the pitch program of its patch
+    /// starts here. Its patch is often, not always, another than that of the note it
+    /// is tied to. False for a note that is not tied.
+    pub restarts: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

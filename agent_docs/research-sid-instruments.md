@@ -28,8 +28,9 @@ tooling, self-hosted on our player:
   to the instrument's own patch. It does not read `patch.rs`: the plugin repository
   converts an extracted `Patch` to a `Program` (`sid_params::tune::to_program` there).
   What it drops against `PatchSynth`: waveform programs longer than eight steps,
-  arpeggios longer than eight notes, the test bit, per-note pressure and bend programs,
-  and vibrato is a triangle where `PatchSynth` uses a sine. Measured against
+  pitch tables longer than `PROGRAM_PITCH_STEPS`, the test bit, per-note pressure and
+  bend programs, and a tied note that starts a pitch movement of its own. Pitch tables,
+  the tune's call rate and tied notes that run on are played since 2026-12-14. Measured against
   `PatchSynth` on the 18 instruments of the two original tunes: 1.7 to 5.9 dB band
   distance, where two exact renders are about 3 dB apart.
 - `crates/sid-player/examples/extract_patches.rs`: thin wrapper writing a curated .sidpatch.
