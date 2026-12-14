@@ -47,7 +47,8 @@ instrument in these players is exactly:
   one written after the gate to end the note (`Patch::cut`, 2026-12-14).
 - A control program: per-frame waveform/control bytes from onset (e.g. `41,81,41*` =
   pulse attack, one frame of noise, pulse body), usually stable within 1-4 frames. It
-  often goes on after the gate: a drum gated for one frame plays the rest released.
+  often goes on after the gate: a drum gated for one frame plays the rest released,
+  and its pitch table can take its last step there.
 - A pulse-width program: constant, one-way sweep, or oscillating PWM.
 - A pitch program relative to the note: steady, vibrato, slide, chord arpeggio, or a
   drum pitch-drop.

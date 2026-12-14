@@ -473,12 +473,22 @@ What changed:
   frames (`read_frames`). A pitch it only ends on is left out: players write the next
   note's frequency ahead of its gate, or one the voice rests on. It is kept where it is
   the instrument's: two notes of one shape move the same way from start to end, and
-  the note after one of them starts on another pitch (`cluster`, `movement`). Found on the demo tune (user: its
-  snare "sounds a bit odd"): the snare's and the kick's last step fall in the two
-  frames after the gate and were dropped, 2 and 3 semitones high. The 50 tunes after:
-  pitch after the gate Bionic Commando 83.5 to 100.0 %, Noisy Pillars 91.5 to 100.0,
-  Nemesis the Warlock 86.5 to 98.6, RoboCop 3 40.2 to 51.7; no tune's sound distance
-  up by more than 0.02 dB. A longer note is read under its gate, as before.
+  the note after one of them starts on another pitch (`cluster`, `movement`). A
+  longer note is read under its gate, as before.
+  - The keeping was added later the same day, found on the demo tune (user: its snare
+    "sounds a bit odd"). The snare's and the kick's last step fall in the two frames
+    after the gate and were dropped, so those frames played 2 and 3 semitones high.
+  - Six of the kick's 42 hits are followed by a bass note on the pitch the kick ends
+    on. They are read as the others are; judged note by note the kick was two
+    instruments.
+  - Keeping every ending the next note does not start on was tried first and failed
+    the test `a_frame_played_at_one_pitch_under_every_note_is_kept_as_that_pitch`: a
+    voice that rests on one frequency between notes became an instrument per interval.
+  - The 50 tunes, pitch after the gate: demo tune 99.1 to 100.0 %, Bionic Commando 83.5
+    to 100.0, Noisy Pillars 91.5 to 100.0, Turbo Outrun 96.9 to 100.0, Nemesis the
+    Warlock 86.5 to 98.6, RoboCop 3 40.2 to 51.1. Sound: Bionic Commando 3.29 to 2.76
+    dB, Rambo 3.23 to 2.97, none up. Instruments: one more on five tunes, 2000 A.D. 13
+    to 15, Bionic Commando 14 to 13.
 - The waveform program keeps the steps after the gate where they change the waveform,
   ring or sync. A step that sets the test bit or selects no waveform ends it: that is a
   player ending the note.
@@ -587,6 +597,9 @@ and other hosts are not tried.
 - A drum that alternates a fixed pitch with the note's is taken for a moving one where
   too few notes show the fixed pitch: its MIDI number is then the fixed pitch's
   (Commando's ring-modulated drum, 16 notes, three instruments).
+- A cutoff that the tune moves through a note is one value in the patch. The demo
+  tune lowers it a step a frame through every bass note and drum hit (its cutoff error:
+  4.7 % of full scale).
 - Only the first envelope change after the gate is kept, and only a faster release.
   A tune that restores the envelope and cuts again (Monty on the Run) loses the rest.
 - A tied note whose pitch movement is its own (`SongNote::restarts`) is an ordinary

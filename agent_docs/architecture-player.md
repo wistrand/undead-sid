@@ -98,6 +98,9 @@ player (`Song::frame_cycles`; once a frame for most tunes).
   for `TAIL_FRAMES` after the gate) and in `PatchSynth`. Never stop reading or stepping
   at the gate: a drum is often gated for one frame and plays everything after it.
   [plan-song-export.md](plan-song-export.md), "After the gate".
+- Never keep or drop a short note's ending pitch by that note alone. The next note's
+  frequency written ahead and an instrument's own last step look the same in one note;
+  `cluster` decides from the other notes of the shape.
 - A note's sound ends where the tune cut its envelope, not where its release would run
   out: `Patch::cut`. A note gated briefly and cut later lasts until the cut
   (`ends_at_cut`), and its waveform program clears the gate itself. Never drop the
