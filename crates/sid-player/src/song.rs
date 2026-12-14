@@ -22,6 +22,7 @@ pub struct SongNote {
     /// note, or the pitch is outside MIDI's range.
     pub root: Option<u8>,
     /// How far the note is from `root` in equal temperament at A = 440 Hz, in cents.
+    /// Up to 100 either way: the root is the nearest note of the tune's own scale.
     pub tuning_cents: i16,
     /// Index into [Song::patches]. None for a note that could not be classified (no
     /// frame of it was observed).

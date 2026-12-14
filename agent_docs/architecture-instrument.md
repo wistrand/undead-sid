@@ -58,8 +58,9 @@ Instrument::render(out)
   converts an extracted patch to a `Program`. What that conversion drops is listed in
   [research-sid-instruments.md](research-sid-instruments.md).
 - **A program replaces waveform, pulse width and modulation on all three voices**;
-  envelope, tuning, filter, bend and level stay the patch's. Its pitch part freezes at the
-  release so a released note rings out on one pitch, as `PatchSynth`'s does.
+  envelope, tuning, filter, bend and level stay the patch's. All of it runs on
+  after the release, as `PatchSynth`'s does (2026-12-14): a tune's drum is often gated for
+  one frame and plays its noise burst and pitch movement after it.
 - **`PitchProgram::Table` is `sid-player`'s pitch table at fixed size** (2026-12-14):
   `PROGRAM_PITCH_STEPS` steps, one a tick, each an offset from the note or a frequency
   register value, then hold, loop from a step, or a register slide. Same reading as

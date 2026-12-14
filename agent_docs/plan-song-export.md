@@ -452,6 +452,65 @@ table at fixed size, `Program::speed` is the tune's call rate, and
 has no counterpart there: in the MIDI file it does not overlap the note before it, so
 it is an ordinary note-on.
 
+### After the gate (2026-12-14)
+
+Reported on Commando: the instruments came out as one-frame "hit" patches on a steady
+pitch. About half its notes are gated for one frame; the noise burst, the tone after it
+and its pitch movement (an octave swing, a register slide) are all played after the gate
+is cleared. The extractor closed a note on the first frame with the gate clear, and the
+replay held a released note's pitch.
+
+What changed:
+
+- A note is observed for `TAIL_FRAMES` after its gate, or until the voice's next note.
+  It still ends, as a note of the song, where its gate is cleared.
+- A note gated for less than `WAVE_HELD` frames has its pitch read on through those
+  frames (`read_frames`). A pitch it only ends on is left out: players write the next
+  note's frequency ahead of its gate. A longer note is read under its gate, as before.
+- The waveform program keeps the steps after the gate where they change the waveform,
+  ring or sync. A step that sets the test bit or selects no waveform ends it: that is a
+  player ending the note.
+- `PatchSynth` and `sid-instrument`'s `Program` run the pitch on after the release.
+- The pulse program is read under the gate and one frame more. Reading it through the
+  release made Parallax's pulse error 16.6 % (from 2.4 %): the width there is the next
+  note's. A note gated for one or two frames is the exception.
+- `recon::compare` reports the released voice for `AFTER_GATE` frames after the tune
+  clears a gate: the same waveform, and the pitch within 50 cents.
+
+After the gate, on the 48 tunes (30 s each), waveform then pitch, before to after:
+Commando 81.1 to 100.0 and 70.9 to 99.6, Crazy Comets 75.6 to 99.9 and 65.0 to 98.3,
+International Karate 77.6 to 100.0 and 67.5 to 96.0, Noisy Pillars 17.6 to 98.2 and
+46.3 to 91.5, Cybernoid II pitch 8.7 to 97.7, Arkanoid (PSID) pitch 20.0 to 100.0,
+Sanxion 78.1 to 98.6 and 91.3 to 99.8, Dazzler 82.1 to 99.8 and 89.0 to 96.9. No tune
+lost either. Under the gate: Bionic Commando pitch 100.0 to 99.8, International Karate
+99.0 to 98.7, Arkanoid 99.6 to 99.5; gate and waveform unchanged everywhere.
+
+The cost is more instruments where a drum's release differs from note to note: Warhawk
+23 to 40, International Karate 20 to 27, Turbo Outrun 4 to 10. Warhawk's player skips a
+frame now and then, at a different place in every note. Not solved.
+
+Still poor after the gate: Katakis waveform 8.8 %, Arkanoid (RSID) pitch 56.4 %,
+RoboCop 3 pitch 40.2 %, CiaTno waveform 65.0 %, Wizball. Not diagnosed.
+
+### The note a glide ends on, and the tune's own tuning (2026-12-14)
+
+Reported on Comic Bakery: a sliding lead around 50 s sounded out of tune in a host.
+Three causes.
+
+- A note that glides in from the note before it was given the pitch of the glide's
+  first frame: 42 cents off its scale. A MIDI file has the note's number and not its
+  tuning, so a host played the whole note that far off. The note is now the pitch it
+  comes back to most (`ROOT_OFF`, in `pitch_program`), when it starts off the scale.
+- "Off the scale" is measured from the tune's own tuning (`scale_tuning`): Comic
+  Bakery is 25 cents flat throughout. A note's number is the nearest note of that
+  scale, not of A = 440 Hz.
+- Its siren (a climb of twelve frames that jumps back, over and over) was cut into a
+  tied note per climb, alternating between two instruments. A step back to the start
+  of a movement that is then played again is no longer a cut (`cuts`).
+
+A short arpeggio that the next note cuts off before it has come round twice is still a
+loop (`begun` in `pitch_program`): Comic Bakery's four arpeggios had become eight.
+
 ## Known limits, stated up front
 
 - A vibrato that the player does not restart with the note is replayed from the

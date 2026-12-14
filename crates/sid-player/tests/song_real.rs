@@ -27,7 +27,9 @@ fn well_formed(name: &str, song: &Song) {
     for note in &song.notes {
         assert!(note.voice < 3 && note.end_cycle >= note.start_cycle && note.end_cycle <= song.duration_cycles, "{name}: {note:?}");
         assert!(note.patch.is_none_or(|index| index < song.patches.len()), "{name}: {note:?}");
-        assert!(note.root.is_none_or(|key| key < 128) && note.tuning_cents.abs() <= 50, "{name}: {note:?}");
+        // Up to 100 cents: the root is the nearest note of the tune's own scale, which
+        // need not be the nearest at A = 440 Hz.
+        assert!(note.root.is_none_or(|key| key < 128) && note.tuning_cents.abs() <= 100, "{name}: {note:?}");
         // A tied note starts where the note it is tied to ends.
         if note.tied {
             let before = song.notes.iter().rev().find(|other| other.voice == note.voice && other.start_cycle < note.start_cycle);

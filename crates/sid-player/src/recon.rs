@@ -198,6 +198,11 @@ pub struct Report {
     pub ring_sync: Share,
     /// Of voice-frames where both sound a pitched waveform: within 50 cents.
     pub pitch: Share,
+    /// Of voice-frames where both have the gate clear, in the [AFTER_GATE] frames after
+    /// the tune cleared it: the same waveform, ring and sync bits.
+    pub after_waveform: Share,
+    /// Of those where both select a pitched waveform at a frequency: within 50 cents.
+    pub after_pitch: Share,
     /// The middle pitch error over the same voice-frames, in cents.
     pub pitch_median_cents: f64,
     /// Mean pulse-width error where both sound a pulse, as a fraction of full scale.
@@ -217,12 +222,17 @@ impl fmt::Display for Report {
         writeln!(f, "waveform       {} gated voice-frames", self.waveform)?;
         writeln!(f, "ring and sync  {} gated voice-frames", self.ring_sync)?;
         writeln!(f, "pitch          {} pitched voice-frames within 50 cents, median error {:.1} cents", self.pitch, self.pitch_median_cents)?;
+        writeln!(f, "after the gate {} voice-frames the same waveform, {} within 50 cents", self.after_waveform, self.after_pitch)?;
         writeln!(f, "pulse width    {:5.1} % of full scale mean error", 100.0 * self.pulse_error)?;
         writeln!(f, "filter routing {} frames", self.routing)?;
         writeln!(f, "filter mode    {} filtered frames", self.filter_mode)?;
         write!(f, "cutoff         {:5.1} % of full scale mean error", 100.0 * self.cutoff_error)
     }
 }
+
+/// How long after the tune clears a gate the released voice is still compared, in
+/// frames: what is heard of a release. PROVISIONAL: a choice, not a measurement.
+const AFTER_GATE: usize = 8;
 
 /// Compares two register streams of the same song over its duration.
 pub fn compare(song: &Song, original: &[RegWrite], replayed: &[RegWrite]) -> Report {
@@ -236,18 +246,27 @@ pub fn compare(song: &Song, original: &[RegWrite], replayed: &[RegWrite]) -> Rep
     };
     let mut cents: Vec<f64> = Vec::new();
     let (mut pulse_sum, mut pulse_count, mut cutoff_sum, mut cutoff_count) = (0.0, 0u64, 0.0, 0u64);
+    // Per voice, the frames since the tune had its gate set. None before its first note.
+    let mut since_gate: [Option<usize>; 3] = [None; 3];
     for (a, b) in theirs.iter().zip(&ours) {
         for voice in 0..3 {
             let base = voice * 7;
             let (ca, cb) = (a[base + 4], b[base + 4]);
             report.gate.count(ca & 1 == cb & 1);
+            let freq = |regs: &[u8; 25]| u16::from_le_bytes([regs[base], regs[base + 1]]);
+            let (fa, fb) = (freq(a), freq(b));
+            since_gate[voice] = if ca & 1 == 1 { Some(0) } else { since_gate[voice].map(|frames| frames + 1) };
+            if ca & 1 == 0 && cb & 1 == 0 && since_gate[voice].is_some_and(|frames| frames <= AFTER_GATE) {
+                report.after_waveform.count(ca & 0xF6 == cb & 0xF6);
+                if ca & 0x70 != 0 && cb & 0x70 != 0 && fa > 0 && fb > 0 {
+                    report.after_pitch.count((1200.0 * (fb as f64 / fa as f64).log2()).abs() <= 50.0);
+                }
+            }
             if ca & 1 == 0 || cb & 1 == 0 {
                 continue;
             }
             report.waveform.count(ca & 0xF0 == cb & 0xF0);
             report.ring_sync.count(ca & 0x06 == cb & 0x06);
-            let freq = |regs: &[u8; 25]| u16::from_le_bytes([regs[base], regs[base + 1]]);
-            let (fa, fb) = (freq(a), freq(b));
             // A pitch to compare: both sound saw, triangle or pulse, at a frequency.
             if ca & 0x70 != 0 && cb & 0x70 != 0 && fa > 0 && fb > 0 {
                 let error = (1200.0 * (fb as f64 / fa as f64).log2()).abs();

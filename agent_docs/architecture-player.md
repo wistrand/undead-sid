@@ -93,6 +93,14 @@ player (`Song::frame_cycles`; once a frame for most tunes).
 - A tune that runs its player from its own timer is observed once a call, not once a
   PAL frame (`RsidPlayer::take_irqs`, `Extractor::frame`). Never go back to frames for
   such a tune: the two drift, steps are doubled or lost, and no pitch table repeats.
+- A note's programs run on after its gate is cleared, in the extractor (it reads a note
+  for `TAIL_FRAMES` after the gate) and in `PatchSynth`. Never stop reading or stepping
+  at the gate: a drum is often gated for one frame and plays everything after it.
+  [plan-song-export.md](plan-song-export.md), "After the gate".
+- A note's MIDI number is the nearest note of the tune's own scale (`scale_tuning`),
+  and a note that glides in is the pitch it settles on. Never take the first frame's
+  pitch as the note without checking it against the scale: a MIDI file drops the
+  tuning, so a host plays the error.
   Why and the exceptions: [plan-song-export.md](plan-song-export.md), "Calls, not frames".
 - A pitch program is read by the note's age, 0 on the frame of the note-on. Never read
   it by `Slot::frame`, which has already counted that frame: an arpeggio then starts on

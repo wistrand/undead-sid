@@ -280,7 +280,7 @@ pub enum PitchProgram {
 /// replaces the waveform knob, the pulse width (unless [PulseProgram::Knob]) and the
 /// modulation section on every voice; envelope, tuning, filter and level stay the
 /// patch's. It is a function of the ticks since the note began, so it keeps no state.
-/// The pitch part stops where it is when the note is released; the rest runs on.
+/// All of it runs on after the note is released, as a tune's player does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Program {
     /// Control-register values (waveform, ring and sync bits; gate and test are ignored)
@@ -466,8 +466,9 @@ struct Voice {
     retrigger: bool,
     /// Modulation ticks since the note started.
     age: u32,
-    /// The age a [Program] reads its pitch at: `age` while the note is held, and where it
-    /// stood at the release after that, so a released note rings out on one pitch.
+    /// The age a [Program] reads its pitch at: `age`, also after the release. A tune's
+    /// player moves the pitch on then too: a drum gated for one tick has all its
+    /// movement after it.
     pitch_age: u32,
     /// A note was tied on while the program's pitch table was in its slide: the slide
     /// has ended, and the note is at its own pitch under the table's last step.
@@ -834,9 +835,7 @@ impl Instrument {
                     if !voice.held {
                         voice.release_left = voice.release_left.saturating_sub(1);
                     }
-                    if voice.held {
-                        voice.pitch_age = voice.age;
-                    }
+                    voice.pitch_age = voice.age;
                 }
             }
             let n = (out.len() - done).min(self.to_tick as usize);
@@ -1349,7 +1348,7 @@ mod tests {
     }
 
     #[test]
-    fn a_released_note_keeps_its_pitch_while_the_rest_of_the_program_runs_on() {
+    fn a_program_runs_on_after_the_note_is_released() {
         let mut offsets = [0; PROGRAM_ARP_STEPS];
         offsets[..2].copy_from_slice(&[0, 12]);
         let patch = with_program(program(
@@ -1366,10 +1365,10 @@ mod tests {
         let held = instrument.targets();
         assert_eq!((freq_of(&held), width_of(&held), held[4]), (freq_register(81), 1200, 0x11));
         instrument.note_off(69);
-        // Three more ticks: the arpeggio would be back on the lower note.
+        // Three more ticks: the arpeggio is back on the lower note.
         render(&mut instrument, 3 * per_tick);
         let released = instrument.targets();
-        assert_eq!(freq_of(&released), freq_register(81), "the pitch stays where the release found it");
+        assert_eq!(freq_of(&released), freq_register(69), "the pitch moves on");
         assert_eq!(width_of(&released), 1500, "the sweep runs on");
         assert_eq!(released[4], 0x10, "the wave step is held and the gate is down");
         // A new note starts the program again.

@@ -298,16 +298,26 @@ impl Extractor {
             n.freq.push(state.freq);
             n.freq_at.push(state.freq_cycle);
             n.pw.push(state.pw);
-            n.routed |= res_filt & (1 << v) != 0;
-            if res_filt & (1 << v) != 0 {
-                n.mode = self.mode;
-                n.fc = self.fc;
-                n.res = res_filt >> 4;
-            }
             let released = state.ctrl & 1 == 0;
+            // The filter is the note's while its gate is set: later it is another's.
+            if !released || n.ctrl.len() == 1 {
+                n.routed |= res_filt & (1 << v) != 0;
+                if res_filt & (1 << v) != 0 {
+                    n.mode = self.mode;
+                    n.fc = self.fc;
+                    n.res = res_filt >> 4;
+                }
+            }
             if released {
-                n.end_cycle = n.gate_off.unwrap_or(frame_end);
-                self.notes.extend(self.open[v].take());
+                // The note ends where its gate is cleared, and is read on from there:
+                // a drum is often one gated frame and all its sound after it.
+                let tail = n.ctrl.iter().rev().take_while(|&&c| c & 1 == 0).count();
+                if tail == 1 {
+                    n.end_cycle = n.gate_off.unwrap_or(frame_end);
+                }
+                if tail >= TAIL_FRAMES {
+                    self.notes.extend(self.open[v].take());
+                }
             }
         }
     }
@@ -318,7 +328,9 @@ impl Extractor {
         let Extractor { player, mut notes, open, mut frame_lengths, .. } = self;
         let now = player.machine_time();
         for mut n in open.into_iter().flatten() {
-            n.end_cycle = n.gate_off.unwrap_or(now);
+            if n.ctrl.last().is_none_or(|&c| c & 1 == 1) {
+                n.end_cycle = n.gate_off.unwrap_or(now);
+            }
             notes.push(n);
         }
         // The middle frame length: a CIA-timed tune's first frames can differ. A tune
@@ -349,7 +361,7 @@ impl Extractor {
     /// the first of the same list.
     pub fn finish_song(self) -> Result<Song, String> {
         let (notes, duration_cycles, frame_cycles) = self.close();
-        let Clustered { ranked, parts_of } = cluster(&notes)?;
+        let Clustered { ranked, parts_of, tuning } = cluster(&notes)?;
         let clock_hz = sid_core::PAL_CLOCK_HZ as u32;
         let mut song_notes: Vec<SongNote> = Vec::with_capacity(notes.len());
         for (n, parts) in notes.iter().zip(&parts_of) {
@@ -360,7 +372,13 @@ impl Extractor {
                 // The pitch the note's patch counts from: played at it, the patch gives
                 // back what was heard.
                 let register = part.root.or_else(|| if index == 0 { middle_register(n) } else { None });
-                let pitch = register.and_then(|freq| register_pitch(freq, clock_hz));
+                // The nearest note of the tune's own scale: in a tune tuned 45 cents
+                // flat, the nearest at A = 440 Hz is the semitone below for half the notes.
+                let pitch = register.and_then(|freq| register_pitch(freq, clock_hz)).map(|(root, cents)| match cents - tuning {
+                    over if over >= 50 && root < 127 => (root + 1, cents - 100),
+                    under if under < -50 && root > 0 => (root - 1, cents + 100),
+                    _ => (root, cents),
+                });
                 song_notes.push(SongNote {
                     start_cycle: starts_at(index),
                     end_cycle: if index + 1 == parts.len() { end } else { starts_at(index + 1) },
@@ -405,6 +423,55 @@ fn gated_frames(n: &Note) -> usize {
     n.ctrl.iter().take_while(|&&c| c & 1 == 1).count().max(1).min(n.ctrl.len()).min(n.freq.len())
 }
 
+/// How long a note is read on after its gate is cleared, in frames, unless the voice's
+/// next note comes first. PROVISIONAL: a choice, not a measurement.
+const TAIL_FRAMES: usize = 32;
+
+/// How far off the scale a note may start, in cents, and still be the pitch it starts
+/// on. PROVISIONAL: a choice, not a measurement.
+const ROOT_OFF: u16 = 25;
+
+/// Where the tune's scale lies: the offset from equal temperament at A = 440 Hz that
+/// most of its notes start at, in cents, -50 to 49. Tunes are tuned as their frequency
+/// table is: Comic Bakery's is 25 cents flat throughout.
+fn scale_tuning(notes: &[Note]) -> i16 {
+    let mut seen = [0u32; 100];
+    for n in notes {
+        if let Some((_, cents)) = n.freq.first().and_then(|&freq| register_pitch(freq, sid_core::PAL_CLOCK_HZ as u32)) {
+            seen[(cents + 50).rem_euclid(100) as usize] += 1;
+        }
+    }
+    // The five cents most notes fall within, round the circle.
+    let within = |at: usize| (0..5).map(|k| seen[(at + 98 + k) % 100]).sum::<u32>();
+    (0..100).max_by_key(|&at| (within(at), std::cmp::Reverse(at))).map_or(0, |at| at as i16 - 50)
+}
+
+/// How far `cents` is from a note of a scale that lies at `tuning`, in cents, 0 to 50.
+fn off_scale(cents: i16, tuning: i16) -> u16 {
+    ((cents - tuning + 150).rem_euclid(100) - 50).unsigned_abs()
+}
+
+/// How many of a note's frames its pitch is read from. A note whose gate is held for
+/// WAVE_HELD frames or more is read while the gate is set. A shorter one is read on
+/// after it: Commando's drums are gated for one frame, and play noise and then a pitch
+/// that moves in the frames that follow. A pitch the note only ends on, never heard in
+/// it before, is left out: players write the next note's frequency ahead of its gate.
+fn read_frames(n: &Note) -> usize {
+    let gated = gated_frames(n);
+    let all = n.ctrl.len().min(n.freq.len());
+    if gated >= WAVE_HELD as usize || all <= gated {
+        return gated;
+    }
+    let last = n.freq[all - 1];
+    let run = (0..all).rev().take_while(|&i| n.freq[i] == last).count();
+    let start = all - run;
+    if start >= gated && !n.freq[..start].contains(&last) {
+        start.max(gated)
+    } else {
+        all
+    }
+}
+
 /// The fewest frames a pitch must last, before and after a step, for the step to start
 /// a new note under the same gate. Shorter than this it is an arpeggio's or a drum's
 /// step and stays in the instrument. PROVISIONAL: a choice, not a measurement.
@@ -416,7 +483,8 @@ const TIED_STEP: f64 = 0.75;
 /// The frames at which a note becomes another under the same gate: the pitch steps by
 /// [TIED_STEP] or more, on the same waveform, between two stretches of [TIED_FRAMES] or
 /// more that have no such step in them. The note is read up to the first of them; from
-/// each on, the song has a note tied to the one before.
+/// each on, the song has a note tied to the one before. A step back to the start of a
+/// movement that is then played again is not one: that is a loop of the instrument.
 fn cuts(n: &Note) -> Vec<usize> {
     let gated = gated_frames(n);
     let steps: Vec<usize> = (1..gated).filter(|&i| n.freq[i] > 0 && n.freq[i - 1] > 0 && (semitones(n.freq[i]) - semitones(n.freq[i - 1])).abs() >= TIED_STEP).collect();
@@ -426,7 +494,13 @@ fn cuts(n: &Note) -> Vec<usize> {
             let before = at - if k == 0 { 0 } else { steps[k - 1] };
             let after = steps.get(k + 1).copied().unwrap_or(gated) - at;
             let same_wave = n.ctrl[at] & 0xF0 == n.ctrl[at - 1] & 0xF0 && n.ctrl[at] & 0x80 == 0;
-            before >= TIED_FRAMES && after >= TIED_FRAMES && same_wave
+            // A movement that comes round is the instrument's: Comic Bakery's siren
+            // climbs for twelve frames and jumps back, over and over. The stretch after
+            // the step is the one before it again, and never rests on a pitch.
+            let last = k + 1 == steps.len();
+            let again = (before == after || (last && after <= before)) && (0..after).all(|j| n.freq[at + j] == n.freq[at - before + j]);
+            let rests = (at + TIED_FRAMES..=at + after).any(|end| n.freq[end - TIED_FRAMES..end].iter().all(|&f| f == n.freq[end - 1]));
+            before >= TIED_FRAMES && after >= TIED_FRAMES && same_wave && !(k > 0 && again && !rests)
         })
         .map(|k| steps[k])
         .collect()
@@ -532,12 +606,15 @@ struct Clustered {
     /// Per note, the notes it is in the song: itself, then every note tied on under its
     /// gate ([cuts], [departs]).
     parts_of: Vec<Vec<Part>>,
+    /// Where the tune's scale lies ([scale_tuning]).
+    tuning: i16,
 }
 
 fn cluster(notes: &[Note]) -> Result<Clustered, String> {
+    let tuning = scale_tuning(notes);
     // A note is read up to where it becomes another under the same gate.
     let cuts_of: Vec<Vec<usize>> = notes.iter().map(|n| if n.ctrl.is_empty() { Vec::new() } else { cuts(n) }).collect();
-    let read = |i: usize| cuts_of[i].first().copied().unwrap_or_else(|| gated_frames(&notes[i]));
+    let read = |i: usize| cuts_of[i].first().copied().unwrap_or_else(|| read_frames(&notes[i]));
     // First what each note is apart from its pitch, so that notes of one instrument can
     // be compared frame by frame to find the frames played at a fixed pitch.
     let shapes: Vec<Option<Patch>> = notes.iter().map(|n| if n.ctrl.is_empty() { None } else { shape(n) }).collect();
@@ -561,7 +638,8 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
             found.push(vec![(0, None, None, false)]);
             continue;
         };
-        let gated = gated_frames(n);
+        // A note that is one note is read on after its gate, if the gate is short.
+        let gated = if cuts_of[i].is_empty() { read_frames(n) } else { gated_frames(n) };
         let nowhere = [false; FIXED_FRAMES];
         let mut parts = Vec::new();
         // The program of the part before, its cluster, and the frame it started at.
@@ -580,14 +658,15 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
             }
             let fixed = if at == 0 { &fixed[&coarse_key(&shape)] } else { &nowhere };
             let mut part = slice(n, at, until);
-            let (mut pitch, mut role, mut root) = pitch_program(&part, fixed, until - at);
+            let (mut pitch, mut role, mut root) = pitch_program(&part, fixed, until - at, tuning);
             // A loop the note then leaves: the part ends there, and is read again
             // without what follows.
             if let PitchProg::Table { steps, end: TableEnd::Loop(start) } = &pitch {
-                if let Some(left) = departs(&part.freq, *start, steps.len() - start) {
+                // Only under the gate: a note of the song does not start after it.
+                if let Some(left) = departs(&part.freq, *start, steps.len() - start).filter(|left| at + left < gated_frames(n)) {
                     until = at + left;
                     part = slice(n, at, until);
-                    (pitch, role, root) = pitch_program(&part, fixed, until - at);
+                    (pitch, role, root) = pitch_program(&part, fixed, until - at, tuning);
                 }
             }
             let mut p = shape.clone();
@@ -622,13 +701,16 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
     if ranked.is_empty() {
         return Err("no instruments found (no gate-on events in the analyzed window)".into());
     }
-    Ok(Clustered { ranked, parts_of })
+    Ok(Clustered { ranked, parts_of, tuning })
 }
 
 /// Cluster identity: adsr + wave program shape (sustain counts normalized) + pulse KIND
 /// + pitch class + filter mode/res. Excludes pulse-width and cutoff VALUES.
 fn coarse_key(p: &Patch) -> String {
-    let wave: Vec<String> = p.wave.iter().map(|(c, n)| format!("{c:02X}x{}", (*n).min(3))).collect();
+    // A program that goes on after the gate is played by the frame: its lengths count.
+    let after_gate = p.wave.iter().any(|(control, _)| control & 1 == 0);
+    let last = p.wave.len().saturating_sub(1);
+    let wave: Vec<String> = p.wave.iter().enumerate().map(|(i, (c, n))| format!("{c:02X}x{}", if after_gate && i < last { *n } else { (*n).min(3) })).collect();
     let pulse = match p.pulse {
         PulseProg::None => "none",
         PulseProg::Const(_) => "const",
@@ -705,14 +787,14 @@ fn merge(members: &[Patch]) -> Patch {
 /// What a note's pitch does, the role that names its patch, and the frequency register
 /// value the program counts from (None: the note has no frequency). `fixed` marks the
 /// frames its instrument plays at a fixed pitch ([fixed_frames]); `gated` is how many
-/// frames of the note are read.
+/// frames of the note are read; `tuning` is where the tune's scale lies ([scale_tuning]).
 ///
 /// Any movement is kept as a table of what was played while the gate was set. Where the
 /// note comes round to the same register values again the table loops (an arpeggio, a
 /// vibrato, either of them after a start that is played once); where it ends by moving
 /// the register the same amount every frame the table ends in that slide; otherwise it
 /// holds its last step.
-fn pitch_program(n: &Note, fixed: &[bool; FIXED_FRAMES], gated: usize) -> (PitchProg, &'static str, Option<u16>) {
+fn pitch_program(n: &Note, fixed: &[bool; FIXED_FRAMES], gated: usize, tuning: i16) -> (PitchProg, &'static str, Option<u16>) {
     let is_fixed = |i: usize| i < FIXED_FRAMES && fixed[i];
     let any_fixed = (0..gated).any(is_fixed);
     let noise = n.ctrl.iter().take(6).any(|c| c & 0x80 != 0);
@@ -744,7 +826,18 @@ fn pitch_program(n: &Note, fixed: &[bool; FIXED_FRAMES], gated: usize) -> (Pitch
     // Coming round: more changes of pitch than there are pitches. A slide never returns.
     let changes = offsets.windows(2).filter(|pair| pair[0] != pair[1]).count();
     let cyclic = span >= 1.5 && (2..=6).contains(&distinct.len()) && changes >= 3 && changes >= distinct.len() && distinct.last().is_some_and(|&top| top <= 24);
-    let root = n.freq[if cyclic { lowest } else { first }];
+    let mut root = n.freq[if cyclic { lowest } else { first }];
+    // A note that starts off the scale glides in from the note before it (Comic Bakery:
+    // 42 cents). The note is then the pitch it comes back to most, and of those the
+    // one nearest the scale: a MIDI file has the note's number and not its tuning.
+    let off = |freq: u16| register_pitch(freq, sid_core::PAL_CLOCK_HZ as u32).map_or(u16::MAX, |(_, cents)| off_scale(cents, tuning));
+    if !cyclic && off(root) > ROOT_OFF {
+        let count = |freq: u16| candidates.iter().filter(|&&i| n.freq[i] == freq).count();
+        let rest = candidates.iter().map(|&i| n.freq[i]).filter(|&freq| count(freq) >= 2).max_by_key(|&freq| (count(freq), std::cmp::Reverse(off(freq))));
+        if let Some(rest) = rest.filter(|&rest| off(rest) < off(root)) {
+            root = rest;
+        }
+    }
     let step_at = |i: usize| {
         if is_fixed(i) {
             PitchStep::Abs(n.freq[i])
@@ -775,12 +868,18 @@ fn pitch_program(n: &Note, fixed: &[bool; FIXED_FRAMES], gated: usize) -> (Pitch
     };
     // Failing that, one that repeats three times within what a table holds: a vibrato
     // on a note that moves on later is better kept swinging than stopped.
-    let early = || {
+    let early = |times: usize| {
         (0..TABLE_FRAMES.min(gated)).find_map(|start| {
-            (2..=(TABLE_FRAMES - start).min((gated - start) / 3)).find(|&period| (start + period..start + 3 * period).all(|i| n.freq[i] == n.freq[i - period]) && (start..start + period).any(|i| n.freq[i] != n.freq[start])).map(|period| (start, period))
+            (2..=(TABLE_FRAMES - start).min((gated - start) / times)).find(|&period| (start + period..start + times * period).all(|i| n.freq[i] == n.freq[i - period]) && (start..start + period).any(|i| n.freq[i] != n.freq[start])).map(|period| (start, period))
         })
     };
-    let looped = repeats(gated, 2).or_else(early);
+    // A note read on after its gate loops where it first does: what it does late in
+    // its release, a player's own business between notes, is not the instrument.
+    // Failing both in a note read on after its gate: a stretch from the start that the
+    // rest follows for as long as it was read, two frames or more. A short arpeggio is
+    // cut off by the next note before it has come round twice (Comic Bakery).
+    let begun = || (2..gated.saturating_sub(1)).find(|&period| (period..gated).all(|i| n.freq[i] == n.freq[i - period]) && (0..period).any(|i| n.freq[i] != n.freq[0])).map(|period| (0, period));
+    let looped = if gated > gated_frames(n) { early(3).or_else(|| repeats(gated, 2)).or_else(begun) } else { repeats(gated, 2).or_else(|| early(3)) };
     match looped {
         Some((start, period)) => {
             let role = if role == "slide" { "arp" } else { role };
@@ -853,8 +952,15 @@ fn shape(n: &Note) -> Option<Patch> {
         wave.truncate(pos + 1);
     }
     wave.truncate(WAVE_STEPS);
-    // A gate-off entry inside the program is release handling, not timbre; strip it.
-    while wave.len() > 1 && wave.last().map(|&(v, _)| v & 1 == 0).unwrap_or(false) {
+    // What a player does to end a note stays out: from the first step after the gate
+    // that sets the test bit or selects no waveform, nothing is kept.
+    if let Some(pos) = wave.iter().position(|&(control, _)| control & 1 == 0 && (control & 0x08 != 0 || control & 0xF0 == 0)) {
+        wave.truncate(pos.max(1));
+    }
+    // A step after the gate is kept where it changes the waveform, ring or sync: a
+    // drum gated for one frame plays noise and then a tone after it. One that only
+    // clears the gate is the release itself.
+    while wave.len() > 1 && wave[wave.len() - 1].0 & 1 == 0 && wave[wave.len() - 1].0 & 0xFE == wave[wave.len() - 2].0 & 0xFE {
         wave.pop();
     }
     if wave.is_empty() {
@@ -862,7 +968,11 @@ fn shape(n: &Note) -> Option<Patch> {
     }
 
     // Pulse program from the pw trajectory while a pulse waveform is selected.
-    let pws: Vec<u16> = n.pw.iter().zip(&n.ctrl).filter(|(_, c)| **c & 0x40 != 0).map(|(p, _)| *p).collect();
+    // Read while the gate is set and for the frame after: later the width is whatever
+    // the player leaves it at, or the next note's (Parallax). A note gated for a frame
+    // or two has all its sound after the gate, and is read as far as its pitch is.
+    let read = if gated_frames(n) < 3 { read_frames(n).max(gated_frames(n) + 1) } else { gated_frames(n) + 1 };
+    let pws: Vec<u16> = n.pw.iter().zip(&n.ctrl).take(read).filter(|(_, c)| **c & 0x40 != 0).map(|(p, _)| *p).collect();
     let pulse = if pws.is_empty() {
         PulseProg::None
     } else {

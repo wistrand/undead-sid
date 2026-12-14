@@ -13,8 +13,12 @@
 //!
 //!   patch <name> <adsr-hex4> <wave-prog> <pulse-spec> <pitch-spec> <filter-spec>
 //!
-//!   wave-prog:   comma list of control bytes, `HH` or `HHxN` (N frames); the last
-//!                entry sustains until note-off (gate bit as authored; note-off clears it)
+//!   wave-prog:   comma list of control bytes, `HH` or `HHxN` (N frames), played by
+//!                the frame from the note-on, the last entry held. The synth sets the
+//!                gate bit itself: set until note-off, clear after it. An entry written
+//!                with the gate clear is one the tune played after its gate (a drum
+//!                gated for one frame: `41,80x2,40`); it plays where it comes, gated
+//!                if the note is still held
 //!   pulse-spec:  `-` | `const:HHH` | `sweep:START:DELTA` | `pwm:LO:HI:DELTA`
 //!                (12-bit hex pw; DELTA decimal per frame, may be negative for sweep)
 //!   pitch-spec:  `steady` | `arp:o1,o2,..@F` (semitone offsets, F frames per step)
@@ -754,8 +758,10 @@ impl PatchSynth {
             let b = v as u8 * 7;
             let released = self.slots[v].released;
             let patch = &self.patches[self.slots[v].patch];
-            // frequency: program + bend, on change (released notes hold their pitch)
-            if !released {
+            // frequency: program + bend, on change. The program runs on after the
+            // release, as a tune's player does: a drum gated for one frame moves its
+            // pitch in the frames after it.
+            {
                 let f = self.pitch_reg(v);
                 if self.slots[v].last_freq != Some(f) {
                     out.push((b, f as u8));
@@ -1206,6 +1212,9 @@ mod tests {
         synth.note_off_voice(1);
         let _ = synth.frame();
         synth.retune_voice(1, 72, 0.0);
-        assert!(synth.frame().iter().all(|&(addr, _)| addr != 7 && addr != 8));
+        // The released note's own program runs on, at the pitch it had.
+        let writes = synth.frame();
+        let freq = u16::from_le_bytes([writes.iter().find(|w| w.0 == 7).unwrap().1, writes.iter().find(|w| w.0 == 8).unwrap().1]);
+        assert!([st_to_reg(midi_to_reg(67), 0.25), st_to_reg(midi_to_reg(67), 12.25)].contains(&freq), "{freq:04X}");
     }
 }
