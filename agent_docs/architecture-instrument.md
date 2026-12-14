@@ -60,6 +60,20 @@ Instrument::render(out)
 - **A program replaces waveform, pulse width and modulation on all three voices**;
   envelope, tuning, filter, bend and level stay the patch's. Its pitch part freezes at the
   release so a released note rings out on one pitch, as `PatchSynth`'s does.
+- **`PitchProgram::Table` is `sid-player`'s pitch table at fixed size** (2026-12-14):
+  `PROGRAM_PITCH_STEPS` steps, one a tick, each an offset from the note or a frequency
+  register value, then hold, loop from a step, or a register slide. Same reading as
+  `PatchSynth::pitch_reg`, so what the reconstruction check measures is what the
+  instrument plays. `Arp`, `Fall` and `Vibrato` stay: the plugin's stored format 1 has
+  them. A register step ignores tuning and bend, as a drum's noise tick did in the tune.
+  A `Program` is a few hundred bytes now, where it was forty.
+- **`Program::speed` shortens the tick, it does not skip steps** (2026-12-14). A tune
+  whose player ran several times a frame has programs written a call apart. While such
+  a program is the patch's, `Instrument::tick_samples` divides the tick, so every step
+  is played. It applies to the whole instrument, since ages are counted in ticks, and
+  the release time is scaled so that it stays the same in seconds (`release_ticks_at`).
+  A tick is a whole number of samples, so a speed that does not divide the tick is
+  off by less than a sample a tick.
 - **Idle voices are parked.** Once a voice's release has run out (timed from the datasheet
   release time, `release_ticks`), its release rate is written as 0. The envelope steps
   when a free-running counter equals the current rate's period and the gate does not
@@ -95,6 +109,11 @@ Local to this crate. The global ones are in `CLAUDE.md`.
   per voice.
 - Notes above A#7 clamp to the register's maximum and sound flat.
 - PAL clock only.
+- A program has no tied notes: every note-on restarts the envelope and the program. A
+  song exported with tied notes (`SongNote::tied`) needs a legato rule in the caller or
+  here. Open.
+- Changing to a patch whose program has another speed mid-note re-reads sounding notes'
+  ages in the new tick length.
 - Events between renders are not ordered in time: two changes before one render both land
   on its first sample.
 
@@ -106,4 +125,5 @@ cargo run --release -p sid-instrument --example render_chord -- [6581|8580] [out
 
 The unit tests in `src/lib.rs` cover pitch, allocation and stealing, the write bound,
 block-size independence (plain, modulated, and with a program), each modulation part,
-each program part, release behaviour and parking.
+each program part (the pitch table's three endings and the program speed among them),
+release behaviour and parking.

@@ -19,9 +19,12 @@
 
 pub mod extract;
 pub mod machine;
+pub mod midi;
 pub mod patch;
 pub mod psid;
+pub mod recon;
 pub mod rsid;
+pub mod song;
 pub mod stream;
 pub mod view;
 

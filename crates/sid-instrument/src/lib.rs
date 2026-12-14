@@ -22,7 +22,9 @@
 //! rendered samples, so it too is independent of the block split.
 //!
 //! A patch may carry a [Program] instead: the waveform steps, pulse movement and pitch
-//! movement one instrument of a tune had, read by the age of the note in ticks. It takes
+//! movement one instrument of a tune had, read by the age of the note in ticks. Its
+//! [Program::speed] sets how long a tick is while it is the patch's, for tunes whose
+//! player was not called once a frame. It takes
 //! the place of the waveform, pulse width and modulation settings on all three voices;
 //! envelope, tuning, filter and bend stay the patch's. Fixed size and stateless, so it
 //! costs nothing the rules above forbid.
@@ -87,6 +89,16 @@ const SWEEP_DEPTH_STEP: i32 = 128;
 const RELEASE_MS: [u32; 16] = [6, 24, 48, 72, 114, 168, 204, 240, 300, 750, 1500, 2400, 3000, 9000, 15000, 24000];
 
 /// Ticks after which a release at rate `nibble` has ended, with two ticks to spare.
+/// Program ticks for every modulation tick under `patch`, in 1/256.
+fn speed_of(patch: &Patch) -> u32 {
+    patch.program.map_or(PROGRAM_SPEED_ONE as u32, |program| (program.speed as u32).clamp(PROGRAM_SPEED_ONE as u32 / 16, PROGRAM_SPEED_ONE as u32 * 16))
+}
+
+fn release_ticks_at(nibble: u8, speed: u32) -> u32 {
+    // Ticks are shorter under a faster program: the release takes more of them.
+    ((release_ticks(nibble) as u64 * speed as u64).div_ceil(PROGRAM_SPEED_ONE as u64)).min(u32::MAX as u64) as u32
+}
+
 fn release_ticks(nibble: u8) -> u32 {
     RELEASE_MS[(nibble & 0x0F) as usize] * TICKS_PER_SECOND / 1000 + 2
 }
@@ -199,6 +211,34 @@ impl Default for VoicePatch {
 /// plain data that can be handed to a real-time thread.
 pub const PROGRAM_WAVE_STEPS: usize = 8;
 pub const PROGRAM_ARP_STEPS: usize = 8;
+/// The most steps a pitch table holds.
+pub const PROGRAM_PITCH_STEPS: usize = 64;
+/// [Program::speed] for one program tick a modulation tick.
+pub const PROGRAM_SPEED_ONE: u16 = 256;
+
+/// One tick of a pitch table.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PitchStep {
+    /// From the note, in 1/256 semitone. Tuning and bend apply.
+    Offset(i16),
+    /// A frequency register value, the same whatever the note, tuning or bend: the
+    /// fixed-pitch noise tick of a drum.
+    Register(u16),
+}
+
+/// What a pitch table does after its last step.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TableEnd {
+    /// Stays on the last step.
+    Hold,
+    /// Goes back to this step, counted from 0.
+    Loop(u8),
+    /// Adds `step` to the frequency register every tick, from the last step's value,
+    /// wrapping: the glide of a player that counted the register up or down. The same
+    /// amount whatever the note. After `ticks` ticks it stays; 0 slides while the note
+    /// is held.
+    Slide { step: i16, ticks: u16 },
+}
 
 /// What a [Program] does to the pulse width, per modulation tick.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -225,6 +265,10 @@ pub enum PitchProgram {
     /// A swing of `depth` either side of the note, once every `period` ticks. A triangle,
     /// where the players this imitates often used a sine: the difference is a few cents.
     Vibrato { depth: i32, period: u32 },
+    /// The first `len` of `steps`, one a tick from the note-on, then `end`. What a tune's
+    /// player did to the pitch, as it did it: an arpeggio in its own order, a drum, a
+    /// slide, a vibrato after a start that is played once.
+    Table { steps: [PitchStep; PROGRAM_PITCH_STEPS], len: u8, end: TableEnd },
 }
 
 /// A per-note register program: what the frame-driven players of the chip's own time did
@@ -242,6 +286,11 @@ pub struct Program {
     pub wave_len: u8,
     pub pulse: PulseProgram,
     pub pitch: PitchProgram,
+    /// Program ticks for every modulation tick, in 1/256: [PROGRAM_SPEED_ONE] for a tune
+    /// whose player was called once a frame, twice that for one called twice a frame.
+    /// While the patch has this program, every tick of the instrument is that much
+    /// shorter, so nothing the tune did between frames is left out. Read as 1/16 to 16.
+    pub speed: u16,
 }
 
 /// The control-register bits a program may set: the four waveforms, ring and sync.
@@ -284,10 +333,37 @@ impl Program {
         }
     }
 
-    /// The pitch offset `age` ticks into a note, in 1/256 semitone.
+    /// The frequency register `age` ticks into a note whose own pitch, with tuning and
+    /// bend, is `pitch` in 1/256 semitone.
+    fn freq(&self, pitch: i32, age: u32) -> u16 {
+        let PitchProgram::Table { steps, len, end } = self.pitch else {
+            return freq_register_fine(pitch + self.pitch(age));
+        };
+        let (len, age) = ((len as usize).clamp(1, PROGRAM_PITCH_STEPS), age as usize);
+        let index = match end {
+            _ if age < len => age,
+            TableEnd::Loop(from) if (from as usize) < len => from as usize + (age - len) % (len - from as usize),
+            _ => len - 1,
+        };
+        // How far the register has slid since the last step.
+        let slid = match end {
+            TableEnd::Slide { step, ticks } if age >= len => {
+                let past = age + 1 - len;
+                (step as i32).wrapping_mul(if ticks == 0 { past } else { past.min(ticks as usize) } as i32) as u16
+            }
+            _ => 0,
+        };
+        match steps[index] {
+            PitchStep::Register(register) => register.wrapping_add(slid),
+            PitchStep::Offset(offset) => freq_register_fine(pitch + offset as i32).wrapping_add(slid),
+        }
+    }
+
+    /// The pitch offset `age` ticks into a note, in 1/256 semitone. Not for a table,
+    /// whose steps are not all offsets: [Program::freq].
     fn pitch(&self, age: u32) -> i32 {
         match self.pitch {
-            PitchProgram::Steady => 0,
+            PitchProgram::Steady | PitchProgram::Table { .. } => 0,
             PitchProgram::Arp { offsets, len, ticks_per_step } => {
                 let len = (len as usize).clamp(1, PROGRAM_ARP_STEPS);
                 offsets[(age / ticks_per_step.max(1) as u32) as usize % len] as i32 * 256
@@ -497,13 +573,17 @@ impl Instrument {
 
     /// Takes effect at the next rendered sample, on sounding notes too.
     pub fn set_patch(&mut self, patch: &Patch) {
+        let (was, speed) = (speed_of(&self.patch), speed_of(patch));
         for (voice, (old, new)) in self.voices.iter_mut().zip(self.patch.voices.iter().zip(&patch.voices)) {
-            // A release still running at a rate that just changed: time it afresh.
-            if !voice.held && voice.release_left > 0 && old.release & 0x0F != new.release & 0x0F {
-                voice.release_left = release_ticks(new.release);
+            // A release still running at a rate that just changed, or counted in ticks
+            // of another length: time it afresh.
+            if !voice.held && voice.release_left > 0 && (old.release & 0x0F != new.release & 0x0F || was != speed) {
+                voice.release_left = release_ticks_at(new.release, speed);
             }
         }
         self.patch = *patch;
+        // A program with shorter ticks does not wait out the longer one under way.
+        self.to_tick = self.to_tick.min(self.tick_samples());
         self.set_pitch_bend(self.bend_position);
     }
 
@@ -517,6 +597,11 @@ impl Instrument {
     /// Output gain after the chip, 0 to 1, ramped over a few milliseconds.
     pub fn set_level(&mut self, level: f32) {
         self.level_target = level.clamp(0.0, 1.0);
+    }
+
+    /// Samples between two ticks under the patch in use.
+    fn tick_samples(&self) -> u32 {
+        (self.samples_per_tick as u64 * PROGRAM_SPEED_ONE as u64 / speed_of(&self.patch) as u64).max(1) as u32
     }
 
     /// Starts a note. Voice choice, in order: the voice already holding this note; the
@@ -543,20 +628,22 @@ impl Instrument {
     /// Releases every voice holding `note`. A note that was stolen is no longer held by
     /// any voice, so its note-off does nothing.
     pub fn note_off(&mut self, note: u8) {
+        let speed = speed_of(&self.patch);
         for (voice, patch) in self.voices.iter_mut().zip(&self.patch.voices) {
             if voice.held && voice.note == note {
                 voice.held = false;
-                voice.release_left = release_ticks(patch.release);
+                voice.release_left = release_ticks_at(patch.release, speed);
             }
         }
     }
 
     /// Releases every voice; envelopes run their release.
     pub fn all_notes_off(&mut self) {
+        let speed = speed_of(&self.patch);
         for (voice, patch) in self.voices.iter_mut().zip(&self.patch.voices) {
             if voice.held {
                 voice.held = false;
-                voice.release_left = release_ticks(patch.release);
+                voice.release_left = release_ticks_at(patch.release, speed);
             }
         }
     }
@@ -599,7 +686,7 @@ impl Instrument {
             let mut pitch = (voice.note as i32 + patch.tune as i32) * 256 + self.bend;
             if let Some(program) = &self.patch.program {
                 // The program is the modulation: the knobs for it are not read.
-                let freq = freq_register_fine(pitch + program.pitch(voice.pitch_age));
+                let freq = program.freq(pitch, voice.pitch_age);
                 let width = program.width(voice.age).unwrap_or((patch.pulse_width & 0x0FFF) as i32) as u16;
                 if patch.filtered {
                     routing |= 1 << i;
@@ -712,7 +799,7 @@ impl Instrument {
         let mut done = 0;
         while done < out.len() {
             if self.to_tick == 0 {
-                self.to_tick = self.samples_per_tick;
+                self.to_tick = self.tick_samples();
                 for voice in &mut self.voices {
                     voice.age = voice.age.saturating_add(1);
                     if !voice.held {
@@ -1029,7 +1116,63 @@ mod tests {
     fn program(wave: &[(u8, u8)], pulse: PulseProgram, pitch: PitchProgram) -> Program {
         let mut steps = [(0, 0); PROGRAM_WAVE_STEPS];
         steps[..wave.len()].copy_from_slice(wave);
-        Program { wave: steps, wave_len: wave.len() as u8, pulse, pitch }
+        Program { wave: steps, wave_len: wave.len() as u8, pulse, pitch, speed: PROGRAM_SPEED_ONE }
+    }
+
+    fn table(steps: &[PitchStep], end: TableEnd) -> PitchProgram {
+        let mut all = [PitchStep::Offset(0); PROGRAM_PITCH_STEPS];
+        all[..steps.len()].copy_from_slice(steps);
+        PitchProgram::Table { steps: all, len: steps.len() as u8, end }
+    }
+
+    #[test]
+    fn program_pitch_table_steps_then_holds_loops_or_slides() {
+        let freqs = |pitch: PitchProgram, ticks: std::ops::Range<u32>| -> Vec<u16> {
+            let patch = with_program(program(&[(0x41, 1)], PulseProgram::Knob, pitch));
+            ticks.map(|tick| freq_of(&registers_after(&patch, tick, 0))).collect()
+        };
+        let note = freq_register;
+        // A step a tick, one of them a register value whatever the note, then held.
+        let held = table(&[PitchStep::Offset(0), PitchStep::Register(0x1234), PitchStep::Offset(-256), PitchStep::Offset(512)], TableEnd::Hold);
+        assert_eq!(freqs(held, 0..6), [note(69), 0x1234, note(68), note(71), note(71), note(71)]);
+        // Back to the second step after the last.
+        let looped = table(&[PitchStep::Offset(0), PitchStep::Offset(256), PitchStep::Offset(512)], TableEnd::Loop(1));
+        assert_eq!(freqs(looped, 0..7), [note(69), note(70), note(71), note(70), note(71), note(70), note(71)]);
+        // Five off the register a tick for two ticks, then it stays.
+        let slid = table(&[PitchStep::Offset(0)], TableEnd::Slide { step: -5, ticks: 2 });
+        assert_eq!(freqs(slid, 0..5), [note(69), note(69) - 5, note(69) - 10, note(69) - 10, note(69) - 10]);
+        // For as long as the note is held, wrapping.
+        let falling = table(&[PitchStep::Register(8)], TableEnd::Slide { step: -5, ticks: 0 });
+        assert_eq!(freqs(falling, 0..4), [8, 3, 0xFFFE, 0xFFF9]);
+        // Bend moves a step that follows the note, not one that is a register value.
+        let patch = with_program(program(&[(0x41, 1)], PulseProgram::Knob, held));
+        assert_ne!(freq_of(&registers_after(&patch, 0, 8191)), note(69));
+        assert_eq!(freq_of(&registers_after(&patch, 1, 8191)), 0x1234);
+    }
+
+    #[test]
+    fn program_speed_shortens_the_tick() {
+        let steps: Vec<PitchStep> = (0..12).map(|semitone| PitchStep::Offset(semitone * 256)).collect();
+        let mut fast = program(&[(0x41, 1)], PulseProgram::Sweep { start: 0x100, delta: 16 }, table(&steps, TableEnd::Hold));
+        // Twice as fast: after two ticks' time the program is four steps in, and the
+        // steps between were played, not skipped.
+        fast.speed = 2 * PROGRAM_SPEED_ONE;
+        let regs = registers_after(&with_program(fast), 2, 0);
+        assert_eq!((freq_of(&regs), width_of(&regs)), (freq_register(73), 0x100 + 4 * 16));
+        let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+        instrument.set_patch(&with_program(fast));
+        instrument.note_on(69);
+        // A tick is taken by the render that starts on it: look one sample past each.
+        render(&mut instrument, 1);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(freq_of(&instrument.targets()));
+            render(&mut instrument, (RATE / TICKS_PER_SECOND / 2) as usize);
+        }
+        assert_eq!(seen, [freq_register(69), freq_register(70), freq_register(71), freq_register(72)]);
+        // The release is as long in time as it was: twice the ticks.
+        instrument.note_off(69);
+        assert_eq!(instrument.voices[0].release_left, 2 * release_ticks(Patch::default().voices[0].release));
     }
 
     fn with_program(program: Program) -> Patch {

@@ -1,0 +1,77 @@
+//! The reconstruction check on one tune: extract its notes and instruments, play them
+//! back, and report how far the result is from the tune itself, in registers
+//! (`sid_player::recon`) and in sound.
+//!
+//! Usage: song_check <tune.sid> [--secs N] [--subsong N] [--wav DIR]
+//!
+//! The sound figure is the band distance of `specmetric` between the two register
+//! streams rendered on the same chip model, with no alignment (both start at cycle 0).
+//! For scale it prints the same distance between the tune on a 6581 and on an 8580.
+//! These are not harness ratios and are never compared with them.
+//!
+//! --wav writes original.wav and replay.wav (8580) into DIR. They are derived from the
+//! tune: never write them into this repository.
+
+use sid_core::trace::render;
+use sid_core::ChipModel;
+use sid_player::recon;
+
+fn fail(message: &str) -> ! {
+    eprintln!("song_check: {message}");
+    std::process::exit(1);
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (mut paths, mut secs, mut subsong, mut wav) = (Vec::new(), 60.0f64, 0u32, None);
+    let mut i = 0;
+    while i < args.len() {
+        let value = |i: usize| args.get(i + 1).unwrap_or_else(|| fail(&format!("{} needs a value", args[i])));
+        match args[i].as_str() {
+            "--secs" => {
+                secs = value(i).parse().unwrap_or_else(|_| fail("--secs takes a number of seconds"));
+                i += 1;
+            }
+            "--subsong" => {
+                subsong = value(i).parse().unwrap_or_else(|_| fail("--subsong takes a number, 0 for the first"));
+                i += 1;
+            }
+            "--wav" => {
+                wav = Some(value(i).clone());
+                i += 1;
+            }
+            other if other.starts_with("--") => fail(&format!("unknown option {other}")),
+            other => paths.push(other.to_string()),
+        }
+        i += 1;
+    }
+    if paths.len() != 1 || !(secs > 0.0) {
+        eprintln!("usage: song_check <tune.sid> [--secs N] [--subsong N] [--wav DIR]");
+        std::process::exit(2);
+    }
+    let bytes = std::fs::read(&paths[0]).unwrap_or_else(|e| fail(&format!("{}: {e}", paths[0])));
+    let song = sid_player::extract::extract_song(&bytes, subsong, secs).unwrap_or_else(|e| fail(&e));
+    let original = recon::original(&bytes, subsong, song.duration_cycles).unwrap_or_else(|e| fail(&e));
+    let replayed = recon::replay(&song);
+    let report = recon::compare(&song, &original, &replayed);
+
+    println!("{} instruments, {:.1} s", song.patches.len(), song.duration_cycles as f64 / song.clock_hz as f64);
+    println!("{report}");
+
+    // The harness's framing, read only: the numbers below are on no harness scale.
+    let cfg = specmetric::Cfg::soasc();
+    let sound = |model, writes: &[sid_core::trace::RegWrite]| render(model, writes, song.duration_cycles, cfg.rate);
+    let (tune_8580, tune_6581, replay_8580) = (sound(ChipModel::Mos8580, &original), sound(ChipModel::Mos6581, &original), sound(ChipModel::Mos8580, &replayed));
+    let distance = cfg.band_log_distance(&replay_8580, &tune_8580);
+    let scale = cfg.band_log_distance(&tune_6581, &tune_8580);
+    println!("sound          {distance:5.2} dB from the tune (the tune on the other chip model: {scale:.2} dB)");
+
+    if let Some(dir) = wav {
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| fail(&format!("{dir}: {e}")));
+        for (name, samples) in [("original.wav", &tune_8580), ("replay.wav", &replay_8580)] {
+            let path = std::path::Path::new(&dir).join(name);
+            sid_core::trace::write_wav(&path, cfg.rate, samples).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
+        }
+        println!("wrote original.wav and replay.wav into {dir}");
+    }
+}

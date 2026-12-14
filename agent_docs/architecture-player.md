@@ -18,6 +18,9 @@ implementation from scratch, never an existing player. Timing traps are in
 | real-time pull    | `src/stream.rs` (`TuneStream`)                | samples on demand, for `sidterm` and the site                            |
 | display decoding  | `src/view.rs`                                 | registers to notes, waveforms, filter state                              |
 | instruments       | `src/patch.rs`, `src/extract.rs`              | `.sidpatch` programs, `PatchSynth`, `extract` and `Extractor`            |
+| notes             | `src/song.rs`, `Extractor::finish_song`       | a tune as notes with time, voice, pitch and patch; see [plan-song-export.md](plan-song-export.md) |
+| MIDI              | `src/midi.rs`, the `export_song` example      | a song as a Standard MIDI File, paired with its `.sidpatch` bank         |
+| reconstruction    | `src/recon.rs`, the `song_check` example      | a song replayed through `PatchSynth` and compared with the tune's registers |
 | tools             | `src/bin/`, `examples/`                       | `sid2wav`, `sidterm`; `psid_trace`, `probe_reads`, `cia_probe`, `extract_patches`, `compose` |
 
 ## The CPU
@@ -74,6 +77,19 @@ Design, what is modeled and what is not, and the measured results are in
 `extract` turns a tune's register programs into ranked `.sidpatch` instruments;
 `PatchSynth` is a 3-voice mapper that plays them, stepped once per frame.
 
+- A patch's pitch program is a table (`PitchProg::Table`): one step a frame from the
+  note-on, each cents from the note or a fixed register value, then held, looped or
+  ended in a register slide (`TableEnd`). The
+  extractor writes nothing else for a pitch that moves; the older `Arp`, `Drum` and
+  `Vib` are only read. Why, and what it measures:
+  [plan-song-export.md](plan-song-export.md), "After the pitch table".
+- One gate can hold several notes. The song has the later ones as `SongNote::tied`;
+  `PatchSynth::retune_voice` plays one by moving the pitch only. A tied note has no
+  patch of its own, so never start one with `note_on_voice` while its voice still holds
+  the note before it: that restarts the envelope and every program.
+- A pitch program is read by the note's age, 0 on the frame of the note-on. Never read
+  it by `Slot::frame`, which has already counted that frame: an arpeggio then starts on
+  its second step.
 - Per-note bend is folded into the pitch programs. Per-note pressure follows a patch
   policy: a filtered patch moves cutoff, a pulse patch moves pulse width. The sustain
   pedal holds gates.

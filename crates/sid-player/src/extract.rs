@@ -9,7 +9,8 @@
 //! between them. Both run PSID tunes on the PSID subset and RSID tunes on the RSID host,
 //! and give the same list for the same tune on every run.
 
-use crate::patch::{FilterProg, Patch, PitchProg, PulseProg};
+use crate::patch::{FilterProg, Patch, PitchProg, PitchStep, PulseProg, TableEnd};
+use crate::song::{register_pitch, Song, SongNote};
 use crate::PsidPlayer;
 use std::collections::HashMap;
 
@@ -17,15 +18,29 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, Default)]
 struct VState {
     freq: u16,
+    /// Cycle of the last write to either frequency register.
+    freq_cycle: u64,
     pw: u16,
     ctrl: u8,
     adsr: u16,
 }
 
 struct Note {
+    /// The physical voice, 0 to 2.
+    voice: u8,
+    /// Cycle of the write that set the gate.
+    start_cycle: u64,
+    /// Cycle of the write that cleared the gate, or of whatever cut the note short. A
+    /// note is observed for as long as its gate is set, however long: a voice can play
+    /// a whole passage under one gate ([cuts]).
+    end_cycle: u64,
+    /// Cycle of the write that cleared the gate, while the note is still being observed.
+    gate_off: Option<u64>,
     adsr: u16,
     ctrl: Vec<u8>,
     freq: Vec<u16>,
+    /// Per frame, the cycle of the last frequency write before its end.
+    freq_at: Vec<u64>,
     pw: Vec<u16>,
     routed: bool,
     mode: u8,
@@ -42,7 +57,9 @@ enum Host {
 
 impl Host {
     fn load(bytes: &[u8], subsong: u32) -> Result<Host, String> {
-        if bytes.starts_with(b"RSID") {
+        // As [crate::Tune::load] chooses: a PSID with no play address installs its own
+        // interrupt handler too.
+        if crate::psid::Psid::parse_any(bytes)?.rsid || crate::psid::Psid::parse_any(bytes)?.play_address == 0 {
             crate::rsid::RsidPlayer::load(bytes, subsong).map(Host::Rsid)
         } else {
             PsidPlayer::load(bytes, subsong).map(Host::Psid)
@@ -62,6 +79,15 @@ impl Host {
             Host::Rsid(player) => player.play_frame(),
         }
     }
+
+    /// When the tune's own interrupt handler was entered during the frame just played.
+    /// Empty for a host that calls the player itself: there a frame is a call.
+    fn calls(&mut self) -> Vec<u64> {
+        match self {
+            Host::Psid(_) => Vec::new(),
+            Host::Rsid(player) => player.take_irqs(),
+        }
+    }
 }
 
 /// Extract up to `max_patches` instrument patches from the first `secs` of `subsong`,
@@ -78,6 +104,8 @@ pub fn extract(sid_bytes: &[u8], subsong: u32, secs: f64, max_patches: usize) ->
 /// Frames allowed beyond what the window holds at the shortest frame: a CIA-timed PSID's
 /// first frame can be shorter than that, before its rate is clamped.
 const FRAME_SLACK: u64 = 16;
+/// The most calls of a tune's own handler in one frame that are taken for its player.
+const MAX_CALLS_A_FRAME: usize = 16;
 
 pub struct Extractor {
     player: Host,
@@ -96,6 +124,14 @@ pub struct Extractor {
     mode: u8,
     notes: Vec<Note>,
     open: [Option<Note>; 3],
+    /// How long each frame played took, in cycles.
+    frame_lengths: Vec<u32>,
+    /// Writes of a call that had not ended when its frame did.
+    pending: Vec<crate::RegWrite>,
+    /// When the tune's handler was last entered.
+    last_call: Option<u64>,
+    /// How long before that the call before it was.
+    last_wait: Option<u64>,
 }
 
 impl Extractor {
@@ -113,6 +149,10 @@ impl Extractor {
             mode: 0,
             notes: Vec::new(),
             open: [None, None, None],
+            frame_lengths: Vec::new(),
+            pending: Vec::new(),
+            last_call: None,
+            last_wait: None,
         })
     }
 
@@ -135,47 +175,98 @@ impl Extractor {
     }
 
     fn frame(&mut self) {
-        let Extractor { player, vs, fc, res_filt, mode, notes, open, played, .. } = self;
-        Self::frame_inner(player, vs, fc, res_filt, mode, notes, open, played);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn frame_inner(player: &mut Host, vs: &mut [VState; 3], fc_ref: &mut u16, res_filt_ref: &mut u8, mode_ref: &mut u8, notes: &mut Vec<Note>, open: &mut [Option<Note>; 3], played: &mut bool) {
-        let (mut fc, mut res_filt, mut mode) = (*fc_ref, *res_filt_ref, *mode_ref);
-        let writes = match player.play_frame() {
+        let frame_start = self.player.machine_time();
+        let writes = match self.player.play_frame() {
             Ok(w) => w,
             Err(_) => {
-                *played = true; // tune errored mid-run: extract from what we have
+                self.played = true; // tune errored mid-run: extract from what we have
                 return;
             }
         };
-        for w in &writes {
+        let frame_end = self.player.machine_time();
+        let calls = self.player.calls();
+        self.pending.extend(writes);
+        let writes = std::mem::take(&mut self.pending);
+        // A tune that runs its player from its own timer is observed call by call, not
+        // frame by frame: the two drift, and a frame then holds two calls or none. A
+        // handler entered more often than a player would be is something else (sample
+        // playback), and is observed by the frame.
+        // Nor is a handler entered at uneven times the player alone: with two interrupts
+        // a frame, a long and a short wait apart, the frame is the steadier clock.
+        let mut even = true;
+        let (mut last, mut waited) = (self.last_call, self.last_wait);
+        for &call in &calls {
+            if let Some(last) = last {
+                let wait = call.saturating_sub(last);
+                even &= waited.is_none_or(|before: u64| wait.abs_diff(before) * 50 <= before);
+                waited = Some(wait);
+            }
+            last = Some(call);
+        }
+        if calls.is_empty() || calls.len() > MAX_CALLS_A_FRAME || !even {
+            // The waits are still followed, so that the next frame is judged by them.
+            (self.last_call, self.last_wait) = (last, waited);
+            self.frame_lengths.push(frame_end.saturating_sub(frame_start).min(u32::MAX as u64) as u32);
+            self.apply(&writes);
+            self.observe(frame_end);
+            return;
+        }
+        let mut from = 0;
+        for call in calls {
+            // What was written before this call is what the call before it left.
+            let until = from + writes[from..].iter().position(|w| w.cycle >= call).unwrap_or(writes.len() - from);
+            self.apply(&writes[from..until]);
+            from = until;
+            if let Some(last) = self.last_call {
+                self.last_wait = Some(call.saturating_sub(last));
+                self.frame_lengths.push(call.saturating_sub(last).min(u32::MAX as u64) as u32);
+                self.observe(call);
+            }
+            self.last_call = Some(call);
+        }
+        self.pending.extend_from_slice(&writes[from..]);
+    }
+
+    fn apply(&mut self, writes: &[crate::RegWrite]) {
+        for w in writes {
             let a = w.addr as usize;
             match a {
                 0x00..=0x14 => {
                     let v = a / 7;
-                    let s = &mut vs[v];
+                    let s = &mut self.vs[v];
                     match a % 7 {
-                        0 => s.freq = (s.freq & 0xFF00) | w.val as u16,
-                        1 => s.freq = (s.freq & 0x00FF) | ((w.val as u16) << 8),
+                        0 => (s.freq, s.freq_cycle) = ((s.freq & 0xFF00) | w.val as u16, w.cycle),
+                        1 => (s.freq, s.freq_cycle) = ((s.freq & 0x00FF) | ((w.val as u16) << 8), w.cycle),
                         2 => s.pw = (s.pw & 0x0F00) | w.val as u16,
                         3 => s.pw = (s.pw & 0x00FF) | (((w.val & 0x0F) as u16) << 8),
                         4 => {
                             let gate_on = w.val & 1 == 1 && s.ctrl & 1 == 0;
+                            let gate_off = w.val & 1 == 0 && s.ctrl & 1 == 1;
                             s.ctrl = w.val;
-                            if gate_on {
-                                if let Some(n) = open[v].take() {
-                                    notes.push(n);
+                            if gate_off {
+                                if let Some(n) = self.open[v].as_mut() {
+                                    n.gate_off = Some(w.cycle);
                                 }
-                                open[v] = Some(Note {
+                            }
+                            if gate_on {
+                                if let Some(mut n) = self.open[v].take() {
+                                    n.end_cycle = n.gate_off.unwrap_or(w.cycle);
+                                    self.notes.push(n);
+                                }
+                                self.open[v] = Some(Note {
+                                    voice: v as u8,
+                                    start_cycle: w.cycle,
+                                    end_cycle: w.cycle,
+                                    gate_off: None,
                                     adsr: s.adsr,
                                     ctrl: Vec::new(),
                                     freq: Vec::new(),
+                                    freq_at: Vec::new(),
                                     pw: Vec::new(),
                                     routed: false,
-                                    mode,
-                                    fc,
-                                    res: res_filt >> 4,
+                                    mode: self.mode,
+                                    fc: self.fc,
+                                    res: self.res_filt >> 4,
                                 });
                             }
                         }
@@ -183,76 +274,352 @@ impl Extractor {
                         _ => s.adsr = (s.adsr & 0xFF00) | w.val as u16,
                     }
                 }
-                0x15 => fc = (fc & 0x7F8) | (w.val & 7) as u16,
-                0x16 => fc = (fc & 0x007) | ((w.val as u16) << 3),
-                0x17 => res_filt = w.val,
-                0x18 => mode = w.val & 0x70,
+                0x15 => self.fc = (self.fc & 0x7F8) | (w.val & 7) as u16,
+                0x16 => self.fc = (self.fc & 0x007) | ((w.val as u16) << 3),
+                0x17 => self.res_filt = w.val,
+                0x18 => self.mode = w.val & 0x70,
                 _ => {}
             }
         }
-        // frame tick: append state to each open note; close on gate-off
+    }
+
+    /// One call of the player has ended at `frame_end`: append state to each open note;
+    /// close on gate-off.
+    fn observe(&mut self, frame_end: u64) {
         for v in 0..3 {
-            if let Some(n) = open[v].as_mut() {
-                if n.ctrl.is_empty() {
-                    // ADSR from the END of the gate-on frame: players write it in the
-                    // same frame as the gate, in either order.
-                    n.adsr = vs[v].adsr;
-                }
-                n.ctrl.push(vs[v].ctrl);
-                n.freq.push(vs[v].freq);
-                n.pw.push(vs[v].pw);
-                n.routed |= res_filt & (1 << v) != 0;
-                if res_filt & (1 << v) != 0 {
-                    n.mode = mode;
-                    n.fc = fc;
-                    n.res = res_filt >> 4;
-                }
-                if vs[v].ctrl & 1 == 0 || n.ctrl.len() > 400 {
-                    notes.push(open[v].take().unwrap());
-                }
+            let (state, res_filt) = (self.vs[v], self.res_filt);
+            let Some(n) = self.open[v].as_mut() else { continue };
+            if n.ctrl.is_empty() {
+                // ADSR from the END of the gate-on frame: players write it in the
+                // same frame as the gate, in either order.
+                n.adsr = state.adsr;
+            }
+            n.ctrl.push(state.ctrl);
+            n.freq.push(state.freq);
+            n.freq_at.push(state.freq_cycle);
+            n.pw.push(state.pw);
+            n.routed |= res_filt & (1 << v) != 0;
+            if res_filt & (1 << v) != 0 {
+                n.mode = self.mode;
+                n.fc = self.fc;
+                n.res = res_filt >> 4;
+            }
+            let released = state.ctrl & 1 == 0;
+            if released {
+                n.end_cycle = n.gate_off.unwrap_or(frame_end);
+                self.notes.extend(self.open[v].take());
             }
         }
-        (*fc_ref, *res_filt_ref, *mode_ref) = (fc, res_filt, mode);
+    }
+
+    /// Every note of what was played so far, in the order the notes stopped being
+    /// observed. A note still sounding ends where the run ended.
+    fn close(self) -> (Vec<Note>, u64, u32) {
+        let Extractor { player, mut notes, open, mut frame_lengths, .. } = self;
+        let now = player.machine_time();
+        for mut n in open.into_iter().flatten() {
+            n.end_cycle = n.gate_off.unwrap_or(now);
+            notes.push(n);
+        }
+        // The middle frame length: a CIA-timed tune's first frames can differ. A tune
+        // whose calls are not evenly spaced (two interrupts a frame, a long and a short
+        // wait apart) has no one length: there it is the mean, which is the rate.
+        frame_lengths.sort_unstable();
+        let at = |tenths: usize| frame_lengths.get(frame_lengths.len() * tenths / 10).copied().unwrap_or(0);
+        let (low, middle, high) = (at(1) as u64, at(5) as u64, at(9) as u64);
+        let even = low * 100 >= middle * 98 && high * 100 <= middle * 102;
+        let mean = (frame_lengths.iter().map(|&length| length as u64).sum::<u64>() / frame_lengths.len().max(1) as u64) as u32;
+        let frame_cycles = Some(if even { middle as u32 } else { mean }).filter(|&length| length > 0).unwrap_or(crate::PAL_FRAME_CYCLES as u32);
+        (notes, now, frame_cycles)
     }
 
     /// The instruments of what was played so far.
     pub fn finish(self) -> Result<Vec<(Patch, usize)>, String> {
-        let Extractor { mut notes, open, max_patches, .. } = self;
-        finish(&mut notes, open, max_patches)
+        let max_patches = self.max_patches;
+        let (notes, _, _) = self.close();
+        let mut ranked = cluster(&notes)?.ranked;
+        ranked.truncate(max_patches);
+        Ok(ranked)
+    }
+
+    /// What was played so far as notes: when each began and ended, on which voice, at
+    /// which pitch, and which instrument played it. A gate held over several notes
+    /// gives the first of them and the rest tied to it ([cuts]). Every instrument is in the song,
+    /// whatever `max_patches` this extractor was made with; [Extractor::finish] returns
+    /// the first of the same list.
+    pub fn finish_song(self) -> Result<Song, String> {
+        let (notes, duration_cycles, frame_cycles) = self.close();
+        let Clustered { ranked, parts_of } = cluster(&notes)?;
+        let clock_hz = sid_core::PAL_CLOCK_HZ as u32;
+        let mut song_notes: Vec<SongNote> = Vec::with_capacity(notes.len());
+        for (n, parts) in notes.iter().zip(&parts_of) {
+            let end = n.end_cycle.max(n.start_cycle);
+            // A tied note starts at the frequency write that moved the pitch.
+            let starts_at = |part: usize| if part == 0 { n.start_cycle } else { n.freq_at[parts[part].at].clamp(n.start_cycle, end) };
+            for (index, part) in parts.iter().enumerate() {
+                // The pitch the note's patch counts from: played at it, the patch gives
+                // back what was heard.
+                let register = part.root.or_else(|| if index == 0 { middle_register(n) } else { None });
+                let pitch = register.and_then(|freq| register_pitch(freq, clock_hz));
+                song_notes.push(SongNote {
+                    start_cycle: starts_at(index),
+                    end_cycle: if index + 1 == parts.len() { end } else { starts_at(index + 1) },
+                    voice: n.voice,
+                    root: pitch.map(|(root, _)| root),
+                    tuning_cents: pitch.map_or(0, |(_, cents)| cents),
+                    patch: part.patch,
+                    tied: index > 0,
+                });
+            }
+        }
+        song_notes.sort_by_key(|n| (n.start_cycle, n.voice));
+        Ok(Song { clock_hz, frame_cycles, duration_cycles, patches: ranked.into_iter().map(|(patch, _)| patch).collect(), notes: song_notes })
     }
 }
 
-fn finish(notes: &mut Vec<Note>, open: [Option<Note>; 3], max_patches: usize) -> Result<Vec<(Patch, usize)>, String> {
-    for n in open.into_iter().flatten() {
-        notes.push(n);
+/// [extract] with the notes kept: the first `secs` of `subsong` as a [Song].
+pub fn extract_song(sid_bytes: &[u8], subsong: u32, secs: f64) -> Result<Song, String> {
+    let mut extractor = Extractor::new(sid_bytes, subsong, secs, 0)?;
+    while extractor.step(u32::MAX) < 1.0 {}
+    extractor.finish_song()
+}
+
+/// The middle one of the frequency register values a note took (vibrato swings around
+/// the note). None if the voice's frequency was zero throughout.
+fn middle_register(n: &Note) -> Option<u16> {
+    let mut seen: Vec<u16> = n.freq.iter().copied().filter(|&f| f > 0).collect();
+    seen.sort_unstable();
+    seen.get(seen.len() / 2).copied()
+}
+
+/// The most steps a pitch table holds; a movement that neither repeats nor settles
+/// within them stops there.
+const TABLE_FRAMES: usize = 64;
+/// How far into a note a frame at a fixed pitch is looked for.
+const FIXED_FRAMES: usize = 16;
+
+/// How many of a note's observed frames have the gate set: the ones its pitch is read
+/// from. A note released within its first frame is read from that frame.
+fn gated_frames(n: &Note) -> usize {
+    n.ctrl.iter().take_while(|&&c| c & 1 == 1).count().max(1).min(n.ctrl.len()).min(n.freq.len())
+}
+
+/// The fewest frames a pitch must last, before and after a step, for the step to start
+/// a new note under the same gate. Shorter than this it is an arpeggio's or a drum's
+/// step and stays in the instrument. PROVISIONAL: a choice, not a measurement.
+const TIED_FRAMES: usize = 3;
+/// The smallest step that can start a new note, in semitones: more than a vibrato or a
+/// slide moves in a frame.
+const TIED_STEP: f64 = 0.75;
+
+/// The frames at which a note becomes another under the same gate: the pitch steps by
+/// [TIED_STEP] or more, on the same waveform, between two stretches of [TIED_FRAMES] or
+/// more that have no such step in them. The note is read up to the first of them; from
+/// each on, the song has a note tied to the one before.
+fn cuts(n: &Note) -> Vec<usize> {
+    let gated = gated_frames(n);
+    let steps: Vec<usize> = (1..gated).filter(|&i| n.freq[i] > 0 && n.freq[i - 1] > 0 && (semitones(n.freq[i]) - semitones(n.freq[i - 1])).abs() >= TIED_STEP).collect();
+    (0..steps.len())
+        .filter(|&k| {
+            let at = steps[k];
+            let before = at - if k == 0 { 0 } else { steps[k - 1] };
+            let after = steps.get(k + 1).copied().unwrap_or(gated) - at;
+            let same_wave = n.ctrl[at] & 0xF0 == n.ctrl[at - 1] & 0xF0 && n.ctrl[at] & 0x80 == 0;
+            before >= TIED_FRAMES && after >= TIED_FRAMES && same_wave
+        })
+        .map(|k| steps[k])
+        .collect()
+}
+
+fn semitones(freq: u16) -> f64 {
+    12.0 * (freq as f64).log2()
+}
+
+/// Which frames of an instrument are played at a fixed pitch whatever the note: frame i
+/// is, if every one of `notes` that reaches it has the same pitch there while the same
+/// notes are at three pitches or more on some other frame. `notes` are the notes that
+/// share everything but pitch, each with the number of frames it is read for. The same pitch is to within 0.3 semitones: players that
+/// write only the high byte for such a frame leave the note's low byte under it.
+fn fixed_frames(notes: &[(&Note, usize)]) -> [bool; FIXED_FRAMES] {
+    let mut fixed = [false; FIXED_FRAMES];
+    for (frame, is_fixed) in fixed.iter_mut().enumerate() {
+        let reaching: Vec<(&Note, usize)> = notes.iter().copied().filter(|(_, frames)| *frames > frame).collect();
+        if reaching.len() < 3 || reaching.iter().any(|(n, _)| n.freq[frame] == 0) {
+            continue;
+        }
+        let at: Vec<f64> = reaching.iter().map(|(n, _)| semitones(n.freq[frame])).collect();
+        if at.iter().cloned().fold(f64::MIN, f64::max) - at.iter().cloned().fold(f64::MAX, f64::min) >= 0.3 {
+            continue;
+        }
+        *is_fixed = (0..FIXED_FRAMES).filter(|&other| other != frame).any(|other| {
+            let mut seen: Vec<i32> = reaching.iter().filter(|(n, frames)| *frames > other && n.freq[other] > 0).map(|(n, _)| semitones(n.freq[other]).round() as i32).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            seen.len() >= 3
+        });
     }
-    let notes = &*notes;
+    fixed
+}
+
+/// Classifies every note and groups the results into instruments, most used first.
+/// Returns each instrument with its note count, and for every note the index of its
+/// instrument (None for a note with no observed frame or no waveform program).
+/// What [cluster] makes of the notes. The three lists are per note, in the notes' order.
+/// A note of the song within an observed note.
+struct Part {
+    /// The frame of the observed note it starts at.
+    at: usize,
+    /// Index into `ranked`. None for a note of which no frame was observed.
+    patch: Option<usize>,
+    /// The frequency register value its pitch program counts from.
+    root: Option<u16>,
+}
+
+/// Frames `from..until` of a note as a note of their own.
+fn slice(n: &Note, from: usize, until: usize) -> Note {
+    Note {
+        voice: n.voice,
+        start_cycle: n.start_cycle,
+        end_cycle: n.end_cycle,
+        gate_off: n.gate_off,
+        adsr: n.adsr,
+        ctrl: n.ctrl[from..until].to_vec(),
+        freq: n.freq[from..until].to_vec(),
+        freq_at: n.freq_at[from..until].to_vec(),
+        pw: n.pw[from..until].to_vec(),
+        routed: n.routed,
+        mode: n.mode,
+        fc: n.fc,
+        res: n.res,
+    }
+}
+
+/// How far a tied note may be from what the program before it, running on, would play
+/// for it to be that program's, in semitones.
+const RUNS_ON: f64 = 0.15;
+
+/// The register frames `at..until` of `n` are counted from if the pitch program
+/// `program`, started at frame `from` and still running, plays them: nine frames in
+/// ten within [RUNS_ON]. None if it does not, and the frames need a program of their own.
+fn runs_on(n: &Note, program: &PitchProg, from: usize, at: usize, until: usize) -> Option<u16> {
+    if matches!(program, PitchProg::Table { end: TableEnd::Slide { .. }, .. }) || n.freq[at] == 0 {
+        return None;
+    }
+    let offset = |frame: usize| program.cents_at(frame - from) as f64 / 100.0;
+    let root = semitones(n.freq[at]) - offset(at);
+    let pitched: Vec<usize> = (at..until).filter(|&frame| n.freq[frame] > 0).collect();
+    let near = pitched.iter().filter(|&&frame| (semitones(n.freq[frame]) - root - offset(frame)).abs() <= RUNS_ON).count();
+    (near * 10 >= pitched.len() * 9).then(|| (n.freq[at] as f64 / 2f64.powf(offset(at) / 12.0)).round().clamp(1.0, 65535.0) as u16)
+}
+
+/// Where a note leaves the loop its pitch table ends in, for good: the first frame that
+/// is not what it was a `period` before, if half of the frames after it are not either,
+/// with [TIED_FRAMES] on both sides. From there the song has a note tied on, with the
+/// movement the tune went on to. `start` is where the loop begins.
+fn departs(freq: &[u16], start: usize, period: usize) -> Option<usize> {
+    let first = (start + period..freq.len()).find(|&i| freq[i] != freq[i - period])?;
+    let after = first..freq.len().min(first + period.max(TIED_FRAMES));
+    let off = after.clone().filter(|&i| freq[i] != freq[i - period]).count();
+    (first >= TIED_FRAMES && freq.len() - first >= TIED_FRAMES && off * 2 >= after.len()).then_some(first)
+}
+
+struct Clustered {
+    /// The instruments, most used first, each with how many notes it played.
+    ranked: Vec<(Patch, usize)>,
+    /// Per note, the notes it is in the song: itself, then every note tied on under its
+    /// gate ([cuts], [departs]).
+    parts_of: Vec<Vec<Part>>,
+}
+
+fn cluster(notes: &[Note]) -> Result<Clustered, String> {
+    // A note is read up to where it becomes another under the same gate.
+    let cuts_of: Vec<Vec<usize>> = notes.iter().map(|n| if n.ctrl.is_empty() { Vec::new() } else { cuts(n) }).collect();
+    let read = |i: usize| cuts_of[i].first().copied().unwrap_or_else(|| gated_frames(&notes[i]));
+    // First what each note is apart from its pitch, so that notes of one instrument can
+    // be compared frame by frame to find the frames played at a fixed pitch.
+    let shapes: Vec<Option<Patch>> = notes.iter().map(|n| if n.ctrl.is_empty() { None } else { shape(n) }).collect();
+    let mut alike: HashMap<String, Vec<(&Note, usize)>> = HashMap::new();
+    for (i, (n, shape)) in notes.iter().zip(&shapes).enumerate() {
+        if let Some(shape) = shape {
+            alike.entry(coarse_key(shape)).or_default().push((n, read(i)));
+        }
+    }
+    let fixed: HashMap<String, [bool; FIXED_FRAMES]> = alike.into_iter().map(|(key, members)| (key, fixed_frames(&members))).collect();
 
     // Classify, then cluster on a COARSE key: program shapes and classes identify an
     // instrument; per-note quantities (pulse width, cutoff) are performance data and
     // merge into the cluster as medians (a swept bass is ONE instrument, not one
     // cluster per cutoff value).
-    let mut clusters: HashMap<String, Vec<Patch>> = HashMap::new();
-    for n in notes {
-        if n.ctrl.is_empty() {
+    let mut clusters: HashMap<String, (usize, Vec<Patch>)> = HashMap::new();
+    // Per note, its parts: the frame each starts at, its cluster, its root.
+    let mut found: Vec<Vec<(usize, Option<String>, Option<u16>)>> = Vec::with_capacity(notes.len());
+    for (i, (n, shape)) in notes.iter().zip(shapes).enumerate() {
+        let Some(shape) = shape else {
+            found.push(vec![(0, None, None)]);
             continue;
+        };
+        let gated = gated_frames(n);
+        let nowhere = [false; FIXED_FRAMES];
+        let mut parts = Vec::new();
+        // The program of the part before, its cluster, and the frame it started at.
+        let mut before: Option<(PitchProg, String, usize)> = None;
+        let mut at = 0;
+        while at < gated {
+            let mut until = cuts_of[i].iter().copied().find(|&cut| cut > at).unwrap_or(gated);
+            // A tied note the program before it plays, running on, is that instrument's.
+            if let Some((program, key, from)) = &before {
+                if let Some(root) = runs_on(n, program, *from, at, until) {
+                    clusters.get_mut(key).expect("the part before is in it").0 += 1;
+                    parts.push((at, Some(key.clone()), Some(root)));
+                    at = until;
+                    continue;
+                }
+            }
+            let fixed = if at == 0 { &fixed[&coarse_key(&shape)] } else { &nowhere };
+            let mut part = slice(n, at, until);
+            let (mut pitch, mut role, mut root) = pitch_program(&part, fixed, until - at);
+            // A loop the note then leaves: the part ends there, and is read again
+            // without what follows.
+            if let PitchProg::Table { steps, end: TableEnd::Loop(start) } = &pitch {
+                if let Some(left) = departs(&part.freq, *start, steps.len() - start) {
+                    until = at + left;
+                    part = slice(n, at, until);
+                    (pitch, role, root) = pitch_program(&part, fixed, until - at);
+                }
+            }
+            let mut p = shape.clone();
+            p.name = if p.filter.is_some() && role == "tone" { "bass" } else { role }.to_string();
+            p.pitch = pitch.clone();
+            let key = coarse_key(&p);
+            let members = clusters.entry(key.clone()).or_default();
+            members.0 += 1;
+            members.1.push(p);
+            parts.push((at, Some(key.clone()), root));
+            before = Some((pitch, key, at));
+            at = until;
         }
-        let Some(p) = classify(n) else { continue };
-        clusters.entry(coarse_key(&p)).or_default().push(p);
+        if parts.is_empty() {
+            parts.push((0, None, None));
+        }
+        found.push(parts);
     }
     // Most used first; equal counts in key order, so the same tune always gives the same
     // list (a HashMap's own order changes from run to run).
-    let mut keyed: Vec<(String, Vec<Patch>)> = clusters.into_iter().collect();
-    keyed.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
-    let mut ranked: Vec<(Patch, usize)> = keyed.iter().map(|(_, members)| (merge(members), members.len())).collect();
-    ranked.truncate(max_patches);
-    for (i, (p, _)) in ranked.iter_mut().enumerate() {
-        p.name = format!("{}-{}", p.name, i + 1);
+    let mut keyed: Vec<(String, (usize, Vec<Patch>))> = clusters.into_iter().collect();
+    keyed.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
+    let mut rank_of: HashMap<&str, usize> = HashMap::new();
+    let mut ranked = Vec::with_capacity(keyed.len());
+    for (rank, (key, (uses, members))) in keyed.iter().enumerate() {
+        let mut patch = merge(members);
+        patch.name = format!("{}-{}", patch.name, rank + 1);
+        rank_of.insert(key, rank);
+        ranked.push((patch, *uses));
     }
+    let parts_of = found.into_iter().map(|parts| parts.into_iter().map(|(at, key, root)| Part { at, patch: key.and_then(|key| rank_of.get(key.as_str()).copied()), root }).collect()).collect();
     if ranked.is_empty() {
         return Err("no instruments found (no gate-on events in the analyzed window)".into());
     }
-    Ok(ranked)
+    Ok(Clustered { ranked, parts_of })
 }
 
 /// Cluster identity: adsr + wave program shape (sustain counts normalized) + pulse KIND
@@ -267,6 +634,23 @@ fn coarse_key(p: &Patch) -> String {
     };
     let pitch = match &p.pitch {
         PitchProg::Steady => "steady".to_string(),
+        PitchProg::Table { steps, end } => {
+            // To the nearest semitone: the same movement from another note differs by
+            // the few cents the tune's frequency table is off.
+            let mut text: Vec<String> = steps
+                .iter()
+                .map(|step| match *step {
+                    PitchStep::Rel(cents) => ((cents as f32 / 100.0).round() as i32).to_string(),
+                    PitchStep::Abs(register) => format!("={}", semitones(register).round() as i32),
+                })
+                .collect();
+            if *end == TableEnd::Hold {
+                while text.len() > 1 && text[text.len() - 1] == text[text.len() - 2] {
+                    text.pop();
+                }
+            }
+            format!("tab{end:?}[{}]", text.join(","))
+        }
         PitchProg::Arp { offsets, frames_per_step } => format!("arp{offsets:?}@{frames_per_step}"),
         PitchProg::Drum { .. } => "drum".to_string(),
         PitchProg::Vib { .. } => "vib".to_string(),
@@ -315,11 +699,146 @@ fn merge(members: &[Patch]) -> Patch {
     p
 }
 
-/// Derive a playable patch from one note's register trajectory (the classifier from the
-/// analysis pass, simplified to what PatchSynth can express).
-fn classify(n: &Note) -> Option<Patch> {
-    let len = n.ctrl.len();
-    // Wave program: RLE until an entry sustains (>= 4 frames), cap 6 steps.
+/// What a note's pitch does, the role that names its patch, and the frequency register
+/// value the program counts from (None: the note has no frequency). `fixed` marks the
+/// frames its instrument plays at a fixed pitch ([fixed_frames]); `gated` is how many
+/// frames of the note are read.
+///
+/// Any movement is kept as a table of what was played while the gate was set. Where the
+/// note comes round to the same register values again the table loops (an arpeggio, a
+/// vibrato, either of them after a start that is played once); where it ends by moving
+/// the register the same amount every frame the table ends in that slide; otherwise it
+/// holds its last step.
+fn pitch_program(n: &Note, fixed: &[bool; FIXED_FRAMES], gated: usize) -> (PitchProg, &'static str, Option<u16>) {
+    let is_fixed = |i: usize| i < FIXED_FRAMES && fixed[i];
+    let any_fixed = (0..gated).any(is_fixed);
+    let noise = n.ctrl.iter().take(6).any(|c| c & 0x80 != 0);
+    // The frames that can say which note this is: pitched ones that follow the note.
+    let follows = |i: usize| !is_fixed(i) && n.freq[i] > 0;
+    let pitched: Vec<usize> = (0..gated).filter(|&i| follows(i) && n.ctrl[i] & 0x80 == 0).collect();
+    let candidates: Vec<usize> = if pitched.is_empty() { (0..gated).filter(|&i| follows(i)).collect() } else { pitched };
+    let Some(&first) = candidates.first() else {
+        if !any_fixed {
+            return (PitchProg::Steady, "hit", middle_register(n));
+        }
+        // Every frame is at a fixed pitch: there is nothing to count from.
+        let steps = (0..gated.min(TABLE_FRAMES)).map(|i| PitchStep::Abs(n.freq[i])).collect();
+        return (PitchProg::Table { steps: held(steps), end: TableEnd::Hold }, "drum", middle_register(n));
+    };
+    let heard: Vec<f64> = (0..gated).filter(|&i| follows(i)).map(|i| semitones(n.freq[i])).collect();
+    let span = heard.iter().cloned().fold(f64::MIN, f64::max) - heard.iter().cloned().fold(f64::MAX, f64::min);
+    if !any_fixed && span <= 0.05 {
+        return (PitchProg::Steady, if gated < 2 { "hit" } else { "tone" }, Some(n.freq[first]));
+    }
+
+    // A few pitches coming round again are an arpeggio, counted from its lowest note.
+    // Anything else is counted from where it starts.
+    let lowest = candidates.iter().copied().min_by_key(|&i| n.freq[i]).unwrap_or(first);
+    let offsets: Vec<i32> = candidates.iter().take(16).map(|&i| (semitones(n.freq[i]) - semitones(n.freq[lowest])).round() as i32).collect();
+    let mut distinct = offsets.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    // Coming round: more changes of pitch than there are pitches. A slide never returns.
+    let changes = offsets.windows(2).filter(|pair| pair[0] != pair[1]).count();
+    let cyclic = span >= 1.5 && (2..=6).contains(&distinct.len()) && changes >= 3 && changes >= distinct.len() && distinct.last().is_some_and(|&top| top <= 24);
+    let root = n.freq[if cyclic { lowest } else { first }];
+    let step_at = |i: usize| {
+        if is_fixed(i) {
+            PitchStep::Abs(n.freq[i])
+        } else if n.freq[i] == 0 {
+            PitchStep::Rel(0)
+        } else {
+            PitchStep::Rel((100.0 * (semitones(n.freq[i]) - semitones(root))).round().clamp(-32000.0, 32000.0) as i16)
+        }
+    };
+    let role = if noise || any_fixed {
+        "drum"
+    } else if span < 1.5 {
+        "lead"
+    } else {
+        "slide"
+    };
+
+    // The shortest stretch that repeats to the end of the note, at least once, after
+    // the shortest start. Register values are compared: a player's arpeggio or vibrato
+    // returns to the same ones. A tail that only stays where it is, is not a loop.
+    let repeats = |until: usize, times: usize| {
+        (2..=TABLE_FRAMES.min(until / times)).find_map(|period| {
+            let start = (period..until).rev().find(|&i| n.freq[i] != n.freq[i - period]).map_or(0, |i| i + 1 - period);
+            let fits = start + period <= TABLE_FRAMES && until - start >= times * period;
+            let moves = (start..start + period).any(|i| n.freq[i] != n.freq[start]);
+            (fits && moves).then_some((start, period))
+        })
+    };
+    // Failing that, one that repeats three times within what a table holds: a vibrato
+    // on a note that moves on later is better kept swinging than stopped.
+    let early = || {
+        (0..TABLE_FRAMES.min(gated)).find_map(|start| {
+            (2..=(TABLE_FRAMES - start).min((gated - start) / 3)).find(|&period| (start + period..start + 3 * period).all(|i| n.freq[i] == n.freq[i - period]) && (start..start + period).any(|i| n.freq[i] != n.freq[start])).map(|period| (start, period))
+        })
+    };
+    let looped = repeats(gated, 2).or_else(early);
+    match looped {
+        Some((start, period)) => {
+            let role = if role == "slide" { "arp" } else { role };
+            (PitchProg::Table { steps: (0..start + period).map(step_at).collect(), end: TableEnd::Loop(start) }, role, Some(root))
+        }
+        None => {
+            // A register slide: the same amount every frame for three frames or more,
+            // over 0.75 semitones or more of where it starts, to the end of the note or
+            // to where the pitch then stays. A player may leave a frame out now and
+            // then (Delta: one in eighty); more than one in eight is not a slide. The
+            // table stops where the slide begins.
+            let by = |i: usize| n.freq[i].wrapping_sub(n.freq[i - 1]) as i16;
+            let last = (1..gated).rev().find(|&i| by(i) != 0).unwrap_or(0);
+            if last >= 3 {
+                let step = by(last);
+                let mut start = (1..=last).rev().find(|&i| by(i) != step && by(i) != 0).unwrap_or(0);
+                while start < last && by(start + 1) == 0 {
+                    start += 1;
+                }
+                let left_out = (start + 1..=last).filter(|&i| by(i) == 0).count();
+                let frames = last - start - left_out;
+                // One that starts later than the note does has to go 1.5 semitones: the
+                // first swing of a vibrato that the note ends in is not a slide.
+                let travel = frames as f64 * step.unsigned_abs() as f64 / n.freq[start].max(1) as f64;
+                let far = travel >= if start <= 2 { 0.044 } else { 0.0905 };
+                if frames >= 3 && left_out * 8 <= frames && far && start < TABLE_FRAMES && frames <= u16::MAX as usize {
+                    // Slid to the end of the note: it would have gone on.
+                    let frames = if last + 1 == gated { 0 } else { frames as u16 };
+                    return (PitchProg::Table { steps: (0..=start).map(step_at).collect(), end: TableEnd::Slide { step, frames } }, role, Some(root));
+                }
+            }
+            let steps = held((0..gated.min(TABLE_FRAMES)).map(step_at).collect());
+            if steps == [PitchStep::Rel(0)] {
+                return (PitchProg::Steady, "tone", Some(root));
+            }
+            (PitchProg::Table { steps, end: TableEnd::Hold }, role, Some(root))
+        }
+    }
+}
+
+/// A table without the repeats of its last step, which is held anyway.
+fn held(mut steps: Vec<PitchStep>) -> Vec<PitchStep> {
+    while steps.len() > 1 && steps[steps.len() - 1] == steps[steps.len() - 2] {
+        steps.pop();
+    }
+    steps
+}
+
+/// How long a waveform lasts, with the gate set, to be the one a note is held on.
+const WAVE_HELD: u8 = 8;
+/// The most steps a waveform program keeps.
+const WAVE_STEPS: usize = 8;
+
+/// Everything about a note's patch but its pitch program and name: envelope, waveform
+/// program, pulse program and filter (the classifier from the analysis pass, simplified
+/// to what PatchSynth can express).
+fn shape(n: &Note) -> Option<Patch> {
+    // Wave program: runs of the same control byte, up to the one that is held. With
+    // the gate set that is the first to last WAVE_HELD frames (a shorter one is a step:
+    // Cybernoid II plays saw, pulse for four frames, saw). After the gate is cleared
+    // four frames are enough, so that what a player does to end a note stays out.
     let mut wave: Vec<(u8, u8)> = Vec::new();
     for &c in &n.ctrl {
         match wave.last_mut() {
@@ -327,10 +846,10 @@ fn classify(n: &Note) -> Option<Patch> {
             _ => wave.push((c, 1)),
         }
     }
-    if let Some(pos) = wave.iter().position(|&(_, c)| c >= 4) {
+    if let Some(pos) = wave.iter().position(|&(control, frames)| frames >= if control & 1 == 1 { WAVE_HELD } else { 4 }) {
         wave.truncate(pos + 1);
     }
-    wave.truncate(6);
+    wave.truncate(WAVE_STEPS);
     // A gate-off entry inside the program is release handling, not timbre; strip it.
     while wave.len() > 1 && wave.last().map(|&(v, _)| v & 1 == 0).unwrap_or(false) {
         wave.pop();
@@ -338,29 +857,6 @@ fn classify(n: &Note) -> Option<Patch> {
     if wave.is_empty() {
         return None;
     }
-
-    // Pitch class from semitone motion.
-    let st: Vec<f32> = n.freq.iter().filter(|&&f| f > 0).map(|&f| 12.0 * ((f as f32) / 268.87).log2()).collect();
-    let noise = n.ctrl.iter().take(6).any(|c| c & 0x80 != 0);
-    let (pitch, role) = if st.len() < 2 {
-        (PitchProg::Steady, "hit")
-    } else {
-        let span = st.iter().cloned().fold(f32::MIN, f32::max) - st.iter().cloned().fold(f32::MAX, f32::min);
-        let offs: Vec<i32> = st.iter().take(16).map(|&s| (s - st.iter().cloned().fold(f32::MAX, f32::min)).round() as i32).collect();
-        let uniq: std::collections::BTreeSet<i32> = offs.iter().copied().collect();
-        let changes = offs.windows(2).filter(|p| p[0] != p[1]).count();
-        if noise && span > 10.0 {
-            let per_frame = (span / len as f32).clamp(1.0, 16.0);
-            (PitchProg::Drum { total_st: span.min(72.0), per_frame_st: per_frame }, "drum")
-        } else if uniq.len() >= 2 && uniq.len() <= 6 && changes >= 3 && *uniq.iter().max().unwrap() <= 24 && span > 2.0 {
-            let frames_per_step = (len / changes.max(1)).clamp(1, 4) as u8;
-            (PitchProg::Arp { offsets: uniq.iter().map(|&x| x as i8).collect(), frames_per_step }, "arp")
-        } else if span > 0.05 && span < 1.5 {
-            (PitchProg::Vib { depth_st: span / 2.0, period_frames: 16.0 }, "lead")
-        } else {
-            (PitchProg::Steady, "tone")
-        }
-    };
 
     // Pulse program from the pw trajectory while a pulse waveform is selected.
     let pws: Vec<u16> = n.pw.iter().zip(&n.ctrl).filter(|(_, c)| **c & 0x40 != 0).map(|(p, _)| *p).collect();
@@ -386,7 +882,8 @@ fn classify(n: &Note) -> Option<Patch> {
 
     let filter = if n.routed && n.mode != 0 {
         Some(FilterProg {
-            mode: if n.mode & 0x10 != 0 { 0x10 } else if n.mode & 0x20 != 0 { 0x20 } else { 0x40 },
+            // All of them: tunes set two at once (Bionic Commando, Cybernoid II).
+            mode: n.mode & 0x70,
             fc: n.fc,
             res: n.res,
         })
@@ -394,13 +891,11 @@ fn classify(n: &Note) -> Option<Patch> {
         None
     };
 
-    // Role-based base name; extract() appends the rank.
-    let name = if filter.is_some() && role == "tone" { "bass" } else { role };
-    Some(Patch { name: name.into(), adsr: n.adsr, wave, pulse, pitch, filter })
+    Some(Patch { name: String::new(), adsr: n.adsr, wave, pulse, pitch: PitchProg::Steady, filter })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A header for code loaded and initialised at $1000. `play` 0 is the RSID form.
@@ -434,7 +929,7 @@ mod tests {
     ];
 
     /// The instrument as a PSID: play at $1020, called once a frame.
-    fn psid() -> Vec<u8> {
+    pub(crate) fn psid() -> Vec<u8> {
         let mut b = header(b"PSID", 0x1020);
         let mut image = vec![0xEA; 0x20];
         image[..6].copy_from_slice(&[0xA9, 0x0F, 0x8D, 0x18, 0xD4, 0x60]); // LDA #$0F; STA $D418; RTS
@@ -524,6 +1019,353 @@ mod tests {
         assert!(*notes >= 12, "{notes}");
         // The limit on the number of patches holds here too.
         assert_eq!(extract(&rsid(), 0, 4.0, 1).unwrap().len(), 1);
+    }
+
+    /// Two instruments on voice 1, taking turns: [PLAY] with the waveform chosen by bit 4
+    /// of the call counter, pulse ($41) on calls 16, 48, 80 and saw ($21) on 32, 64, 96.
+    #[rustfmt::skip]
+    const PLAY_TWO: [u8; 61] = [
+        0xE6, 0x20, 0xA5, 0x20, 0x29, 0x0F, 0xD0, 0x2B, // INC $20; LDA $20; AND #$0F; BNE off
+        0xA9, 0x48, 0x8D, 0x05, 0xD4,                   // LDA #$48; STA $D405
+        0xA9, 0xA9, 0x8D, 0x06, 0xD4,                   // LDA #$A9; STA $D406
+        0xA9, 0x00, 0x8D, 0x00, 0xD4,                   // LDA #$00; STA $D400
+        0xA9, 0x1C, 0x8D, 0x01, 0xD4,                   // LDA #$1C; STA $D401
+        0xA9, 0x08, 0x8D, 0x03, 0xD4,                   // LDA #$08; STA $D403
+        0xA5, 0x20, 0x29, 0x10, 0xF0, 0x06,             // LDA $20; AND #$10; BEQ saw
+        0xA9, 0x41, 0x8D, 0x04, 0xD4, 0x60,             // LDA #$41; STA $D404; RTS
+        0xA9, 0x21, 0x8D, 0x04, 0xD4, 0x60,             // saw: LDA #$21; STA $D404; RTS
+        0xC9, 0x08, 0xD0, 0x05,                         // off: CMP #$08; BNE done
+        0xA9, 0x40, 0x8D, 0x04, 0xD4,                   // LDA #$40; STA $D404
+        0x60,                                           // done: RTS
+    ];
+
+    pub(crate) fn psid_two() -> Vec<u8> {
+        let mut b = header(b"PSID", 0x1020);
+        let mut image = vec![0xEA; 0x20];
+        image[..6].copy_from_slice(&[0xA9, 0x0F, 0x8D, 0x18, 0xD4, 0x60]);
+        b.extend_from_slice(&image);
+        b.extend_from_slice(&PLAY_TWO);
+        b
+    }
+
+    const FRAME: u64 = crate::PAL_FRAME_CYCLES;
+
+    #[test]
+    fn a_song_has_every_note_with_its_time_voice_pitch_and_instrument() {
+        let song = extract_song(&psid(), 0, 4.0).unwrap();
+        assert_eq!(song.clock_hz, 985_248);
+        assert!(song.duration_cycles >= 4 * 985_248 && song.duration_cycles < 4 * 985_248 + FRAME);
+        // The same instrument list as the patch extraction.
+        let ranked = extract(&psid(), 0, 4.0, 8).unwrap();
+        assert_eq!(song.patches, ranked.iter().map(|(patch, _)| patch.clone()).collect::<Vec<_>>());
+        assert_eq!(song.notes.len(), 12);
+        for (i, note) in song.notes.iter().enumerate() {
+            assert_eq!((note.voice, note.patch), (0, Some(0)), "note {i}");
+            // Register $1C00 is 420.9 Hz: G#4, 23 cents sharp.
+            assert_eq!((note.root, note.tuning_cents), (Some(68), 23), "note {i}");
+            // The gate is set on one call and cleared eight calls later. The two writes
+            // sit at different places in the routine, so the length is not exact.
+            let length = note.end_cycle - note.start_cycle;
+            assert!(length.abs_diff(8 * FRAME) < 100, "note {i} is {length} cycles long");
+        }
+        // A note every 16 calls, timed by the gate write, not by the frame.
+        assert!(song.notes[0].start_cycle > 14 * FRAME && song.notes[0].start_cycle < 17 * FRAME);
+        assert_ne!(song.notes[0].start_cycle % FRAME, 0);
+        for pair in song.notes.windows(2) {
+            assert_eq!(pair[1].start_cycle - pair[0].start_cycle, 16 * FRAME);
+        }
+        // The same tune gives the same song.
+        assert_eq!(extract_song(&psid(), 0, 4.0).unwrap(), song);
+        // And the same notes through its own interrupt handler, on the other host.
+        let rsid_song = extract_song(&rsid(), 0, 4.0).unwrap();
+        assert!(rsid_song.notes.len() >= 12);
+        assert!(rsid_song.notes.iter().all(|note| note.voice == 0 && note.root == Some(68) && note.patch.is_some()));
+    }
+
+    #[test]
+    fn a_note_still_sounding_ends_where_the_run_ends() {
+        let mut extractor = Extractor::new(&psid(), 0, 4.0, 8).unwrap();
+        extractor.step(50);
+        let song = extractor.finish_song().unwrap();
+        assert_eq!(song.duration_cycles, 50 * FRAME);
+        // Notes start on calls 16, 32 and 48; the third has not been released.
+        assert_eq!(song.notes.len(), 3);
+        assert!(song.notes[1].end_cycle < song.duration_cycles);
+        assert_eq!(song.notes[2].end_cycle, song.duration_cycles);
+        assert_eq!(song.notes[2].patch, Some(0));
+    }
+
+    #[test]
+    fn a_song_keeps_the_instruments_the_patch_limit_leaves_out() {
+        // Asked for one patch, the extraction gives one, as before.
+        let ranked = extract(&psid_two(), 0, 4.0, 1).unwrap();
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].1, 6);
+        // The song has both, and every note has one of them.
+        let mut extractor = Extractor::new(&psid_two(), 0, 4.0, 1).unwrap();
+        while extractor.step(64) < 1.0 {}
+        let song = extractor.finish_song().unwrap();
+        assert_eq!(song.patches.len(), 2);
+        assert_eq!(song.patches[0], ranked[0].0);
+        // Equal counts come out in key order: the saw ($21) before the pulse ($41).
+        assert_eq!((song.patches[0].wave[0].0, song.patches[1].wave[0].0), (0x21, 0x41));
+        assert_eq!((song.patches[0].name.as_str(), song.patches[1].name.as_str()), ("tone-1", "tone-2"));
+        // Two instruments sharing one voice, taking turns from call 16 (pulse).
+        assert_eq!(song.notes.len(), 12);
+        for (i, note) in song.notes.iter().enumerate() {
+            assert_eq!(note.voice, 0);
+            assert_eq!(note.patch, Some(if i % 2 == 0 { 1 } else { 0 }), "note {i}");
+        }
+    }
+
+    /// A tune that plays one scripted voice: on call N it writes `freq_hi[N % 64]` to the
+    /// frequency high byte and `control[N % 64]` to the control register of voice 1. The
+    /// first call uses index 1. Init sets volume, pulse width and a fast envelope.
+    pub(crate) fn scripted(freq_hi: &[u8; 64], control: &[u8; 64]) -> Vec<u8> {
+        let mut b = header(b"PSID", 0x1020);
+        let mut image = vec![0xEA; 0xC0];
+        #[rustfmt::skip]
+        let init = [
+            0xA9, 0x0F, 0x8D, 0x18, 0xD4, // LDA #$0F; STA $D418
+            0xA9, 0x08, 0x8D, 0x03, 0xD4, // LDA #$08; STA $D403
+            0xA9, 0x00, 0x8D, 0x05, 0xD4, // LDA #$00; STA $D405
+            0xA9, 0xF0, 0x8D, 0x06, 0xD4, // LDA #$F0; STA $D406
+            0x60,                         // RTS
+        ];
+        image[..init.len()].copy_from_slice(&init);
+        #[rustfmt::skip]
+        let play = [
+            0xE6, 0x20, 0xA5, 0x20, 0x29, 0x3F, 0xAA, // INC $20; LDA $20; AND #$3F; TAX
+            0xBD, 0x40, 0x10, 0x8D, 0x01, 0xD4,       // LDA $1040,X; STA $D401
+            0xBD, 0x80, 0x10, 0x8D, 0x04, 0xD4,       // LDA $1080,X; STA $D404
+            0x60,                                     // RTS
+        ];
+        image[0x20..0x20 + play.len()].copy_from_slice(&play);
+        image[0x40..0x80].copy_from_slice(freq_hi);
+        image[0x80..0xC0].copy_from_slice(control);
+        b.extend_from_slice(&image);
+        b
+    }
+
+    /// The song of the first `calls` calls of a tune.
+    fn song_of(tune: &[u8], calls: u32) -> Song {
+        let mut extractor = Extractor::new(tune, 0, 60.0, 8).unwrap();
+        extractor.step(calls);
+        extractor.finish_song().unwrap()
+    }
+
+    fn midi_notes(song: &Song) -> Vec<(u8, u8, u64, u64)> {
+        let midi = crate::midi::to_midi(song, crate::midi::Layout::ByPatch);
+        assert_eq!(midi.left_out, 0);
+        crate::midi::read::file(&midi.bytes).tracks.into_iter().flat_map(|track| track.notes).collect()
+    }
+
+    #[test]
+    fn an_arpeggio_is_one_note_with_an_arpeggio_patch() {
+        // 24 calls of a saw stepping through a major chord a call at a time, then off.
+        let (mut freq_hi, mut control) = ([0x1C; 64], [0x20; 64]);
+        for call in 1..=24 {
+            freq_hi[call] = [0x1C, 0x23, 0x2A][(call - 1) % 3];
+            control[call] = 0x21;
+        }
+        let song = song_of(&scripted(&freq_hi, &control), 60);
+        assert_eq!(song.notes.len(), 1);
+        // The chord as it was played, a step a frame: 386 and 702 cents are what the two
+        // register values come to.
+        assert_eq!(song.patches[0].pitch, PitchProg::Table { steps: vec![PitchStep::Rel(0), PitchStep::Rel(386), PitchStep::Rel(702)], end: TableEnd::Loop(0) });
+        assert!(song.patches[0].name.starts_with("arp"));
+        // Named after the chord's lowest note, which the patch's offsets count from.
+        assert_eq!(song.notes[0].root, register_pitch(0x1C00, song.clock_hz).map(|pitch| pitch.0));
+        assert_eq!(song.notes[0].root, Some(68));
+        // In the file: one key held for 24 calls, not 24 keys.
+        let notes = midi_notes(&song);
+        assert_eq!(notes.len(), 1);
+        let (channel, key, start, end) = notes[0];
+        assert_eq!((channel, key), (0, 68));
+        assert!((end - start).abs_diff(24 * 20) <= 2, "{start} to {end}");
+    }
+
+    #[test]
+    fn a_drum_is_one_note_with_its_fall_as_a_table() {
+        // Eight calls of noise falling almost four octaves, then off.
+        let (mut freq_hi, mut control) = ([0x10; 64], [0x80; 64]);
+        for (i, hi) in [0xF0, 0xC0, 0x90, 0x60, 0x40, 0x20, 0x18, 0x10].into_iter().enumerate() {
+            freq_hi[i + 1] = hi;
+            control[i + 1] = 0x81;
+        }
+        let song = song_of(&scripted(&freq_hi, &control), 60);
+        assert_eq!(song.notes.len(), 1);
+        let PitchProg::Table { steps, end } = &song.patches[0].pitch else { panic!("{:?}", song.patches[0].pitch) };
+        // Eight frames, counted from where it starts, held where it lands.
+        assert_eq!((steps.len(), *end, steps[0]), (8, TableEnd::Hold, PitchStep::Rel(0)));
+        assert!(steps.windows(2).all(|pair| matches!((pair[0], pair[1]), (PitchStep::Rel(a), PitchStep::Rel(b)) if b < a)), "{steps:?}");
+        assert!(song.patches[0].name.starts_with("drum"));
+        assert_eq!(song.notes[0].root, register_pitch(0xF000, song.clock_hz).map(|pitch| pitch.0));
+        assert_eq!(midi_notes(&song).len(), 1);
+    }
+
+    #[test]
+    fn a_pitch_step_under_a_held_gate_starts_a_tied_note() {
+        // Two pitches of 16 calls each with no gate-off between them.
+        let (mut freq_hi, mut control) = ([0x1C; 64], [0x40; 64]);
+        for call in 1..=32 {
+            freq_hi[call] = if call <= 16 { 0x1C } else { 0x23 };
+            control[call] = 0x41;
+        }
+        let song = song_of(&scripted(&freq_hi, &control), 60);
+        // Two notes of one steady instrument, the second tied to the first: it starts
+        // where the first ends, at the frequency write.
+        assert_eq!((song.notes.len(), song.patches.len()), (2, 1));
+        assert_eq!(song.patches[0].pitch, PitchProg::Steady);
+        assert_eq!((song.notes[0].tied, song.notes[1].tied), (false, true));
+        assert_eq!((song.notes[0].root, song.notes[1].root), (Some(68), Some(72)));
+        assert_eq!(song.notes[0].patch, song.notes[1].patch);
+        assert_eq!(song.notes[0].end_cycle, song.notes[1].start_cycle);
+        assert!((song.notes[1].start_cycle - song.notes[0].start_cycle).abs_diff(16 * FRAME) < FRAME);
+        // In the file the first overlaps the second, as a legato line is written.
+        let mut notes = midi_notes(&song);
+        notes.sort_by_key(|note| note.2);
+        assert_eq!(notes.len(), 2);
+        assert!((notes[1].2 - notes[0].2).abs_diff(16 * 20) <= 2 && (notes[1].3 - notes[1].2).abs_diff(16 * 20) <= 2, "{notes:?}");
+        assert_eq!(notes[0].3, notes[1].2 + crate::midi::TIE_OVERLAP_TICKS);
+
+        // A step that lasts two calls is not a note: it stays in the instrument.
+        let (mut freq_hi, mut control) = ([0x1C; 64], [0x40; 64]);
+        for call in 1..=32 {
+            freq_hi[call] = if (15..=16).contains(&call) { 0x23 } else { 0x1C };
+            control[call] = 0x41;
+        }
+        let song = song_of(&scripted(&freq_hi, &control), 60);
+        assert_eq!(song.notes.len(), 1);
+        assert!(matches!(song.patches[0].pitch, PitchProg::Table { .. }));
+    }
+
+    #[test]
+    fn a_waveform_step_of_a_few_frames_is_kept_in_the_program() {
+        // Saw for a call, pulse for four, then saw for the rest of the note.
+        let (freq_hi, mut control) = ([0x1C; 64], [0x20; 64]);
+        for call in 1..=24 {
+            control[call] = if (2..=5).contains(&call) { 0x41 } else { 0x21 };
+        }
+        let song = song_of(&scripted(&freq_hi, &control), 60);
+        assert_eq!((song.notes.len(), song.patches.len()), (1, 1));
+        assert_eq!(song.patches[0].wave, [(0x21, 1), (0x41, 4), (0x21, 1)]);
+    }
+
+    #[test]
+    fn the_first_swing_of_a_late_vibrato_is_not_a_slide() {
+        // Steady for 20 calls, then three steps up of a quarter tone each, then off.
+        let (mut freq_hi, mut control) = ([0x40; 64], [0x20; 64]);
+        for call in 1..=23 {
+            freq_hi[call] = 0x40 + (call as u8).saturating_sub(20);
+            control[call] = 0x21;
+        }
+        let song = song_of(&scripted(&freq_hi, &control), 60);
+        let PitchProg::Table { end, .. } = &song.patches[0].pitch else { panic!("{:?}", song.patches[0].pitch) };
+        assert_eq!(*end, TableEnd::Hold);
+    }
+
+    #[test]
+    fn a_song_says_how_often_its_player_is_called() {
+        assert_eq!(song_of(&psid(), 60).frame_cycles as u64, FRAME);
+    }
+
+    #[test]
+    fn a_register_slide_is_a_table_that_ends_in_it() {
+        // 20 calls taking $0100 off the register each, then off.
+        let (mut freq_hi, mut control) = ([0x10; 64], [0x20; 64]);
+        for call in 1..=20 {
+            freq_hi[call] = 0x40 - (call as u8 - 1);
+            control[call] = 0x21;
+        }
+        let song = song_of(&scripted(&freq_hi, &control), 60);
+        assert_eq!(song.notes.len(), 1);
+        assert_eq!(song.patches[0].pitch, PitchProg::Table { steps: vec![PitchStep::Rel(0)], end: TableEnd::Slide { step: -0x100, frames: 0 } });
+        assert!(song.patches[0].name.starts_with("slide"));
+        assert_eq!(song.notes[0].root, register_pitch(0x4000, song.clock_hz).map(|pitch| pitch.0));
+    }
+
+    #[test]
+    fn a_long_note_keeps_its_real_end() {
+        // The gate is set on the first call and cleared on call 512.
+        let mut b = header(b"PSID", 0x1020);
+        let mut image = vec![0xEA; 0x20];
+        #[rustfmt::skip]
+        let init = [
+            0xA9, 0x0F, 0x8D, 0x18, 0xD4, // LDA #$0F; STA $D418
+            0xA9, 0x08, 0x8D, 0x03, 0xD4, // LDA #$08; STA $D403
+            0xA9, 0xF0, 0x8D, 0x06, 0xD4, // LDA #$F0; STA $D406
+            0xA9, 0x1C, 0x8D, 0x01, 0xD4, // LDA #$1C; STA $D401
+            0x60,                         // RTS
+        ];
+        image[..init.len()].copy_from_slice(&init);
+        b.extend_from_slice(&image);
+        #[rustfmt::skip]
+        b.extend_from_slice(&[
+            0xE6, 0x20, 0xD0, 0x02, 0xE6, 0x21, // INC $20; BNE +2; INC $21
+            0xA5, 0x21, 0xC9, 0x02, 0xB0, 0x06, // LDA $21; CMP #$02; BCS off
+            0xA9, 0x41, 0x8D, 0x04, 0xD4, 0x60, // LDA #$41; STA $D404; RTS
+            0xA9, 0x40, 0x8D, 0x04, 0xD4, 0x60, // off: LDA #$40; STA $D404; RTS
+        ]);
+        // Stopped while it still sounds: it ends with the run.
+        let song = song_of(&b, 450);
+        assert_eq!(song.notes.len(), 1);
+        assert_eq!(song.notes[0].end_cycle, 450 * FRAME);
+        // Played through: it ends at the write of call 512.
+        let song = song_of(&b, 520);
+        assert_eq!(song.notes.len(), 1);
+        let note = &song.notes[0];
+        assert!(note.start_cycle < FRAME);
+        assert!(note.end_cycle > 511 * FRAME && note.end_cycle < 512 * FRAME, "{}", note.end_cycle);
+        assert_eq!((note.root, note.patch), (Some(68), Some(0)));
+    }
+
+    #[test]
+    fn a_song_and_its_bank_pair_up_track_by_line() {
+        let song = extract_song(&psid_two(), 0, 4.0).unwrap();
+        let midi = crate::midi::to_midi(&song, crate::midi::Layout::ByPatch);
+        let file = crate::midi::read::file(&midi.bytes);
+        let bank: String = song.patches.iter().map(|patch| patch.to_line() + "\n").collect();
+        let parsed = Patch::parse_file(&bank).unwrap();
+        assert_eq!(parsed, song.patches);
+        assert_eq!(file.tracks.len(), parsed.len() + 1);
+        for (i, patch) in parsed.iter().enumerate() {
+            let track = &file.tracks[i + 1];
+            assert_eq!(track.name, patch.name);
+            assert_eq!(track.notes.len(), 6);
+            // Every note of the track is a note of that patch, at the same time.
+            let mut of_patch = song.notes.iter().filter(|note| note.patch == Some(i));
+            for &(channel, key, start, end) in &track.notes {
+                let note = of_patch.next().unwrap();
+                assert_eq!((channel as usize, Some(key)), (i, note.root));
+                assert_eq!(start, crate::midi::cycle_to_tick(note.start_cycle, song.clock_hz));
+                assert_eq!(end, crate::midi::cycle_to_tick(note.end_cycle, song.clock_hz));
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_played_at_one_pitch_under_every_note_is_kept_as_that_pitch() {
+        // Three notes a fourth apart, four calls each: one call of noise at the same
+        // high pitch, then the note. The noise does not follow the note.
+        let (mut freq_hi, mut control) = ([0x10; 64], [0x40; 64]);
+        for (note, hi) in [0x1Cu8, 0x25, 0x32].into_iter().enumerate() {
+            let call = 1 + note * 16;
+            freq_hi[call] = 0xC8;
+            control[call] = 0x81;
+            for held in 1..4 {
+                freq_hi[call + held] = hi;
+                control[call + held] = 0x41;
+            }
+            freq_hi[call + 4] = hi;
+        }
+        let song = song_of(&scripted(&freq_hi, &control), 60);
+        // One instrument, not one for each distance between the noise and the note.
+        assert_eq!((song.notes.len(), song.patches.len()), (3, 1));
+        assert_eq!(song.patches[0].pitch, PitchProg::Table { steps: vec![PitchStep::Abs(0xC800), PitchStep::Rel(0)], end: TableEnd::Hold });
+        let roots: Vec<Option<u8>> = song.notes.iter().map(|note| note.root).collect();
+        let named = |hi: u16| register_pitch(hi << 8, song.clock_hz).map(|pitch| pitch.0);
+        assert_eq!(roots, [named(0x1C), named(0x25), named(0x32)]);
     }
 
     #[test]

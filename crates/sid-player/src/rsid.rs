@@ -400,6 +400,8 @@ pub struct RsidPlayer {
     /// The last instruction addresses executed, for the error report when the CPU stops.
     recent: [u16; 16],
     recent_at: usize,
+    /// When each IRQ since [RsidPlayer::take_irqs] was taken.
+    irqs: Vec<u64>,
     pub header: Psid,
 }
 
@@ -433,7 +435,7 @@ impl RsidPlayer {
         cpu.sp = 0xFD;
         cpu.pc = header.init_address;
         cpu.a = subsong as u8;
-        Ok(RsidPlayer { cpu, bus, nmi_seen: false, idle: false, recent: [0; 16], recent_at: 0, header })
+        Ok(RsidPlayer { cpu, bus, nmi_seen: false, idle: false, recent: [0; 16], recent_at: 0, irqs: Vec::new(), header })
     }
 
     pub fn frame_cycles(&self) -> u64 {
@@ -442,6 +444,12 @@ impl RsidPlayer {
 
     pub fn machine_time(&self) -> u64 {
         self.bus.now
+    }
+
+    /// The machine times at which the tune's IRQ handler was entered since the last
+    /// call: for most tunes, the calls of its player. NMIs (sample playback) are not in it.
+    pub fn take_irqs(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.irqs)
     }
 
     /// Run the machine for one PAL frame and return the SID writes it made.
@@ -492,6 +500,10 @@ impl RsidPlayer {
                 self.cpu.nmi(&mut self.bus);
             } else if self.bus.irq_line() {
                 self.cpu.irq(&mut self.bus);
+                // Kept short: a caller that never asks must not make it grow.
+                if self.cpu.cycles != before && self.irqs.len() < 4096 {
+                    self.irqs.push(self.bus.now);
+                }
             }
             self.nmi_seen = nmi;
             self.bus.tick(self.cpu.cycles - before);

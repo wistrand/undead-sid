@@ -1,6 +1,5 @@
 //! Write a tune's extracted instrument patches as a .sidpatch file (a thin wrapper over
-//! `sid_player::extract`; the GUI's `--sid-patches tune.sid` extracts the same way
-//! dynamically -- use this when you want to inspect or curate the patch file).
+//! `sid_player::extract`), to inspect or curate the patch file.
 //!
 //! Usage: extract_patches <tune.sid> [seconds] [subsong] > tune.sidpatch
 

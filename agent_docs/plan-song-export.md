@@ -1,0 +1,509 @@
+# Plan: song export (a tune as MIDI plus its instruments)
+
+Export an editable Standard MIDI File of a tune's notes together with the instruments
+`sid-player` already extracts from it, so the piece can be edited in a DAW and played with
+sounds taken from the tune. Status: steps 1 to 3 built (2026-12-14), the rest planned.
+
+The idea is not new: converting SID tunes to MIDI dates to 1995, and other projects
+combine instrument detection with MIDI export. The aim here is one automatic,
+driver-independent path that gives notes and playable patches together and measures how
+close the reconstruction is. Never describe the result as lossless.
+
+## Rules that shape the work
+
+- Never read the source of, or run, another SID tool that contains or derives from a SID
+  emulator or player, including as prior-art review of other SID-to-MIDI or instrument-extraction
+  projects: [CLAUDE.md](../CLAUDE.md) "Invariants" forbids it. Prior art is consulted at
+  the level of public documentation and file formats only. The rule applies without
+  checking whether a given tool embeds an emulator, because checking means reading its
+  source.
+- Never commit an export or a fixture made from a third-party tune. Notes, patches, MIDI
+  files and reference audio made from a tune are tune-derived data. Tests use hand-
+  assembled synthetic tunes (as the tests in `crates/sid-player/src/extract.rs` do) and the
+  two original tunes in `docs/tunes/`.
+- Never add a dependency here for this. A Standard MIDI File is simple enough to write by
+  hand. Anything that needs a library (ZIP with compression, JSON parsing) belongs in the
+  plugin repository, which has a dependency budget.
+- Never change `Cfg::soasc()` for the reconstruction check. The check reads it as it is;
+  its numbers are not harness ratios and are never compared with them.
+- Always keep the existing `extract` and `Extractor::finish` results unchanged: the
+  plugin calls them.
+
+## Where things stand (checked against the source, 2026-12-14)
+
+| Fact                                                                                         | Where                                         |
+|----------------------------------------------------------------------------------------------|-----------------------------------------------|
+| A note starts at a gate-on and nowhere else. Legato without a gate is one note.              | `extract.rs`, `Extractor::frame_inner`        |
+| A note keeps per-frame control, frequency and pulse width, plus envelope and filter, and since step 1 its voice and the cycles of its gate writes. | `extract.rs`, `Note` |
+| A note is closed at gate-off (the release is not observed) or after a fixed number of frames. | `extract.rs`, `Extractor::frame_inner`        |
+| `Extractor::finish` returns patches and note counts only; `finish_song` returns the notes too. | `extract.rs`                                  |
+| A note's root is its first pitched frame, or its lowest pitch if it is an arpeggio; its pitch table counts from it. | `extract.rs`, `pitch_program` |
+| Observation is once per frame, although every register write carries a cycle stamp.          | `RegWrite::cycle`                             |
+| The clock is PAL, as a literal, in the extractor and in `midi_to_reg`.                        | `extract.rs`, `patch.rs`                      |
+| Window length and patch count are arguments. The 60 s and nine patches are the plugin's choice. | `Extractor::new`; `sid_params::tune` in the plugin repository |
+| `.sidpatch` is a bank: one patch per line.                                                    | `patch.rs`, `Patch::parse_file`               |
+| `PatchSynth` plays any patch per note on one chip with the full programs. It chooses the voice itself. | `patch.rs`, `PatchSynth::note_on` |
+| One chip only, in both repositories.                                                         |                                               |
+| The plugin plays one patch per instance, ignores the MIDI channel and has no program change. | plugin repository                             |
+
+## Split between the repositories
+
+Principle: `undead-sid` owns everything that is a pure function of the tune's bytes. The
+plugin repository owns packaging, user interface and host behaviour.
+
+| Piece                                                                                   | Owner                                   |
+|-----------------------------------------------------------------------------------------|-----------------------------------------|
+| Note records from the extractor                                                         | `undead-sid`, `sid-player`              |
+| Root-note inference, legato and retrigger handling, separating modulation from notes    | `undead-sid`, `sid-player`              |
+| Standard MIDI File writer: bytes out, no I/O                                            | `undead-sid`, `sid-player`              |
+| An example tool writing `song.mid` and one `.sidpatch` bank                             | `undead-sid`, `sid-player` examples     |
+| Reconstruction check                                                                    | `undead-sid`                            |
+| `mapping.json`, the ZIP package, optional reference audio                               | plugin repository                       |
+| Export action in the web page and the standalone                                        | plugin repository                       |
+| Loading a bank, program change, MIDI channel routing                                    | plugin repository                       |
+| Multitimbral playback: engine                                                           | `undead-sid`, `sid-instrument`          |
+| Multitimbral playback: host wiring                                                      | plugin repository                       |
+
+The plugin repository owns its own plan for its rows. This file is the owner of the song
+representation and of the MIDI layout, which the plugin's package describes.
+
+## The song representation
+
+As built in step 1 (`crates/sid-player/src/song.rs` is authoritative):
+
+```rust
+pub struct SongNote {
+    pub start_cycle: u64,   // the gate-on write's own cycle, not the frame boundary
+    pub end_cycle: u64,     // the gate-off write's cycle, or the cut that closed the note
+    pub voice: u8,          // 0..3, the physical voice
+    pub root: Option<u8>,   // MIDI note number
+    pub tuning_cents: i16,  // root's offset from equal temperament at A = 440 Hz
+    pub patch: Option<usize>, // index into Song::patches
+    pub tied: bool,           // no new gate: tied to the note before it on the voice
+}
+
+pub struct Song {
+    pub clock_hz: u32,
+    pub frame_cycles: u32,    // between two calls of the tune's player
+    pub duration_cycles: u64,
+    pub patches: Vec<Patch>,
+    pub notes: Vec<SongNote>,
+}
+```
+
+Decisions:
+
+- One timebase: absolute chip cycles, as the register stream already has.
+- The physical voice is kept on every note. MIDI track and channel are a layout choice
+  made at export, never the stored identity.
+- A patch index is stable for one extraction and is assigned at clustering. Never derive
+  identity from a patch name.
+- Every note gets a patch. When there are more clusters than the caller asked to have
+  ranked, the rest are still in `Song::patches`; the limit only says how many the old
+  `finish` result returns.
+- A note that cannot be classified is kept with no patch, not dropped. In the file it is
+  on the `midi::UNCLASSIFIED` track.
+- No chip index. A second chip is not modeled anywhere; add the field when it is.
+- The clock is a field, set from the constant the extractor uses. NTSC support is the
+  plan's open item in [plan-sid-instrument.md](plan-sid-instrument.md) and is not part of
+  this work.
+- Automation (filter cutoff and routing over time, pitch residuals) is not in the first
+  version. See "Open questions".
+
+## MIDI layout
+
+- Type 1 file. Track 0 carries tempo and text only.
+- Default: one track per patch, in bank order, so track N plays line N of the `.sidpatch`
+  file and no mapping file is needed to use the pair. Track names are the patch names.
+- Alternative: one track per physical voice, for fidelity work.
+- Timing is absolute and unquantized: a fixed tempo and a tick resolution chosen so one
+  tick is a millisecond. Cycle-to-tick conversion uses integer arithmetic with one
+  rounding rule. Tempo inference is a later, separate feature.
+- Pitch: `frequency = F * clock_hz / 2^24`; root is the nearest MIDI note. A frequency
+  of zero, a noise-only note and a pitch outside MIDI's range are each handled
+  explicitly, never by clamping silently.
+- Channels: 16 per file. More than 16 patches need a stated policy (open). Channel 10 has
+  no special meaning here.
+- Recurring modulation stays in the patch. Three pitches alternating every frame are one
+  held note with an arpeggio patch, not a stream of notes. Never export the same
+  modulation both as notes and in the patch.
+- Program changes are not written until the plugin defines a bank mapping.
+
+## Reconstruction check
+
+The export is judged by playing it back and comparing with the original, in two layers:
+
+| Layer     | Comparison                                                                                      |
+|-----------|-------------------------------------------------------------------------------------------------|
+| Registers | Per frame and voice: frequency error in cents, gate timing, waveform mismatch, pulse-width and filter differences |
+| Audio     | Both register streams through `sid-core`, scored with `specmetric` (`Cfg::soasc()` read as is, no alignment); in the `song_check` example only |
+
+Playback is `PatchSynth`, with one addition: a note-on that names the voice, so the
+reconstruction uses the tune's own voice assignment and shared-filter and ring-modulation
+relationships are kept. The check is deterministic and headless. The replay runs on PAL
+frames and stamps its writes on frame boundaries, whatever rate the tune's player is
+called at.
+
+Ground truth for note boundaries and instrument identity exists only for synthetic tunes,
+where the generator knows them. Real tunes give register and audio distances only.
+
+## Steps
+
+Each step lands tested and leaves existing callers unchanged.
+
+- [x] 1. Note records (2026-12-14). `crates/sid-player/src/song.rs` holds `Song` and
+  `SongNote`; `Extractor::finish_song` and `extract_song` return them. Start and end are
+  the cycles of the gate writes themselves. Root note: the pitch that makes the note's own patch give back what was
+  heard, which is the pitch its patch's pitch program counts from (`pitch_program`).
+  `root` and `patch` are options: no pitch for a silent or out-of-range frequency, no
+  patch for a note of which no frame was observed. Tests on synthetic tunes: times,
+  voice, pitch and patch of every note, two instruments on one voice, a note cut by the
+  end of the run, both hosts, repeated runs identical, the old result unchanged.
+- [x] 2. MIDI writer and example tool (2026-12-14). `crates/sid-player/src/midi.rs`
+  (`to_midi`, `Layout::ByPatch` and `Layout::ByVoice`) and the `export_song` example,
+  which writes `song.mid` and `song.sidpatch` into a directory. Tests: the bytes parse
+  back to the same notes with a reader kept in the test code; scripted tunes for an
+  arpeggio (one key, not one per step), a drum, two instruments on one voice, a long
+  note, and a gate-less pitch change (then one note, the known error step 4 started
+  from; now a tied note). Decided here: a note with no patch goes to one
+  extra track named by `midi::UNCLASSIFIED`; a note with no pitch is left out and
+  counted (`MidiFile::left_out`); a seventeenth patch wraps to the first channel and
+  keeps its own track; in the voice layout a text event names the patch wherever it
+  changes. Run on the two original tunes, 60 s each: `clean_room.sid` 863 notes and 10
+  instruments, `kite_circuit.sid` 601 notes and 35 instruments, both valid format 1
+  files.
+- [x] 3. Reconstruction check (2026-12-14). `crates/sid-player/src/recon.rs`
+  (`original`, `replay`, `compare`, `check`), `PatchSynth::note_on_voice` and
+  `note_off_voice`, and the `song_check` example, which adds the sound distance.
+  Baseline in "Baseline" below. Tests: unit tests on the synthetic tunes, and
+  `crates/sid-player/tests/song_real.rs`, which always checks the two original tunes
+  against floors a little under the baseline and checks ten fetched tunes when
+  `.soasc/SID` is there (skipped otherwise; it writes no file).
+- [ ] 4. Extraction quality, measured against step 3. Done: the pitch program as a
+  table, which settles the arpeggio, drum, slide and vibrato faults of the diagnosis
+  ("After the pitch table" below); notes tied under one gate and register slides
+  ("After tied notes and register slides"); waveform steps and combined filter modes
+  ("After waveform steps and filter modes"). Left: observing the release; pulse width
+  and cutoff, which are compared but not yet diagnosed. The plugin side of the table
+  is step 5's.
+- [ ] 5. Plugin repository: the export package and action. Its own plan.
+- [ ] 6. Multitimbral playback. Only after the user decides whether faithful single-chip
+  playback is a goal. It changes the design of `sid-instrument`, where one patch and one
+  program serve all three voices; see
+  [architecture-instrument.md](architecture-instrument.md).
+
+## Baseline (2026-12-14)
+
+First 30 s of subsong 0, `song_check`. Shares are percentages of the frames that could
+agree; "pitch" is pitched voice-frames within 50 cents, with the median error in cents;
+pulse and cutoff are mean errors in percent of full scale. "Sound" is the `specmetric`
+band distance in dB between replay and tune on the 8580 model, unaligned, under
+`Cfg::soasc()` read as is; "chips" is the same distance between the tune on the two chip
+models. Neither is a harness ratio. A replay whose registers agree almost everywhere
+still scores about 3 dB (the first synthetic tune: 3.26), because the replay writes on
+frame boundaries and the tune inside the frame: read 3 dB as the floor.
+
+| Tune                  | Notes | Instr | Gate  | Wave  | Pitch | Median | Pulse | Routing | Mode  | Cutoff | Sound | Chips |
+|-----------------------|-------|-------|-------|-------|-------|--------|-------|---------|-------|--------|-------|-------|
+| `clean_room.sid`      | 429   | 9     | 100.0 | 100.0 | 62.1  | 2.3    | 1.2   | 100.0   | 100.0 | 5.7    | 3.62  | 2.75  |
+| `kite_circuit.sid`    | 295   | 29    | 100.0 | 100.0 | 73.9  | 5.9    | 3.8   | 93.6    | 100.0 | 10.7   | 6.66  | 3.61  |
+| Commando              | 356   | 10    | 100.0 | 100.0 | 100.0 | 0.0    | 5.7   | 100.0   | none  | none   | 6.33  | 0.00  |
+| Delta                 | 305   | 4     | 100.0 | 100.0 | 83.4  | 0.6    | 4.6   | 99.9    | 100.0 | 11.5   | 9.30  | 7.91  |
+| Monty on the Run      | 98    | 9     | 100.0 | 100.0 | 71.9  | 19.5   | 13.1  | 100.0   | none  | none   | 6.72  | 0.00  |
+| Cybernoid II          | 107   | 17    | 100.0 | 61.2  | 17.4  | 836.3  | 12.4  | 100.0   | 4.3   | 9.0    | 10.39 | 2.22  |
+| Hawkeye               | 168   | 7     | 100.0 | 100.0 | 54.6  | 25.2   | 11.4  | 100.0   | 99.9  | 6.1    | 6.90  | 2.13  |
+| Comic Bakery          | 415   | 9     | 100.0 | 100.0 | 98.1  | 0.3    | 0.8   | 100.0   | none  | none   | 4.53  | 0.01  |
+| Wizball               | 32    | 1     | 100.0 | 100.0 | 100.0 | 0.0    | 6.3   | 100.0   | 100.0 | 3.1    | 7.51  | 14.00 |
+| Bionic Commando       | 594   | 21    | 100.0 | 100.0 | 40.0  | 144.0  | 0.0   | 100.0   | 0.0   | 1.0    | 8.41  | 4.82  |
+| Katakis               | 187   | 8     | 100.0 | 100.0 | 0.0   | 1300.1 | 0.1   | 99.9    | 100.0 | 9.3    | 16.15 | 7.43  |
+| Great Giana Sisters   | 257   | 8     | 100.0 | 100.0 | 100.0 | 0.0    | 6.6   | 93.7    | 100.0 | 3.2    | 8.70  | 5.82  |
+
+What the numbers say:
+
+- Note boundaries and voices are right: gate agreement is 100.0 on every tune. Notes are
+  segmented at the gate, so this was expected; it says nothing about legato.
+- Pitch is the weak layer, and the "chips" column is 0.00 for unfiltered tunes, so it is
+  not a usable scale there.
+
+### Diagnosis (2026-12-14)
+
+Per patch and per note, tune against replay, on the twelve tunes. Pitched voice-frames
+more than 50 cents off, by the pitch class the extractor gave the note's patch:
+
+| Class    | Patches | Notes | Pitched frames | Wrong | Share wrong |
+|----------|---------|-------|----------------|-------|-------------|
+| arpeggio | 44      | 289   | 6821           | 4992  | 73.2 %      |
+| drum     | 19      | 447   | 2363           | 2351  | 99.5 %      |
+| steady   | 54      | 2285  | 10725          | 913   | 8.5 %       |
+| vibrato  | 15      | 221   | 4926           | 377   | 7.7 %       |
+
+85 % of the wrong frames are in arpeggio and drum patches. Causes, each seen in the
+frame dumps:
+
+1. Arpeggio phase. `PatchSynth::frame` advances a note's frame counter before it reads
+   the pitch program, so a replayed arpeggio starts on its second step. `clean_room.sid`
+   plays 53, 57, 60 and the replay plays 57, 60, 53: every frame of its three arpeggio
+   patches is wrong for this reason alone (0 of 1130).
+2. Arpeggio speed. `classify` divides the whole note's length by the pitch changes seen
+   in its first 16 frames, so a long note gets a slow arpeggio. Monty on the Run steps
+   every frame and is extracted as `@2` and `@4`.
+3. Arpeggio order. The offsets are kept as a sorted set. Cybernoid II plays 0, 9, 5 and
+   Hawkeye 8, 0, 5; both replay ascending.
+4. Drums are not falls. The drum class models a straight fall from above the note.
+   What the tunes do is a per-frame table, often with the noise frames at a FIXED pitch
+   whatever the note: Katakis plays 0, +12, 0, then noise at +16; Cybernoid II and
+   Hawkeye put one noise frame at the same absolute pitch under every note. No fall
+   reproduces that, and the root (taken as the lowest pitch) then starts the fall in the
+   wrong place. Katakis's 13 semitones are this, not a root-note fault: all 183 of its
+   pitched frames are in such patches.
+5. Slides have no class. Bionic Commando's bass falls about 0.4 semitones a frame after
+   a one-frame fixed pitch and is extracted as an arpeggio of 0, 1, 2, 3, 23 or as
+   steady. Cybernoid II's rising sweep is extracted as a drum.
+6. Vibrato. The period is fixed at 16 frames and the depth is half the note's whole
+   pitch span. Monty on the Run's lead has a period near 8 and a third of the extracted
+   depth.
+
+Other layers:
+
+- Waveform on Cybernoid II (61.2): the tune's program is `21`, `41` for four frames,
+  then `21` held. `classify` stops a program at the first step that lasts four frames,
+  so the patch is `21,41` and holds the wrong waveform.
+- Filter mode on Bionic Commando and Cybernoid II: confirmed. The tunes set two mode
+  bits at once (`$60`, `$30`) and `FilterProg` keeps one.
+
+Legato, the item step 4 was written around, is not among the measured causes: gate
+agreement cannot see it.
+
+### After the pitch table (2026-12-14)
+
+Causes 1 to 6 are addressed by one change. The extractor writes every pitch movement as
+`PitchProg::Table` (`tab:` in a `.sidpatch`, grammar at the top of
+`crates/sid-player/src/patch.rs`): one step a frame from the note-on, each step either
+cents from the note or a frequency register value used whatever the note, then either
+held or looped from a step. `pitch_program` in `extract.rs` builds it from the frames
+the gate was set. `PatchSynth` reads a pitch program by the note's age, so the first
+step sounds on the frame of the note-on. `Arp`, `Drum` and `Vib` are still parsed and
+played, for files written before; `extract` no longer returns them.
+
+- A loop is found by comparing register values: a player's arpeggio or vibrato returns
+  to the same ones. It may follow a start that is played once (Cybernoid II's arpeggio
+  `0,9,5,0,9,0` then `0,9,5` looped; a slide up into a vibrato).
+- A frame is at a fixed pitch when every note of the instrument has the same pitch
+  there (`fixed_frames`: within 0.3 semitones, three notes or more, at three pitches or
+  more elsewhere). Katakis's and Cybernoid II's noise frames are found this way.
+- A note is named after its first pitched frame, or after the lowest pitch if it is an
+  arpeggio.
+
+Same measurement as the baseline; routing, mode and cutoff are unchanged from it.
+
+| Tune                  | Notes | Instr | Gate  | Wave  | Pitch | Median | Pulse | Sound |
+|-----------------------|-------|-------|-------|-------|-------|--------|-------|-------|
+| `clean_room.sid`      | 429   | 10    | 100.0 | 100.0 | 100.0 | 0.0    | 1.2   | 3.01  |
+| `kite_circuit.sid`    | 295   | 41    | 100.0 | 100.0 | 100.0 | 0.0    | 3.1   | 4.66  |
+| Commando              | 356   | 11    | 100.0 | 100.0 | 100.0 | 0.0    | 5.7   | 6.32  |
+| Delta                 | 305   | 5     | 100.0 | 100.0 | 91.5  | 0.5    | 4.6   | 9.23  |
+| Monty on the Run      | 98    | 9     | 100.0 | 100.0 | 98.4  | 0.4    | 14.9  | 5.50  |
+| Cybernoid II          | 107   | 17    | 100.0 | 61.2  | 100.0 | 0.3    | 12.4  | 6.95  |
+| Hawkeye               | 168   | 7     | 100.0 | 100.0 | 84.4  | 0.4    | 11.4  | 5.60  |
+| Comic Bakery          | 415   | 11    | 100.0 | 100.0 | 100.0 | 0.2    | 0.8   | 4.43  |
+| Wizball               | 32    | 1     | 100.0 | 100.0 | 100.0 | 0.0    | 6.3   | 7.51  |
+| Bionic Commando       | 594   | 23    | 100.0 | 100.0 | 98.5  | 0.4    | 0.0   | 3.23  |
+| Katakis               | 187   | 10    | 100.0 | 100.0 | 100.0 | 0.0    | 0.1   | 15.27 |
+| Great Giana Sisters   | 257   | 9     | 100.0 | 100.0 | 100.0 | 0.0    | 6.6   | 8.71  |
+
+What is left in pitch, from the frame dumps (wrong frames of the pitched ones):
+
+| Tune             | Wrong       | Cause                                                        |
+|------------------|-------------|--------------------------------------------------------------|
+| Hawkeye          | 352 of 2630 | notes under one gate (voice 1)                               |
+| Hawkeye          | 58 of 2630  | vibrato phase (voice 2)                                      |
+| Delta            | 122 of 1438 | register slide longer than the table                         |
+| Monty on the Run | 62 of 3826  | notes under one gate                                         |
+| Bionic Commando  | 37 of 2409  | register slides merged across rates, and one that wraps      |
+
+- Notes under one gate. Hawkeye's voice 1 keeps its gate set for the whole 30 s and
+  plays the chords as four-frame steps; the chord sequence changes at frame 512. Monty
+  on the Run's lead steps up a semitone at frame 64 of a note with its vibrato running
+  on.
+- Register slides. Delta's glide takes 1 off the frequency register on 79 frames of 80
+  for 221 frames; Bionic Commando's bass takes a fixed amount off every frame whatever
+  the note, to below zero, where the register wraps. Both are linear in the register,
+  not in pitch.
+- Vibrato phase. Hawkeye's vibrato (period 10, starting 16 frames into the note) starts
+  at a different point of its swing on each note: the player does not reset its counter.
+  The error is at most the vibrato's depth, 0.64 semitones here. A table read from the
+  note-on cannot follow it. Left as it is: see "Known limits".
+
+### After tied notes and register slides (2026-12-14)
+
+- Tied notes. `cuts` in `extract.rs` cuts a note where its pitch steps by `TIED_STEP`
+  or more between two stretches of `TIED_FRAMES` or more, on the same waveform. The
+  song then has the first note and, from each cut, a note with `SongNote::tied` set: it
+  starts at the frequency write, has the first note's patch, and its root is what the
+  patch's pitch program, running on, must be put under to give the new pitch. The
+  replay moves the pitch with `PatchSynth::retune_voice` and writes no gate. In the
+  file a note runs `midi::TIE_OVERLAP_TICKS` into the note tied to it. A slower
+  arpeggio is therefore notes on a steady instrument, not an instrument per chord.
+  `TIED_FRAMES` is a choice (user, 2026-12-14: three frames), marked `PROVISIONAL`.
+- A note's patch is read up to its first cut. A note is observed for as long as its
+  gate is set, so that a voice that plays a passage under one gate is read to its end.
+- Register slides. `TableEnd::Slide`: after the table's last step the register moves by
+  a fixed amount every frame, wrapping, for a number of frames or for as long as the
+  note is held (`tab:slide@D:`, `tab:slide@DxN:`). The amount is the same whatever the
+  note, as it was in the tunes, and it is part of the instrument's identity.
+- An arpeggio's root is its lowest pitch only if the pitch comes round again; a slide
+  through a few semitones was taken for one before, which gave notes of one slide
+  different roots.
+
+| Tune                  | Notes | Instr | Gate  | Wave  | Pitch | Median | Pulse | Sound |
+|-----------------------|-------|-------|-------|-------|-------|--------|-------|-------|
+| `clean_room.sid`      | 429   | 10    | 100.0 | 100.0 | 100.0 | 0.0    | 1.2   | 3.01  |
+| `kite_circuit.sid`    | 323   | 40    | 100.0 | 100.0 | 100.0 | 0.0    | 3.1   | 4.64  |
+| Commando              | 356   | 11    | 100.0 | 100.0 | 100.0 | 0.0    | 5.7   | 6.32  |
+| Delta                 | 305   | 4     | 100.0 | 100.0 | 100.0 | 0.5    | 4.2   | 9.05  |
+| Monty on the Run      | 101   | 9     | 100.0 | 100.0 | 100.0 | 0.4    | 14.9  | 5.49  |
+| Cybernoid II          | 107   | 15    | 100.0 | 61.2  | 100.0 | 0.3    | 12.4  | 6.95  |
+| Hawkeye               | 543   | 7     | 100.0 | 100.0 | 97.8  | 0.4    | 11.4  | 5.37  |
+| Comic Bakery          | 419   | 10    | 100.0 | 100.0 | 100.0 | 0.2    | 0.8   | 4.43  |
+| Wizball               | 32    | 1     | 100.0 | 100.0 | 100.0 | 0.0    | 6.3   | 7.51  |
+| Bionic Commando       | 594   | 14    | 100.0 | 100.0 | 100.0 | 0.2    | 0.0   | 3.31  |
+| Katakis               | 187   | 10    | 100.0 | 100.0 | 100.0 | 0.0    | 0.1   | 15.27 |
+| Great Giana Sisters   | 257   | 9     | 100.0 | 100.0 | 100.0 | 0.0    | 6.6   | 8.71  |
+
+Pitch is 100.0 on eleven of the twelve; Hawkeye's 97.8 is the vibrato phase.
+
+### After waveform steps and filter modes (2026-12-14)
+
+- Waveform program. `shape` in `extract.rs` ended a program at the first run of four
+  frames. With the gate set a run now has to last `WAVE_HELD` frames to be the one the
+  note is held on, and a program keeps `WAVE_STEPS` steps. Cybernoid II's waveform
+  agreement went from 61.2 to 100.0 and its sound distance from 6.95 to 5.37 dB.
+- Filter mode. A patch keeps every mode bit the tune set (`lp+hp`, `bp+hp` in a
+  `.sidpatch`). Mode agreement on Cybernoid II went from 4.3 to 99.9 and on Bionic
+  Commando from 0.0 to 100.0 (sound 3.31 to 3.25 dB).
+
+No other number of the table above moved. Every register layer but pulse width and
+cutoff now agrees on 97.8 % of frames or more on all twelve tunes.
+
+### Review on 48 tunes (2026-12-14)
+
+`song_check` on every tune under `.soasc/SID`, first 30 s, to find what the twelve did
+not show. Found and fixed:
+
+- A vibrato's first swing at the end of what is read of a note was taken for a register
+  slide, which then ran on for ever under the notes tied to it (Arkanoid, International
+  Karate). A slide that starts later than the note now has to go 1.5 semitones.
+- A note tied on after a slide kept what the slide had added, while its root was worked
+  out without it. `PatchSynth::retune_voice` now ends the slide.
+- Programs were replayed once a PAL frame whatever the tune's rate. Wizball calls its
+  player four times a frame and CiaTno twice. `Song::frame_cycles` is the tune's call
+  length and `recon::replay` steps the programs at it (Wizball pulse error 6.3 to 0.9).
+  A consumer that steps programs 50 times a second plays such a bank too slowly: the
+  `export_song` bank says so in a comment, and the plugin has to scale or refuse.
+- A PSID with play address 0 was refused by the extractor, though `Tune::load` plays it
+  on the RSID host (Stairway to Heaven). The extractor now chooses as `Tune::load` does.
+- A note was observed for a minute at most; after that a voice under one gate lost its
+  notes. There is no limit now.
+
+### Calls, not frames, and tied notes with their own movement (2026-12-14)
+
+Arkanoid exported badly (47 % of frames on pitch). Three causes, all in the extractor:
+
+- A tune that runs its player from its own timer was read once a PAL frame. The two
+  drift, so now and then a frame held two calls or none, a step of every table was
+  doubled or missing, and no vibrato was found to repeat. `RsidPlayer::take_irqs` says
+  when the handler was entered and `Extractor::frame` reads the registers once a call.
+  More than `MAX_CALLS_A_FRAME` entries a frame, or entries at uneven times, are read
+  by the frame as before. `Song::frame_cycles` is then the timer's period.
+- A vibrato that starts late was only found if three rounds of it fitted in
+  `TABLE_FRAMES` from the note's start. The loop is now looked for from every start
+  (`early` in `pitch_program`).
+- A note tied on kept the pitch program of the note before it. Galway plays whole
+  passages under one gate, each note with its own slide and vibrato. A tied note now
+  keeps that program only if it plays the note, running on (`runs_on`, within
+  `RUNS_ON`); otherwise it gets a program of its own, and so a patch of its own, and
+  `PatchSynth::tie_voice` starts that program without a new gate. A note also ends
+  where it leaves its loop for good (`departs`): the slide after a long vibrato is a
+  tied note.
+
+Pitch agreement, first 30 s, before and after: Arkanoid 46.9 to 99.6, Arkanoid (PSID)
+84.0 to 100.0, Digi Demo 19 66.8 to 100.0, RoboCop 3 91.7 to 100.0, To Be on Top 94.0
+to 99.9, International Karate 94.3 to 99.2, Warhawk 91.7 to 96.0, Crazy Comets 94.9 to
+97.1, Myth 99.2 to 100.0, 2000 A.D. 98.4 to 100.0. No tune lost pitch agreement. Mega
+Apocalypse lost 0.2 % on waveform. More instruments on some tunes (Warhawk 18 to 23,
+International Karate 16 to 20): a tied note with its own movement is its own patch.
+
+Before that round: International Karate went from 68.7 to 94.3 on pitch; no tune got worse. What is left
+is under "Known limits": glides between notes, vibrato that restarts on a tied note,
+uneven call timing, routing within a note. Not looked into: Stairway to Heaven's gate
+agreement (82.5), Nemesis the Warlock's waveform (79.6) and cutoff (36.2), the two
+Impossible Mission files and Savage, which set no gate in their first 30 s.
+
+The plugin side is not done. `sid-instrument`'s `PitchProgram` has no table, so the
+plugin's `to_program` keeps only the tables an arpeggio can hold and reports the rest
+as lost (the note stays at pitch): drums, slides and vibrato do not reach the plugin
+today. Adding a table there changes the plugin's stored program format, which is the
+plugin's decision.
+
+## Known limits, stated up front
+
+- A vibrato that the player does not restart with the note is replayed from the
+  note-on, so it can be out of phase with the tune by up to its depth (Hawkeye).
+- A tied note changes the pitch movement only. If the tune changed waveform, pulse or
+  envelope at that point, the change is lost.
+- A tied note whose pitch movement is its own has its own patch, so in the MIDI file's
+  patch layout it is on another track than the note it is tied to, and an instrument
+  per track plays it with a new attack.
+- A note whose frequency register is below MIDI's range has no root and is not
+  replayed, so its gate is missing from the replay (William Wobbler: three notes).
+- A patch is filtered or not for the whole note. Tunes that route a voice into the
+  filter for part of a note, or with no mode set, disagree on routing (measured on the
+  48 tunes: Turbo Outrun 23 %, RoboCop 3 43 %, To Be on Top 51 %, Green Beret 66 %).
+- A tune whose handler is entered at uneven times (Combat School: two interrupts a
+  frame, a long and a short wait apart) is read by the frame, not by the call.
+- Sample playback is not notes. Samples through the volume register are found by
+  `recon::samples` (the volume writes alone, where a frame changes the level
+  `SAMPLE_CHANGES` times or more) and `export_song --samples` renders them to
+  `samples.wav`, from the tune's start so that it lines up with `song.mid` (2026-12-14).
+  It is those writes on a chip with silent voices, so the tune's music does not
+  modulate it as it does in the tune. A voice used for samples by its test bit or
+  pulse width is not found, and comes out as whatever notes its gate makes.
+
+- Separate plugin instances cannot reproduce one chip's shared filter and oscillator
+  coupling. An export played that way is a remix source, not a reconstruction.
+- Digi playback and sub-frame register tricks are not representable as notes and patches.
+  Such passages are reported, not approximated.
+- A note's release is not observed today, so note lengths in the first version are gate
+  lengths.
+- The plugin's `Program` drops more than `PatchSynth` does (listed in
+  [research-sid-instruments.md](research-sid-instruments.md)), so the plugin will sound
+  further from the tune than the reconstruction check reports.
+
+## Open questions
+
+- The goal: convenient remixing, faithful single-chip reconstruction, or both as separate
+  modes (user). Step 6 depends on it.
+- A drum's root is its first pitched frame, which is not always a musical note. Whether
+  drums should export on fixed keys instead is open.
+- How unclassified notes and unsupported passages appear in the export.
+- Too many instruments (found in step 2; the pitch table adds to it: two notes of one
+  sound that differ in length can get tables of different length). The clustering key
+  includes the arpeggio's chord, so one arpeggio instrument playing five chords is five
+  instruments: 20 of
+  `kite_circuit.sid`'s 35 are chord variants of two arpeggio sounds. For an export the
+  chord is composition, not instrument. Likewise one sound with and without detected
+  vibrato is two (`tone-7` and `lead-9` of `clean_room.sid`). Options: export an
+  arpeggio as its chord's notes on one patch, or keep the chord in the note and out of
+  the patch identity. Either changes what `extract` returns to the plugin, so it needs
+  the user.
+- More than 16 patches wrap around the channels today. Whether that needs several files
+  or ports depends on the item above.
+- Shared-filter automation: where it lives in the song, and whether it exports as MIDI
+  controllers.
+- Pitch residuals as pitch bend: bend is per channel, so two notes of one patch sounding
+  together cannot have different bends.
+- A trace patch mode (per-note register trajectories with loop and release sections).
+  Deferred: a whole-tune trace already exists as `.regstream`, and transposition and
+  release rules for a per-note trace are not designed.
+- Rights: what a user may do with an export of a third-party tune is the user's question;
+  the project distributes none.

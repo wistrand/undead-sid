@@ -26,6 +26,7 @@ version = "0.0.0"
 dependencies = [
  "mos6502",
  "sid-core",
+ "specmetric",
 ]
 
 [[package]]

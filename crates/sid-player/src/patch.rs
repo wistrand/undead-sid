@@ -20,7 +20,17 @@
 //!   pitch-spec:  `steady` | `arp:o1,o2,..@F` (semitone offsets, F frames per step)
 //!                | `drum:TOTAL:PERFRAME` (start TOTAL st above the note, fall
 //!                PERFRAME st/frame) | `vib:DEPTH:PERIOD` (st, frames)
-//!   filter-spec: `-` | `lp|bp|hp:FC:R` (11-bit hex cutoff, resonance nibble)
+//!                | `tab:hold:S1,S2,..` | `tab:loop:S1,S2,..` | `tab:loop@K:S1,S2,..`
+//!                | `tab:slide@D:S1,S2,..`
+//!                (one step a frame from the note-on; a step is semitones from the
+//!                note, decimals allowed, or `=HHHH`, a frequency register value used
+//!                whatever the note; after the last step `hold` stays on it, `loop`
+//!                starts over, `loop@K` goes back to step K, counted from 0, and
+//!                `slide@D` adds D to the frequency register every frame, D a signed
+//!                decimal, the same whatever the note, wrapping at either end;
+//!                `slide@DxN` does so for N frames and then stays)
+//!   filter-spec: `-` | `MODE:FC:R` (MODE one of `lp`, `bp`, `hp`, or several joined
+//!                by `+`, as `bp+hp`; 11-bit hex cutoff, resonance nibble)
 
 use std::fmt::Write as _;
 
@@ -42,9 +52,47 @@ pub enum PulseProg {
     Pwm { lo: u16, hi: u16, delta: i16 },
 }
 
+/// One frame of a pitch table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PitchStep {
+    /// Cents from the note.
+    Rel(i16),
+    /// A frequency register value, the same whatever note is played: the fixed-pitch
+    /// noise frame of a drum, the click at the start of a bass.
+    Abs(u16),
+}
+
+/// What a pitch table does after its last step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableEnd {
+    /// Stays on the last step: a drum, a slide that arrives.
+    Hold,
+    /// Goes back to this step, counted from 0: an arpeggio (0), or a vibrato after a
+    /// start that is played once.
+    Loop(usize),
+    /// Adds `step` to the frequency register every frame, from the last step's value,
+    /// wrapping: the glide of a player that counts the register up or down. It is the
+    /// same amount whatever the note, as it was in the tune. After `frames` frames it
+    /// stays where it is; 0 slides for as long as the note is held.
+    Slide { step: i16, frames: u16 },
+}
+
+/// The step of a table of `len` steps that sounds `age` frames into a note.
+fn table_index(len: usize, end: TableEnd, age: usize) -> usize {
+    match end {
+        _ if age < len => age,
+        TableEnd::Loop(from) if from < len => from + (age - len) % (len - from),
+        _ => len.saturating_sub(1),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PitchProg {
     Steady,
+    /// What the voice's pitch does frame by frame from the note-on, as the tune did it.
+    /// What the extractor writes for every pitch movement; the three variants below are
+    /// read and played for files written before it.
+    Table { steps: Vec<PitchStep>, end: TableEnd },
     Arp { offsets: Vec<i8>, frames_per_step: u8 },
     Drum { total_st: f32, per_frame_st: f32 },
     Vib { depth_st: f32, period_frames: f32 },
@@ -52,7 +100,7 @@ pub enum PitchProg {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilterProg {
-    pub mode: u8, // $18 mode bits (0x10 LP / 0x20 BP / 0x40 HP)
+    pub mode: u8, // $18 mode bits (0x10 LP / 0x20 BP / 0x40 HP), one or several
     pub fc: u16,  // 11-bit cutoff
     pub res: u8,  // resonance nibble
 }
@@ -125,6 +173,24 @@ impl Patch {
         }
         match &self.pitch {
             PitchProg::Steady => s.push_str(" steady"),
+            PitchProg::Table { steps, end } => {
+                let text: Vec<String> = steps
+                    .iter()
+                    .map(|step| match *step {
+                        PitchStep::Abs(register) => format!("={register:04X}"),
+                        PitchStep::Rel(cents) if cents % 100 == 0 => (cents / 100).to_string(),
+                        PitchStep::Rel(cents) => format!("{}{}.{:02}", if cents < 0 { "-" } else { "" }, cents.unsigned_abs() / 100, cents.unsigned_abs() % 100),
+                    })
+                    .collect();
+                let mode = match *end {
+                    TableEnd::Hold => "hold".to_string(),
+                    TableEnd::Loop(0) => "loop".to_string(),
+                    TableEnd::Loop(from) => format!("loop@{from}"),
+                    TableEnd::Slide { step, frames: 0 } => format!("slide@{step}"),
+                    TableEnd::Slide { step, frames } => format!("slide@{step}x{frames}"),
+                };
+                let _ = write!(s, " tab:{mode}:{}", text.join(","));
+            }
             PitchProg::Arp { offsets, frames_per_step } => {
                 let o: Vec<String> = offsets.iter().map(|x| x.to_string()).collect();
                 let _ = write!(s, " arp:{}@{frames_per_step}", o.join(","));
@@ -139,12 +205,8 @@ impl Patch {
         match &self.filter {
             None => s.push_str(" -"),
             Some(f) => {
-                let m = match f.mode {
-                    0x10 => "lp",
-                    0x20 => "bp",
-                    0x40 => "hp",
-                    _ => "lp",
-                };
+                let names: Vec<&str> = [(0x10, "lp"), (0x20, "bp"), (0x40, "hp")].into_iter().filter(|(bit, _)| f.mode & bit != 0).map(|(_, name)| name).collect();
+                let m = if names.is_empty() { "lp".to_string() } else { names.join("+") };
                 let _ = write!(s, " {m}:{:03X}:{:X}", f.fc, f.res);
             }
         }
@@ -191,6 +253,38 @@ fn parse_pitch(s: &str) -> Result<PitchProg, String> {
     }
     let (kind, rest) = s.split_once(':').ok_or(format!("bad pitch spec: {s}"))?;
     match kind {
+        "tab" => {
+            let (mode, list) = rest.split_once(':').ok_or("tab needs loop: or hold:")?;
+            let end = match (mode, mode.strip_prefix("loop@"), mode.strip_prefix("slide@")) {
+                ("hold", _, _) => TableEnd::Hold,
+                ("loop", _, _) => TableEnd::Loop(0),
+                (_, Some(from), _) => TableEnd::Loop(from.parse().map_err(|e| format!("tab loop: {e}"))?),
+                (_, _, Some(slide)) => {
+                    let (step, frames) = slide.split_once('x').unwrap_or((slide, "0"));
+                    TableEnd::Slide { step: step.parse().map_err(|e| format!("tab slide: {e}"))?, frames: frames.parse().map_err(|e| format!("tab slide frames: {e}"))? }
+                }
+                _ => return Err(format!("tab: `{mode}` is none of hold, loop, loop@K, slide@D, slide@DxN")),
+            };
+            let mut steps = Vec::new();
+            for part in list.split(',') {
+                steps.push(match part.strip_prefix('=') {
+                    Some(hex) => PitchStep::Abs(u16::from_str_radix(hex, 16).map_err(|e| format!("tab register: {e}"))?),
+                    None => {
+                        let semitones: f64 = part.parse().map_err(|e| format!("tab step: {e}"))?;
+                        if !(-320.0..=320.0).contains(&semitones) {
+                            return Err(format!("tab step {part} is out of range"));
+                        }
+                        PitchStep::Rel((semitones * 100.0).round() as i16)
+                    }
+                });
+            }
+            if let TableEnd::Loop(from) = end {
+                if from >= steps.len() {
+                    return Err(format!("tab: loop@{from} is past the last of {} steps", steps.len()));
+                }
+            }
+            Ok(PitchProg::Table { steps, end })
+        }
         "arp" => {
             let (offs, step) = rest.split_once('@').ok_or("arp needs @frames")?;
             let offsets = offs.split(',').map(|x| x.parse()).collect::<Result<Vec<i8>, _>>().map_err(|e| format!("arp: {e}"))?;
@@ -216,17 +310,35 @@ fn parse_filter(s: &str) -> Result<Option<FilterProg>, String> {
     if parts.len() != 3 {
         return Err(format!("bad filter spec: {s}"));
     }
-    let mode = match parts[0] {
-        "lp" => 0x10,
-        "bp" => 0x20,
-        "hp" => 0x40,
-        other => return Err(format!("bad filter mode: {other}")),
-    };
+    let mut mode = 0;
+    for name in parts[0].split('+') {
+        mode |= match name {
+            "lp" => 0x10,
+            "bp" => 0x20,
+            "hp" => 0x40,
+            other => return Err(format!("bad filter mode: {other}")),
+        };
+    }
     Ok(Some(FilterProg {
         mode,
         fc: u16::from_str_radix(parts[1], 16).map_err(|e| format!("filter fc: {e}"))? & 0x7FF,
         res: u8::from_str_radix(parts[2], 16).map_err(|e| format!("filter res: {e}"))? & 0x0F,
     }))
+}
+
+impl PitchProg {
+    /// How many cents the program's step is off the note `age` frames into it; 0 where
+    /// it plays a fixed pitch, and for the older programs. What a slide has added is not
+    /// counted: a note tied on after one starts from the step ([PatchSynth::retune_voice]).
+    pub fn cents_at(&self, age: usize) -> i32 {
+        match self {
+            PitchProg::Table { steps, end } => match steps.get(table_index(steps.len(), *end, age)) {
+                Some(PitchStep::Rel(cents)) => *cents as i32,
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
 }
 
 // ---- the synth --------------------------------------------------------------
@@ -237,6 +349,8 @@ const RELEASE_FRAMES: u32 = 150; // voice considered free this long after gate-o
 struct Slot {
     midi: Option<u8>,
     patch: usize,
+    pitch_patch: usize,  // the patch the pitch program is taken from: `patch`, or a tied note's
+    pitch_from: u32,     // the frame that program started at
     base_reg: u16,
     frame: u32,          // frames since note-on
     wave_pos: usize,     // index into the wave program
@@ -250,6 +364,7 @@ struct Slot {
     bend_st: f32,          // per-note pitch bend, semitones
     pressure: f32,         // per-note pressure 0..1 (PW or cutoff by patch policy)
     pedal_hold: bool,      // note-off arrived while the pedal was down
+    slide_over: bool,      // a note was tied on during the table's slide: it has ended
     last_freq: Option<u16>, // last emitted register values (emit-on-change)
     last_pw: Option<u16>,
 }
@@ -259,6 +374,8 @@ impl Slot {
         Slot {
             midi: None,
             patch: 0,
+            pitch_patch: 0,
+            pitch_from: 0,
             base_reg: 0,
             frame: 0,
             wave_pos: 0,
@@ -271,6 +388,7 @@ impl Slot {
             bend_st: 0.0,
             pressure: 0.0,
             pedal_hold: false,
+            slide_over: false,
             last_freq: None,
             last_pw: None,
         }
@@ -359,6 +477,75 @@ impl PatchSynth {
         let Some(v) = owned.iter().copied().find(|&i| self.slots[i].free()).or_else(|| owned.iter().copied().min_by_key(|&i| self.slots[i].age)) else {
             return; // no owned voices: a listener
         };
+        self.start(v, midi, patch);
+    }
+
+    /// Trigger `midi` with patch `patch` on voice `voice` (0 to 2), whatever it was
+    /// playing, `bend_st` semitones off the note. For replaying a tune's own notes on the
+    /// voices the tune used ([crate::recon]); a live player uses [PatchSynth::note_on].
+    pub fn note_on_voice(&mut self, voice: u8, midi: u8, patch: usize, bend_st: f32) {
+        if self.patches.is_empty() || voice > 2 {
+            return;
+        }
+        let patch = patch.min(self.patches.len() - 1);
+        self.start(voice as usize, midi, patch);
+        self.slots[voice as usize].bend_st = bend_st;
+        if bend_st != 0.0 {
+            // The note-on wrote the unbent pitch: replace it before the gate write.
+            let f = self.pitch_reg(voice as usize);
+            let b = voice * 7;
+            let gate = self.pending.pop();
+            self.pending.push((b, f as u8));
+            self.pending.push((b + 1, (f >> 8) as u8));
+            self.pending.extend(gate);
+            self.slots[voice as usize].last_freq = Some(f);
+        }
+    }
+
+    /// Move the note voice `voice` holds to `midi`, `bend_st` semitones off it, without
+    /// a new gate: envelope, waveform, pulse and pitch programs run on. A note tied to
+    /// the one before it ([crate::song::SongNote::tied]). A slide the pitch table has
+    /// ended in stops, and what it had added is dropped: the new note is at its pitch,
+    /// under the table's last step. Nothing if the voice holds no note or has released it.
+    pub fn retune_voice(&mut self, voice: u8, midi: u8, bend_st: f32) {
+        let v = voice as usize;
+        if v < 3 && self.slots[v].midi.is_some() && !self.slots[v].released {
+            let age = self.slots[v].frame.saturating_sub(self.slots[v].pitch_from) as usize;
+            let sliding = matches!(&self.patches[self.slots[v].pitch_patch].pitch, PitchProg::Table { steps, end: TableEnd::Slide { .. } } if age >= steps.len());
+            let slot = &mut self.slots[v];
+            slot.slide_over |= sliding;
+            slot.midi = Some(midi);
+            slot.base_reg = midi_to_reg(midi);
+            slot.bend_st = bend_st;
+        }
+    }
+
+    /// A note tied on with an instrument of its own: as [PatchSynth::retune_voice], but
+    /// the pitch program is `patch`'s from its start. Envelope, waveform and pulse still
+    /// run on as they were. With the patch whose pitch program the voice is already in,
+    /// it is [PatchSynth::retune_voice]: the program runs on.
+    pub fn tie_voice(&mut self, voice: u8, midi: u8, patch: usize, bend_st: f32) {
+        let v = voice as usize;
+        if v > 2 || self.slots[v].midi.is_none() || self.slots[v].released {
+            return;
+        }
+        let patch = patch.min(self.patches.len() - 1);
+        self.retune_voice(voice, midi, bend_st);
+        if patch != self.slots[v].pitch_patch {
+            let slot = &mut self.slots[v];
+            (slot.pitch_patch, slot.pitch_from, slot.slide_over) = (patch, slot.frame, false);
+        }
+    }
+
+    /// Release voice `voice` if it holds a note. The sustain pedal does not apply.
+    pub fn note_off_voice(&mut self, voice: u8) {
+        let v = voice as usize;
+        if v < 3 && self.slots[v].midi.is_some() && !self.slots[v].released {
+            self.release_slot(v);
+        }
+    }
+
+    fn start(&mut self, v: usize, midi: u8, patch: usize) {
         self.counter += 1;
         let p = &self.patches[patch];
         let base_reg = midi_to_reg(midi);
@@ -366,6 +553,8 @@ impl PatchSynth {
         *s = Slot {
             midi: Some(midi),
             patch,
+            pitch_patch: patch,
+            pitch_from: 0,
             base_reg,
             frame: 0,
             wave_pos: 0,
@@ -383,6 +572,7 @@ impl PatchSynth {
             bend_st: 0.0,
             pressure: 0.0,
             pedal_hold: false,
+            slide_over: false,
             last_freq: None,
             last_pw: None,
         };
@@ -468,16 +658,37 @@ impl PatchSynth {
     /// live per-note bend.
     fn pitch_reg(&self, v: usize) -> u16 {
         let s = &self.slots[v];
-        let p = &self.patches[s.patch];
+        let p = &self.patches[s.pitch_patch];
+        // Frames the note has sounded for. The frame of the note-on is 0: `frame` counts
+        // it as 1, having flushed the note-on writes in it. A tied note that brought its
+        // own pitch program counts from where it was tied on.
+        let age = s.frame.saturating_sub(1).saturating_sub(s.pitch_from);
         let prog_st = match &p.pitch {
             PitchProg::Steady => 0.0,
+            PitchProg::Table { steps, end } => {
+                let (age, len) = (age as usize, steps.len());
+                // How far the register has slid since the last step.
+                let slid = match *end {
+                    TableEnd::Slide { step, frames } if age >= len && !s.slide_over => {
+                        let past = age + 1 - len.max(1);
+                        (step as i32).wrapping_mul(if frames == 0 { past } else { past.min(frames as usize) } as i32) as u16
+                    }
+                    _ => 0,
+                };
+                match steps.get(table_index(len, *end, age)) {
+                    Some(PitchStep::Abs(register)) => return register.wrapping_add(slid),
+                    Some(PitchStep::Rel(cents)) if slid != 0 => return st_to_reg(s.base_reg, *cents as f32 / 100.0 + s.bend_st).wrapping_add(slid),
+                    Some(PitchStep::Rel(cents)) => *cents as f32 / 100.0,
+                    None => 0.0,
+                }
+            }
             PitchProg::Arp { offsets, frames_per_step } => {
-                let step = (s.frame / (*frames_per_step).max(1) as u32) as usize % offsets.len().max(1);
+                let step = (age / (*frames_per_step).max(1) as u32) as usize % offsets.len().max(1);
                 offsets[step] as f32
             }
-            PitchProg::Drum { total_st, per_frame_st } => (total_st - per_frame_st * s.frame as f32).max(0.0),
+            PitchProg::Drum { total_st, per_frame_st } => (total_st - per_frame_st * age as f32).max(0.0),
             PitchProg::Vib { depth_st, period_frames } => {
-                let ph = s.frame as f32 / period_frames.max(1.0) * std::f32::consts::TAU;
+                let ph = age as f32 / period_frames.max(1.0) * std::f32::consts::TAU;
                 depth_st * ph.sin()
             }
         };
@@ -649,6 +860,14 @@ mod tests {
             "patch bass1 0939 41 sweep:D80:8 steady lp:400:F",
             "patch kick 0889 41,81x2,41 const:800 drum:64:8.0 -",
             "patch chord 0088 21,41x2 const:430 arp:0,4,7@1 -",
+            "patch chord2 0088 21 const:430 tab:loop:0,4,7 -",
+            "patch snare 0608 41x3,81 const:820 tab:hold:0,12,0,=F000,-0.40,3.86,-12.05 -",
+            "patch slid 0608 41 const:820 tab:loop@2:0,1,2,2.13,2,1.87 -",
+            "patch fall 0608 41 const:820 tab:slide@-37:=1400,0 -",
+            "patch rise 0608 41 const:820 tab:slide@256:0 -",
+            "patch glide 0608 41 const:820 tab:slide@-1x214:0 -",
+            "patch notch 0608 41 const:820 steady lp+hp:300:8",
+            "patch thin 0608 41 const:820 steady bp+hp:4E0:F",
             "patch lead 4A69 41 pwm:880:E80:16 vib:0.50:20 -",
         ];
         for l in lines {
@@ -833,5 +1052,163 @@ mod tests {
         assert_eq!(rf, 0xF1, "res 15 + voice 1 routed");
         let mv = w.iter().rev().find(|&&(a, _)| a == 0x18).unwrap().1;
         assert_eq!(mv, 0x1F, "LP mode + volume F");
+    }
+
+    // Replaying a tune: the caller names the voice, and the note's own tuning rides on it.
+    #[test]
+    fn a_note_can_be_put_on_a_named_voice_with_its_tuning() {
+        let patch = Patch::parse_line("patch tone 0800 21 - steady -").unwrap().unwrap();
+        let last = |writes: &[(u8, u8)], addr: u8| writes.iter().rev().find(|write| write.0 == addr).map(|write| write.1);
+        let mut synth = PatchSynth::new(vec![patch]);
+        synth.note_on_voice(2, 69, 0, 0.0);
+        let writes = synth.frame();
+        assert_eq!(last(&writes, 18), Some(0x21));
+        assert!(last(&writes, 4).is_none() && last(&writes, 11).is_none());
+        let plain = u16::from_le_bytes([last(&writes, 14).unwrap(), last(&writes, 15).unwrap()]);
+        assert_eq!(plain, midi_to_reg(69));
+        // The gate is the last write of the note-on, after the frequency.
+        assert_eq!(writes.last(), Some(&(18, 0x21)));
+
+        // Half a semitone sharp, taking the voice over from the note it held.
+        synth.note_on_voice(2, 69, 0, 0.5);
+        let writes = synth.frame();
+        let sharp = u16::from_le_bytes([last(&writes, 14).unwrap(), last(&writes, 15).unwrap()]);
+        let cents = 1200.0 * (sharp as f64 / plain as f64).log2();
+        assert!((cents - 50.0).abs() < 1.0, "{cents}");
+        assert_eq!(writes.last(), Some(&(18, 0x21)));
+        // It stays sharp while it sounds: no later write pulls it back.
+        assert!(synth.frame().iter().all(|write| write.0 != 14 && write.0 != 15));
+
+        synth.note_off_voice(2);
+        assert_eq!(last(&synth.frame(), 18), Some(0x20));
+        // Releasing a voice that holds nothing writes nothing.
+        synth.note_off_voice(0);
+        synth.note_off_voice(2);
+        assert!(synth.frame().iter().all(|write| write.0 % 7 != 4));
+    }
+
+    fn freq_after(synth: &mut PatchSynth, frames: usize) -> Vec<u16> {
+        let mut freq = [0u8; 2];
+        (0..frames)
+            .map(|_| {
+                for (addr, val) in synth.frame() {
+                    if addr < 2 {
+                        freq[addr as usize] = val;
+                    }
+                }
+                u16::from_le_bytes(freq)
+            })
+            .collect()
+    }
+
+    // The first step sounds on the frame of the note-on, as it did in the tune: a
+    // program that started on its second step put every frame of an arpeggio wrong.
+    #[test]
+    fn a_pitch_program_starts_on_its_first_step() {
+        let note = midi_to_reg(60);
+        let at = |semitones: f32| st_to_reg(note, semitones);
+        let arp = Patch::parse_line("patch c 0088 21 - arp:0,4,7@1 -").unwrap().unwrap();
+        let mut synth = PatchSynth::new(vec![arp]);
+        synth.note_on(60, 0);
+        assert_eq!(freq_after(&mut synth, 7), [note, at(4.0), at(7.0), note, at(4.0), at(7.0), note]);
+
+        let slow = Patch::parse_line("patch c 0088 21 - arp:0,12@2 -").unwrap().unwrap();
+        let mut synth = PatchSynth::new(vec![slow]);
+        synth.note_on(60, 0);
+        assert_eq!(freq_after(&mut synth, 6), [note, note, at(12.0), at(12.0), note, note]);
+    }
+
+    #[test]
+    fn a_pitch_table_plays_a_step_a_frame_then_loops_or_holds() {
+        let note = midi_to_reg(60);
+        let at = |semitones: f32| st_to_reg(note, semitones);
+        let looped = Patch::parse_line("patch c 0088 21 - tab:loop:0,9,5 -").unwrap().unwrap();
+        let mut synth = PatchSynth::new(vec![looped]);
+        synth.note_on(60, 0);
+        assert_eq!(freq_after(&mut synth, 7), [note, at(9.0), at(5.0), note, at(9.0), at(5.0), note]);
+
+        // A fixed register value is played whatever the note; the rest follows it.
+        let held = Patch::parse_line("patch c 0088 21 - tab:hold:0,=F000,-0.40,12 -").unwrap().unwrap();
+        for midi in [48u8, 60] {
+            let (note, mut synth) = (midi_to_reg(midi), PatchSynth::new(vec![held.clone()]));
+            synth.note_on(midi, 0);
+            assert_eq!(freq_after(&mut synth, 6), [note, 0xF000, st_to_reg(note, -0.4), st_to_reg(note, 12.0), st_to_reg(note, 12.0), st_to_reg(note, 12.0)], "note {midi}");
+        }
+        // A slide up, then a swing around where it lands.
+        let swung = Patch::parse_line("patch c 0088 21 - tab:loop@2:0,1,2,3 -").unwrap().unwrap();
+        let mut synth = PatchSynth::new(vec![swung]);
+        synth.note_on(60, 0);
+        assert_eq!(freq_after(&mut synth, 7), [note, at(1.0), at(2.0), at(3.0), at(2.0), at(3.0), at(2.0)]);
+        assert!(Patch::parse_line("patch c 0088 21 - tab:loop@2:0,4 -").is_err());
+        assert!(Patch::parse_line("patch c 0088 21 - tab:slide@x:0,4 -").is_err());
+        assert!(Patch::parse_line("patch c 0088 21 - tab:0,4 -").is_err());
+        assert!(Patch::parse_line("patch c 0088 21 - tab:loop:0,x -").is_err());
+    }
+
+    #[test]
+    fn a_filter_can_have_several_modes_at_once() {
+        let patch = Patch::parse_line("patch c 0088 21 - steady bp+hp:400:8").unwrap().unwrap();
+        assert_eq!(patch.filter.as_ref().map(|filter| filter.mode), Some(0x60));
+        let mut synth = PatchSynth::new(vec![patch]);
+        synth.note_on(60, 0);
+        let writes = synth.frame();
+        assert_eq!(writes.iter().rev().find(|write| write.0 == 0x18).map(|write| write.1), Some(0x6F));
+        assert!(Patch::parse_line("patch c 0088 21 - steady bp+xx:400:8").is_err());
+    }
+
+    #[test]
+    fn a_table_can_end_in_a_register_slide() {
+        // A step, then 37 off the register every frame, the same under any note, down
+        // through zero and round.
+        let fall = Patch::parse_line("patch c 0088 21 - tab:slide@-37:=1400,0 -").unwrap().unwrap();
+        for midi in [36u8, 60] {
+            let (note, mut synth) = (midi_to_reg(midi), PatchSynth::new(vec![fall.clone()]));
+            synth.note_on(midi, 0);
+            let got = freq_after(&mut synth, 5);
+            assert_eq!(got, [0x1400, note, note - 37, note - 74, note - 111], "note {midi}");
+        }
+        let low = Patch::parse_line("patch c 0088 21 - tab:slide@-100:=0080 -").unwrap().unwrap();
+        let mut synth = PatchSynth::new(vec![low]);
+        synth.note_on(60, 0);
+        assert_eq!(freq_after(&mut synth, 3), [0x0080, 0x001C, 0xFFB8]);
+        // For two frames only, then it stays.
+        let short = Patch::parse_line("patch c 0088 21 - tab:slide@5x2:0 -").unwrap().unwrap();
+        let (note, mut synth) = (midi_to_reg(60), PatchSynth::new(vec![short]));
+        synth.note_on(60, 0);
+        assert_eq!(freq_after(&mut synth, 5), [note, note + 5, note + 10, note + 10, note + 10]);
+    }
+
+    #[test]
+    fn a_note_tied_on_after_a_slide_is_at_its_own_pitch() {
+        let falling = Patch::parse_line("patch c 0088 21 - tab:slide@-10:0 -").unwrap().unwrap();
+        let mut synth = PatchSynth::new(vec![falling]);
+        synth.note_on_voice(0, 60, 0, 0.0);
+        assert_eq!(freq_after(&mut synth, 4).last(), Some(&(midi_to_reg(60) - 30)));
+        synth.retune_voice(0, 64, 0.0);
+        assert_eq!(freq_after(&mut synth, 3), [midi_to_reg(64); 3]);
+    }
+
+    #[test]
+    fn a_tied_note_moves_the_pitch_and_nothing_else() {
+        let swept = Patch::parse_line("patch c 0088 41 sweep:400:16 tab:loop:0,12 -").unwrap().unwrap();
+        let mut synth = PatchSynth::new(vec![swept]);
+        synth.note_on_voice(1, 60, 0, 0.0);
+        let _ = synth.frame();
+        let _ = synth.frame();
+        synth.retune_voice(1, 67, 0.25);
+        let writes = synth.frame();
+        // No gate, envelope or waveform write: only the frequency and the running sweep.
+        assert!(writes.iter().all(|&(addr, _)| matches!(addr, 7..=10)), "{writes:02X?}");
+        // The pitch program runs on: third frame of the note, so its first step again.
+        let freq = u16::from_le_bytes([writes.iter().find(|w| w.0 == 7).unwrap().1, writes.iter().find(|w| w.0 == 8).unwrap().1]);
+        assert_eq!(freq, st_to_reg(midi_to_reg(67), 0.25));
+        let width = u16::from_le_bytes([writes.iter().find(|w| w.0 == 9).unwrap().1, writes.iter().find(|w| w.0 == 10).unwrap().1]);
+        assert_eq!(width, 0x400 + 3 * 16);
+        // A voice with no note, or a released one, is left alone.
+        synth.retune_voice(0, 67, 0.0);
+        synth.note_off_voice(1);
+        let _ = synth.frame();
+        synth.retune_voice(1, 72, 0.0);
+        assert!(synth.frame().iter().all(|&(addr, _)| addr != 7 && addr != 8));
     }
 }

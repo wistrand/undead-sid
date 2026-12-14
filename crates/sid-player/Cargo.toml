@@ -17,3 +17,7 @@ publish = false
 [dependencies]
 mos6502 = { path = "../mos6502" }
 sid-core = { path = "../sid-core" }
+
+# The song_check example scores a reconstruction with the sibling metric crate.
+[dev-dependencies]
+specmetric = { path = "../specmetric" }

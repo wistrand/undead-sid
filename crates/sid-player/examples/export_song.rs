@@ -1,0 +1,111 @@
+//! Write a tune's notes as a Standard MIDI File, with its instruments as a .sidpatch
+//! bank (a thin wrapper over `sid_player::extract::extract_song` and `sid_player::midi`).
+//!
+//! Usage: export_song <tune.sid> <out-dir> [--secs N] [--subsong N] [--by-voice]
+//!                    [--samples] [--model 6581|8580]
+//!
+//! Writes <out-dir>/song.mid and <out-dir>/song.sidpatch. By default the file has one
+//! track per instrument, and track N plays line N of the bank; --by-voice gives one
+//! track per chip voice instead. --samples adds samples.wav if the tune plays digitized
+//! sound through the volume register: that sound alone, without the three voices, on
+//! the chip --model names (6581 if not given), from the start of the tune so that it
+//! lines up with song.mid.
+//!
+//! The output is derived from the tune. Never write it into this repository.
+
+use sid_player::midi::{to_midi, Layout, TICKS_PER_SECOND};
+use std::path::Path;
+
+fn fail(message: &str) -> ! {
+    eprintln!("export_song: {message}");
+    std::process::exit(1);
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (mut paths, mut secs, mut subsong, mut layout) = (Vec::new(), 180.0f64, 0u32, Layout::ByPatch);
+    let (mut samples, mut model) = (false, sid_core::ChipModel::Mos6581);
+    let mut i = 0;
+    while i < args.len() {
+        let value = |i: usize| args.get(i + 1).unwrap_or_else(|| fail(&format!("{} needs a value", args[i])));
+        match args[i].as_str() {
+            "--secs" => {
+                secs = value(i).parse().unwrap_or_else(|_| fail("--secs takes a number of seconds"));
+                i += 1;
+            }
+            "--subsong" => {
+                subsong = value(i).parse().unwrap_or_else(|_| fail("--subsong takes a number, 0 for the first"));
+                i += 1;
+            }
+            "--by-voice" => layout = Layout::ByVoice,
+            "--samples" => samples = true,
+            "--model" => {
+                model = match value(i).as_str() {
+                    "6581" => sid_core::ChipModel::Mos6581,
+                    "8580" => sid_core::ChipModel::Mos8580,
+                    _ => fail("--model takes 6581 or 8580"),
+                };
+                i += 1;
+            }
+            other if other.starts_with("--") => fail(&format!("unknown option {other}")),
+            other => paths.push(other.to_string()),
+        }
+        i += 1;
+    }
+    if paths.len() != 2 || !(secs > 0.0) {
+        eprintln!("usage: export_song <tune.sid> <out-dir> [--secs N] [--subsong N] [--by-voice] [--samples] [--model 6581|8580]");
+        std::process::exit(2);
+    }
+    let bytes = std::fs::read(&paths[0]).unwrap_or_else(|e| fail(&format!("{}: {e}", paths[0])));
+    let song = sid_player::extract::extract_song(&bytes, subsong, secs).unwrap_or_else(|e| fail(&e));
+    let midi = to_midi(&song, layout);
+
+    let mut bank = format!("# sidpatch v0: the instruments of {} (subsong {subsong}, {secs}s), in the track order of song.mid\n", paths[0]);
+    if song.frame_cycles as u64 != sid_player::PAL_FRAME_CYCLES {
+        bank.push_str(&format!("# the tune's player is called every {} cycles, not once a frame: the programs below step at that rate\n", song.frame_cycles));
+    }
+    for (index, patch) in song.patches.iter().enumerate() {
+        let notes = song.notes.iter().filter(|note| note.patch == Some(index)).count();
+        bank.push_str(&format!("{}   # {notes} notes\n", patch.to_line()));
+    }
+
+    let dir = Path::new(&paths[1]);
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("{}: {e}", dir.display())));
+    for (name, data) in [("song.mid", midi.bytes.as_slice()), ("song.sidpatch", bank.as_bytes())] {
+        let path = dir.join(name);
+        std::fs::write(&path, data).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
+    }
+
+    let seconds = song.duration_cycles as f64 / song.clock_hz as f64;
+    println!("{} notes, {} instruments, {seconds:.1} s, {} ticks a second", song.notes.len(), song.patches.len(), TICKS_PER_SECOND);
+    for (index, name) in midi.tracks.iter().enumerate() {
+        println!("  track {}: {name}", index + 1);
+    }
+    let no_patch = song.notes.iter().filter(|note| note.patch.is_none()).count();
+    if no_patch > 0 {
+        println!("{no_patch} notes have no instrument");
+    }
+    if midi.left_out > 0 {
+        println!("{} notes have no pitch MIDI can name and are not in the file", midi.left_out);
+    }
+    println!("wrote {} and {}", dir.join("song.mid").display(), dir.join("song.sidpatch").display());
+
+    if samples {
+        const RATE: u32 = 44_100;
+        let original = sid_player::recon::original(&bytes, subsong, song.duration_cycles).unwrap_or_else(|e| fail(&e));
+        let found = sid_player::recon::samples(&original);
+        if found.frames == 0 {
+            println!("the tune plays no samples through the volume register: no samples.wav");
+            return;
+        }
+        // Chip, then the C64's output path, as the tune itself is rendered.
+        let mut sound = sid_core::trace::render(model, &found.writes, song.duration_cycles, RATE);
+        let mut path = sid_core::analog::OutputPath::c64(RATE as f64);
+        for sample in &mut sound {
+            *sample = path.process(*sample as f64) as f32;
+        }
+        let file = dir.join("samples.wav");
+        sid_core::trace::write_wav(&file, RATE, &sound).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
+        println!("wrote {}: samples in {} frames ({:.1} s of the {seconds:.1})", file.display(), found.frames, found.frames as f64 / 50.0);
+    }
+}
