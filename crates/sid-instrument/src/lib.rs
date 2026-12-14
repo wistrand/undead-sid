@@ -334,8 +334,9 @@ impl Program {
     }
 
     /// The frequency register `age` ticks into a note whose own pitch, with tuning and
-    /// bend, is `pitch` in 1/256 semitone.
-    fn freq(&self, pitch: i32, age: u32) -> u16 {
+    /// bend, is `pitch` in 1/256 semitone. Without `slides`, a table that ends in a
+    /// slide stays on its last step.
+    fn freq(&self, pitch: i32, age: u32, slides: bool) -> u16 {
         let PitchProgram::Table { steps, len, end } = self.pitch else {
             return freq_register_fine(pitch + self.pitch(age));
         };
@@ -347,7 +348,7 @@ impl Program {
         };
         // How far the register has slid since the last step.
         let slid = match end {
-            TableEnd::Slide { step, ticks } if age >= len => {
+            TableEnd::Slide { step, ticks } if age >= len && slides => {
                 let past = age + 1 - len;
                 (step as i32).wrapping_mul(if ticks == 0 { past } else { past.min(ticks as usize) } as i32) as u16
             }
@@ -463,6 +464,9 @@ struct Voice {
     /// The age a [Program] reads its pitch at: `age` while the note is held, and where it
     /// stood at the release after that, so a released note rings out on one pitch.
     pitch_age: u32,
+    /// A note was tied on while the program's pitch table was in its slide: the slide
+    /// has ended, and the note is at its own pitch under the table's last step.
+    slide_over: bool,
     /// Ticks until a released voice's envelope has certainly reached zero. At zero an
     /// unheld voice is parked (see [Instrument::targets]).
     release_left: u32,
@@ -534,7 +538,7 @@ impl Instrument {
             active: chip_index(model),
             output: OutputPath::c64(sample_rate as f64),
             patch: Patch::default(),
-            voices: [Voice { note: 60, held: false, order: 0, retrigger: false, age: 0, pitch_age: 0, release_left: 0 }; VOICES],
+            voices: [Voice { note: 60, held: false, order: 0, retrigger: false, age: 0, pitch_age: 0, slide_over: false, release_left: 0 }; VOICES],
             note_ons: 0,
             reset: false,
             level: 1.0,
@@ -622,7 +626,27 @@ impl Instrument {
                 oldest
             });
         self.note_ons += 1;
-        self.voices[index] = Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0, pitch_age: 0, release_left: 0 };
+        self.voices[index] = Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0, pitch_age: 0, slide_over: false, release_left: 0 };
+    }
+
+    /// Ties `note` to the held note `from`: the voice holding `from` moves to `note` with
+    /// no new gate, and envelope, waveform, pulse and pitch movement run on. A slide
+    /// that a program's pitch table has ended in stops there. The legato of a line
+    /// played under one gate; a note-off for `from` that comes later does nothing, the
+    /// voice no longer holding it. With no voice holding `from`, or with `note` already
+    /// held, it is [Instrument::note_on].
+    pub fn note_on_tied(&mut self, note: u8, from: u8) {
+        let held = |wanted: u8| self.voices.iter().position(|v| v.held && v.note == wanted);
+        let (Some(index), None) = (held(from), held(note)) else {
+            self.note_on(note);
+            return;
+        };
+        let sliding = matches!(self.patch.program, Some(Program { pitch: PitchProgram::Table { len, end: TableEnd::Slide { .. }, .. }, .. }) if self.voices[index].pitch_age >= len as u32);
+        self.note_ons += 1;
+        let voice = &mut self.voices[index];
+        voice.note = note;
+        voice.order = self.note_ons;
+        voice.slide_over |= sliding;
     }
 
     /// Releases every voice holding `note`. A note that was stolen is no longer held by
@@ -686,7 +710,7 @@ impl Instrument {
             let mut pitch = (voice.note as i32 + patch.tune as i32) * 256 + self.bend;
             if let Some(program) = &self.patch.program {
                 // The program is the modulation: the knobs for it are not read.
-                let freq = program.freq(pitch, voice.pitch_age);
+                let freq = program.freq(pitch, voice.pitch_age, !voice.slide_over);
                 let width = program.width(voice.age).unwrap_or((patch.pulse_width & 0x0FFF) as i32) as u16;
                 if patch.filtered {
                     routing |= 1 << i;
@@ -1148,6 +1172,54 @@ mod tests {
         let patch = with_program(program(&[(0x41, 1)], PulseProgram::Knob, held));
         assert_ne!(freq_of(&registers_after(&patch, 0, 8191)), note(69));
         assert_eq!(freq_of(&registers_after(&patch, 1, 8191)), 0x1234);
+    }
+
+    #[test]
+    fn a_tied_note_moves_the_pitch_and_writes_no_gate() {
+        let vibrato = program(&[(0x81, 1), (0x41, 1)], PulseProgram::Sweep { start: 0x100, delta: 16 }, PitchProgram::Vibrato { depth: 64, period: 16 });
+        let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+        instrument.set_patch(&with_program(vibrato));
+        instrument.note_on(60);
+        render(&mut instrument, (5 * RATE / TICKS_PER_SECOND) as usize + 1);
+        let before = instrument.targets();
+        instrument.note_on_tied(64, 60);
+        // Same voice, gate still set, waveform and pulse where they were; the pitch four
+        // semitones up with the vibrato where it was.
+        let after = instrument.targets();
+        assert_eq!((after[4], width_of(&after), &after[7..]), (before[4], width_of(&before), &before[7..]));
+        assert_eq!(freq_of(&after), freq_register_fine(64 * 256 + vibrato.pitch(5)));
+        // Nothing but the two frequency bytes is written: no gate-off, no restart.
+        instrument.flush();
+        let written: Vec<usize> = (0..REGS).filter(|&reg| before[reg] != after[reg]).collect();
+        assert!(written.iter().all(|&reg| reg < 2), "{written:?}");
+        assert!(!instrument.voices[0].retrigger && instrument.voices[0].age == 5);
+        // The note it was tied from is no longer held: its note-off does nothing.
+        instrument.note_off(60);
+        assert!(instrument.voices[0].held);
+        instrument.note_off(64);
+        assert!(!instrument.voices[0].held);
+        // With nothing to tie to, it is a note-on.
+        instrument.note_on_tied(67, 60);
+        assert!(instrument.voices.iter().any(|voice| voice.held && voice.note == 67 && voice.retrigger));
+    }
+
+    #[test]
+    fn a_note_tied_on_during_a_slide_ends_it() {
+        let slide = program(&[(0x41, 1)], PulseProgram::Knob, table(&[PitchStep::Offset(0)], TableEnd::Slide { step: 5, ticks: 0 }));
+        let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+        instrument.set_patch(&with_program(slide));
+        instrument.note_on(60);
+        render(&mut instrument, (3 * RATE / TICKS_PER_SECOND) as usize + 1);
+        assert_eq!(freq_of(&instrument.targets()), freq_register(60) + 15);
+        instrument.note_on_tied(62, 60);
+        assert_eq!(freq_of(&instrument.targets()), freq_register(62));
+        render(&mut instrument, (3 * RATE / TICKS_PER_SECOND) as usize);
+        assert_eq!(freq_of(&instrument.targets()), freq_register(62));
+        // A new note slides again.
+        instrument.note_off(62);
+        instrument.note_on(60);
+        render(&mut instrument, (2 * RATE / TICKS_PER_SECOND) as usize + 1);
+        assert_eq!(freq_of(&instrument.targets()), freq_register(60) + 10);
     }
 
     #[test]

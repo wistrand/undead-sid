@@ -31,7 +31,7 @@ pub mod view;
 use machine::C64Bus;
 use mos6502::Cpu;
 use psid::Psid;
-use sid_core::trace::RegWrite;
+pub use sid_core::trace::RegWrite;
 
 /// PAL frame period in chip cycles (312 lines x 63 cycles).
 pub const PAL_FRAME_CYCLES: u64 = 312 * 63;

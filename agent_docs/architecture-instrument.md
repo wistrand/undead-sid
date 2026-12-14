@@ -67,6 +67,9 @@ Instrument::render(out)
   instrument plays. `Arp`, `Fall` and `Vibrato` stay: the plugin's stored format 1 has
   them. A register step ignores tuning and bend, as a drum's noise tick did in the tune.
   A `Program` is a few hundred bytes now, where it was forty.
+- **A tied note keeps no state but one flag.** `Voice::slide_over` ends a pitch table's
+  slide when a note is tied on during it, as `PatchSynth::retune_voice` does; everything
+  else is still a function of the note's age.
 - **`Program::speed` shortens the tick, it does not skip steps** (2026-12-14). A tune
   whose player ran several times a frame has programs written a call apart. While such
   a program is the patch's, `Instrument::tick_samples` divides the tick, so every step
@@ -109,9 +112,11 @@ Local to this crate. The global ones are in `CLAUDE.md`.
   per voice.
 - Notes above A#7 clamp to the register's maximum and sound flat.
 - PAL clock only.
-- A program has no tied notes: every note-on restarts the envelope and the program. A
-  song exported with tied notes (`SongNote::tied`) needs a legato rule in the caller or
-  here. Open.
+- `Instrument::note_on_tied` moves a held note to another pitch with no new gate
+  (2026-12-14), for a song's tied notes (`SongNote::tied`). The caller says which note
+  it is tied to: with three voices, an overlap alone cannot tell a legato line from a
+  chord. The pitch movement runs on; a tied note that should start a movement of its
+  own (another patch in the song) cannot, an instrument having one patch.
 - Changing to a patch whose program has another speed mid-note re-reads sounding notes'
   ages in the new tick length.
 - Events between renders are not ordered in time: two changes before one render both land
