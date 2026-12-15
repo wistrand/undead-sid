@@ -706,7 +706,7 @@ impl PatchSynth {
             }
             PitchProg::Arp { offsets, frames_per_step } => {
                 let step = (age / (*frames_per_step).max(1) as u32) as usize % offsets.len().max(1);
-                offsets[step] as f32
+                offsets.get(step).map_or(0.0, |&offset| offset as f32)
             }
             PitchProg::Drum { total_st, per_frame_st } => (total_st - per_frame_st * age as f32).max(0.0),
             PitchProg::Vib { depth_st, period_frames } => {

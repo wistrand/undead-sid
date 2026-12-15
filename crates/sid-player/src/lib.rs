@@ -152,6 +152,7 @@ impl PsidPlayer {
         for w in &mut player.bus.writes {
             w.cycle = 0;
         }
+        player.bus.restart_time();
         // Speed: the header bit picks VBI (PAL frame) or CIA timer A; a CIA-speed tune
         // normally programs the latch during init.
         if cia {
@@ -221,7 +222,7 @@ impl PsidPlayer {
         let start = self.cpu.cycles;
         while self.cpu.pc != SENTINEL {
             self.bus.now = (self.cpu.cycles as i64 + self.bus.time_offset).max(0) as u64;
-            self.cpu.step(&mut self.bus);
+            self.cpu.try_step(&mut self.bus).map_err(|e| format!("CPU stopped: {e}"))?;
             if self.cpu.cycles - start > cap_cycles {
                 return Err(format!("routine at ${addr:04X} exceeded {cap_cycles} cycles"));
             }

@@ -475,19 +475,10 @@ impl RsidPlayer {
                 let pc = self.cpu.pc;
                 self.recent[self.recent_at % 16] = pc;
                 self.recent_at += 1;
-                let (cpu, bus) = (&mut self.cpu, &mut self.bus);
-                // The CPU core rejects the unstable undocumented opcodes by panicking.
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cpu.step(bus)))
-                    .map_err(|_| {
-                        let op = self.bus.read(pc);
-                        let trail: Vec<String> = (0..16).map(|i| format!("{:04X}", self.recent[(self.recent_at + i) % 16])).collect();
-                        format!(
-                            "CPU stopped at ${pc:04X} on opcode ${op:02X} after {} cycles (undocumented opcode?); $01={:02X}, last addresses {}",
-                            self.bus.now,
-                            self.bus.port,
-                            trail.join(" ")
-                        )
-                    })?;
+                if let Err(e) = self.cpu.try_step(&mut self.bus) {
+                    let trail: Vec<String> = (0..16).map(|i| format!("{:04X}", self.recent[(self.recent_at + i) % 16])).collect();
+                    return Err(format!("CPU stopped: {e}, after {} cycles; $01={:02X}, last addresses {}", self.bus.now, self.bus.port, trail.join(" ")));
+                }
                 self.bus.tick(self.cpu.cycles - before);
                 if !self.idle && self.bus.now > INIT_CAP && self.bus.writes.is_empty() {
                     return Err(format!("init ran {INIT_CAP} cycles without a single SID write"));

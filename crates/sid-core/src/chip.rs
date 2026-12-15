@@ -38,13 +38,6 @@ const SYNC_SRC: [usize; 3] = [2, 0, 1];
 const VOLUME_DC_6581: f64 = 0.9;
 const VOLUME_DC_8580: f64 = -0.08;
 
-/// The audio output's AC coupling as a one-pole high-pass, per chip cycle. Corner
-/// MEASURED from the same volume-on steps: they decay as a single exponential with
-/// tau 19.5-27 ms on both chips (5.9-8.2 Hz; 6.5 Hz taken), which is the whole capture
-/// chain, not the board alone. It lives in the chip, not the renderer, because the DC
-/// term above must never reach a consumer uncoupled, and because chip state rides the
-/// snapshot (a restore stays exact). `2*pi*f/clock`: the one-pole coefficient
-/// to first order, exact enough at 4e-5 and free of libm.
 /// Optional broadband noise floor ("hiss"), OFF by default: the per-cycle peak of a
 /// uniform white source added to the output after the volume stage. MEASURED from the
 /// SOASC MOS6581R4 captures' lead-in (2026-12-11): with the frame-rate buzz lines
@@ -58,6 +51,13 @@ const VOLUME_DC_8580: f64 = -0.08;
 pub const NOISE_FLOOR_6581: f64 = 0.0109;
 pub const NOISE_FLOOR_8580: f64 = 0.0022;
 
+/// The audio output's AC coupling as a one-pole high-pass, per chip cycle. Corner
+/// MEASURED from the same volume-on steps: they decay as a single exponential with
+/// tau 19.5-27 ms on both chips (5.9-8.2 Hz; 6.5 Hz taken), which is the whole capture
+/// chain, not the board alone. It lives in the chip, not the renderer, because the DC
+/// term above must never reach a consumer uncoupled, and because chip state rides the
+/// snapshot (a restore stays exact). `2*pi*f/clock`: the one-pole coefficient
+/// to first order, exact enough at 4e-5 and free of libm.
 const AC_W: f64 = core::f64::consts::TAU * 6.5 / PAL_CLOCK_HZ as f64;
 
 pub struct Sid {

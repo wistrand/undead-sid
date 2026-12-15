@@ -191,6 +191,26 @@ fn stream_envelopes_change_no_sample_and_do_not_depend_on_the_slice() {
 }
 
 #[test]
+fn an_opcode_the_cpu_does_not_run_is_an_error_not_a_panic() {
+    for (magic, jam) in [(b"PSID", 0x02), (b"PSID", 0x8B), (b"RSID", 0x02), (b"RSID", 0x8B)] {
+        // In init: a PSID is refused, an RSID runs its init while it plays.
+        let mut bytes = tune(0, None);
+        bytes[0..4].copy_from_slice(magic);
+        bytes[0x7C] = jam;
+        let error = TuneStream::new(&bytes, None, ChipModel::Mos8580, STREAM_RATE).and_then(|mut stream| stream.render(&mut [0.0; 512], &mut Vec::new())).unwrap_err();
+        assert!(error.contains(&format!("${jam:02X} at $1000")), "{error}");
+    }
+    // In the play routine, after its INC: every render says so.
+    let mut bytes = tune(0, None);
+    bytes[0x9C + 2] = 0x02;
+    let mut stream = TuneStream::new(&bytes, None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+    for _ in 0..3 {
+        let error = stream.render(&mut [0.0; 512], &mut Vec::new()).unwrap_err();
+        assert!(error.contains("$02 at $1022"), "{error}");
+    }
+}
+
+#[test]
 fn stream_envelopes_stay_after_the_tune_stops() {
     let mut stream = gated_stream(10);
     let mut last = stream.envelopes();

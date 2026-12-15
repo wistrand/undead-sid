@@ -18,8 +18,9 @@
 //!   and highest volume value. At most `FRAME_CAP`; older ones are dropped.
 //! - `web_text_ptr()` / `web_text_len()`: the text buffer.
 //!
-//! Single-threaded wasm, so the static singleton is sound. A panic in the tune host (an
-//! unimplemented unstable opcode) traps; the JS side reports it as a stopped tune.
+//! Single-threaded wasm, so the static singleton is sound. What a tune does wrong (a
+//! runaway, an opcode the CPU core does not run) is an error in the text buffer. A panic
+//! would be a bug; it traps, and the JS side reports it as a stopped tune.
 
 use core::ptr::addr_of_mut;
 use sid_core::ChipModel;

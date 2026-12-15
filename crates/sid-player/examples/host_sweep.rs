@@ -62,7 +62,7 @@ fn main() {
             }
             Ok(Ok((host, n, _, _, Some(e)))) => println!("{path}\t{host}\tERR\t{e} (after {n} writes)"),
             Ok(Err(e)) => println!("{path}\t?\tERR\tload: {e}"),
-            Err(_) => println!("{path}\t?\tERR\tpanic (CPU core rejected an opcode on the PSID host?)"),
+            Err(_) => println!("{path}\t?\tERR\tpanic (a bug in the tune host)"),
         }
     }
 }

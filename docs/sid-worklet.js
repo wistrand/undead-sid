@@ -64,7 +64,7 @@ class SidProcessor extends AudioWorkletProcessor {
     try {
       got = x.web_render(n);
     } catch (err) {
-      // An unimplemented unstable opcode or a jammed CPU traps inside the tune host.
+      // A trap is a bug in the tune host: what a tune does wrong comes back as text, below.
       this.x = null;
       this.stop('the tune host stopped: ' + err.message);
       return true;

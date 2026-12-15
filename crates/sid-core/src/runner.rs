@@ -304,12 +304,15 @@ impl SidRunner {
             return Err("unknown snapshot version".into());
         }
         let cycle = r.u64().ok_or("short snapshot")?;
+        // Past this the sample clock below overflows, and [Self::process] may never catch
+        // up with it. At 48 kHz it is over ten years of chip time: a corrupt blob.
+        let samples_by_clock = cycle.checked_mul(self.sample_rate as u64).filter(|n| n.checked_add(PAL_CLOCK_HZ as u64).is_some()).ok_or("invalid snapshot (cycle count)")?;
         let mut sid = Sid::new(self.sid.model);
         sid.load(&mut r).ok_or("short or invalid snapshot (chip state)")?;
         self.sid = sid;
         self.set_noise_floor(self.hiss);
         self.cycle = cycle;
-        self.sample = cycle * self.sample_rate as u64 / PAL_CLOCK_HZ as u64;
+        self.sample = samples_by_clock / PAL_CLOCK_HZ as u64;
         self.realign();
         self.queue.clear();
         Ok(())
@@ -445,6 +448,13 @@ mod tests {
         assert!(r.restore(&[]).is_err());
         assert!(r.restore(&[99, 0, 0]).is_err());
         assert!(r.restore(&[1, 2, 3, 4]).is_err());
+        // A cycle count no chip reaches, in a blob that is otherwise whole.
+        let mut blob = r.snapshot();
+        assert!(r.restore(&blob).is_ok());
+        blob[1..9].copy_from_slice(&(u64::MAX - 100).to_le_bytes());
+        assert!(r.restore(&blob).is_err());
+        r.process(&mut [0.0; 8]);
+        assert!(r.cycle() < 1000, "a refused snapshot changes nothing");
     }
 
     #[test]

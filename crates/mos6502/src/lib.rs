@@ -11,8 +11,8 @@
 //! from their published descriptions ("NMOS 6510 Unintended Opcodes" and the 6502.org
 //! references): real tunes use them (measured: 3 of 374 in the first RSID coverage
 //! sweep). The unstable ones (ANE, LXA, SHA/SHX/SHY/TAS, whose results depend on the
-//! individual chip and its temperature) and the JAM opcodes still panic with a clear
-//! message.
+//! individual chip and its temperature) and the JAM opcodes are not: [Cpu::try_step]
+//! returns them as an [Unimplemented], [Cpu::step] panics with its message.
 //!
 //! The core is deterministic and bus-agnostic: the SID player's bus will trap
 //! $D400-$D41C writes and timestamp them with `Cpu::cycles`.
@@ -69,6 +69,19 @@ pub struct Cpu {
     pub cycles: u64,
 }
 
+/// An opcode the core does not execute, and where it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Unimplemented {
+    pub opcode: u8,
+    pub pc: u16,
+}
+
+impl std::fmt::Display for Unimplemented {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "unstable or halting undocumented opcode ${:02X} at ${:04X}; only the stable ones are implemented", self.opcode, self.pc)
+    }
+}
+
 impl Cpu {
     pub fn new() -> Self {
         Cpu { a: 0, x: 0, y: 0, sp: 0xFD, pc: 0, p: U | I, cycles: 0 }
@@ -103,11 +116,23 @@ impl Cpu {
     }
 
     /// Execute one instruction; returns its cycle count (also added to `self.cycles`).
+    /// Panics on an opcode the core does not implement: for tests and tools. A host that
+    /// runs code it did not write uses [Cpu::try_step].
     pub fn step(&mut self, bus: &mut impl Bus) -> u32 {
-        let op = self.fetch8(bus);
-        let c = self.exec(op, bus);
+        self.try_step(bus).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// [Cpu::step], with an opcode the core does not implement as an error. The CPU is
+    /// then left on that opcode, with nothing executed.
+    pub fn try_step(&mut self, bus: &mut impl Bus) -> Result<u32, Unimplemented> {
+        let pc = self.pc;
+        let opcode = self.fetch8(bus);
+        let Some(c) = self.exec(opcode, bus) else {
+            self.pc = pc;
+            return Err(Unimplemented { opcode, pc });
+        };
         self.cycles += c as u64;
-        c
+        Ok(c)
     }
 
     // ---- fetch / memory helpers --------------------------------------------
@@ -359,8 +384,9 @@ impl Cpu {
 
     // ---- the opcode map -----------------------------------------------------
 
-    fn exec(&mut self, op: u8, bus: &mut impl Bus) -> u32 {
-        match op {
+    /// None for an opcode that is not implemented.
+    fn exec(&mut self, op: u8, bus: &mut impl Bus) -> Option<u32> {
+        Some(match op {
             // LDA
             0xA9 => { let m = self.fetch8(bus); self.a = self.setzn(m); 2 }
             0xA5 => { let a = self.zp(bus); let m = bus.read(a); self.a = self.setzn(m); 3 }
@@ -629,11 +655,8 @@ impl Cpu {
                 self.rmw(bus, a, f);
                 cycles
             }
-            _ => panic!(
-                "unstable or halting undocumented opcode ${op:02X} at ${:04X}; only the stable ones are implemented",
-                self.pc.wrapping_sub(1)
-            ),
-        }
+            _ => return None,
+        })
     }
 }
 
@@ -880,6 +903,30 @@ mod tests {
         cpu.step(&mut ram);
         cpu.step(&mut ram);
         assert_eq!(cpu.a, 0x42);
+    }
+
+    #[test]
+    fn every_opcode_runs_or_is_reported() {
+        let mut reported = Vec::new();
+        for opcode in 0..=255u8 {
+            let mut ram = FlatRam::new();
+            ram.0[0x0200] = opcode;
+            let mut cpu = Cpu::new();
+            cpu.pc = 0x0200;
+            match cpu.try_step(&mut ram) {
+                Ok(cycles) => assert!((2..=8).contains(&cycles) && cpu.cycles == cycles as u64, "{opcode:02X}: {cycles}"),
+                Err(e) => {
+                    assert_eq!(e, Unimplemented { opcode, pc: 0x0200 });
+                    assert_eq!((cpu.pc, cpu.cycles), (0x0200, 0), "left on the opcode");
+                    reported.push(opcode);
+                }
+            }
+        }
+        // The twelve JAMs, then ANE, LXA, SHA, SHX, SHY and TAS.
+        let mut expected = vec![0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72, 0x92, 0xB2, 0xD2, 0xF2];
+        expected.extend([0x8B, 0xAB, 0x93, 0x9F, 0x9E, 0x9C, 0x9B]);
+        expected.sort_unstable();
+        assert_eq!(reported, expected);
     }
 
     #[test]

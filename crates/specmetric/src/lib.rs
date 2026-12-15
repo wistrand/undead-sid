@@ -463,10 +463,11 @@ pub fn read_wav_mono(path: &str) -> (Vec<f32>, u32) {
     (out, rate)
 }
 
-/// Write a mono 16-bit PCM WAV with the harness's shared int16 scale (25000, matching
-/// scripts/render-neural-ab.py so levels compare directly).
+/// The int16 value of full scale in every WAV the harness writes, so that levels compare
+/// directly.
 pub const WAV_SCALE: f32 = 25000.0;
 
+/// Write a mono 16-bit PCM WAV, scaled by [WAV_SCALE].
 pub fn write_wav_mono(path: &str, rate: u32, audio: &[f32]) {
     let mut w = Vec::with_capacity(audio.len() * 2);
     for x in audio {

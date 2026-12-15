@@ -34,7 +34,9 @@ implementation from scratch, never an existing player. Timing traps are in
 - `cargo test -p mos6502 --release` runs hand-authored quirk tests plus the suite (skips
   with a message if the test data is missing).
 - Undocumented opcodes: the stable ones real tunes needed are implemented; the unstable
-  ones still panic. The list and the tunes that forced each are in
+  ones and the JAMs are not. A host must run a tune with `Cpu::try_step`, which returns
+  them as an error, never with `Cpu::step`, which panics: a panic in the plugin can take
+  the DAW with it. The list and the tunes that forced each are in
   [findings-measurements.md](findings-measurements.md), "Coverage sweep" and "Demo-scene
   sweep".
 

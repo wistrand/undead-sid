@@ -511,8 +511,8 @@ fn take_panic() -> String {
     PANIC.lock().ok().and_then(|mut p| p.take()).unwrap_or_else(|| "internal error".into())
 }
 
-/// Load a tune. The tune host panics on the opcodes it does not implement, and a tune's
-/// init routine can hit one.
+/// Load a tune. What a tune can do wrong comes back as an error; a panic would be a bug
+/// of ours, and is shown in the status line too, the terminal being in full-screen mode.
 fn load(bytes: &[u8], song: Option<u32>, model: ChipModel, rate: u32) -> Result<TuneStream, String> {
     std::panic::catch_unwind(|| TuneStream::new(bytes, song, model, rate)).unwrap_or_else(|_| Err(take_panic()))
 }
@@ -603,7 +603,7 @@ fn run(a: &Args) -> Result<(), String> {
         // Generate up to LEAD ahead of the clock.
         while !paused && !stopped && stream.seconds() < played + LEAD {
             frames.clear();
-            // The tune host panics on the opcodes it does not implement.
+            // As in [load]: a panic is shown, not left on the alternate screen.
             let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stream.render(&mut block, &mut frames)));
             match rendered {
                 Ok(Ok(())) => {}

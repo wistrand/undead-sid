@@ -5,7 +5,7 @@
 //! Usage: sid2wav <tune.sid> <out.wav> [options]
 //!   --secs N        seconds to play (default 60)
 //!   --subsong N     song to play, 0-based (default 0, or the tune's preferred song)
-//!   --rate HZ       sample rate (default 48000)
+//!   --rate HZ       sample rate, 8000 to 192000 (default 48000)
 //!   --model 6581|8580   chip revision (default 8580)
 //!   --tail FRAMES   extra frames rendered after the last write, for release tails (default 50)
 //!   --raw           skip the C64 board output path (AC coupling + treble rolloff),
@@ -85,6 +85,14 @@ fn parse_args() -> Result<Args, String> {
     }
     if !(a.secs > 0.0) {
         return Err("--secs must be positive".into());
+    }
+    if !(8000..=192_000).contains(&a.rate) {
+        return Err(format!("--rate {} is out of range (8000 to 192000)", a.rate));
+    }
+    // The sizes in a WAV header are 32-bit.
+    let secs = a.secs + a.tail as f64 * sid_player::PAL_FRAME_CYCLES as f64 / sid_core::PAL_CLOCK_HZ as f64;
+    if !(secs * a.rate as f64 * 2.0 < (u32::MAX - 1_000_000) as f64) {
+        return Err("--secs and --tail together are too long for a WAV file".into());
     }
     a.tune = positional.remove(0);
     a.out = positional.remove(0);

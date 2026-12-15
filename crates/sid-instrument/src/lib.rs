@@ -365,7 +365,7 @@ impl Program {
     /// slide stays on its last step.
     fn freq(&self, pitch: i32, age: u32, slides: bool) -> u16 {
         let PitchProgram::Table { steps, len, end } = self.pitch else {
-            return freq_register_fine(pitch + self.pitch(age));
+            return freq_register_fine(pitch.saturating_add(self.pitch(age)));
         };
         let (len, age) = ((len as usize).clamp(1, PROGRAM_PITCH_STEPS), age as usize);
         let index = match end {
@@ -596,7 +596,7 @@ impl Timing {
 
 struct Chip {
     runner: SidRunner,
-    /// Samples rendered: the runner has reached the cycle [cycle_at] gives for them.
+    /// Samples rendered. [Chip::sample_of] gives the sample a cycle belongs to.
     samples: u64,
     /// The last value written to each register, or [UNKNOWN].
     written: [u16; REGS],

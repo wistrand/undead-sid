@@ -55,6 +55,13 @@ impl C64Bus {
         self.ram[addr as usize] = val;
     }
 
+    /// Machine time starts at 0 again: the init call is over, and its time is not played.
+    /// Without this the local chip would stand still until play had caught up with init.
+    pub fn restart_time(&mut self) {
+        self.now = 0;
+        self.sid_cycle = 0;
+    }
+
     /// Clock the local chip up to machine time `t` (lazy; cheap between frames).
     pub fn advance_sid_to(&mut self, t: u64) {
         while self.sid_cycle < t {
