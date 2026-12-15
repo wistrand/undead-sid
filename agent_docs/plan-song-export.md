@@ -2,7 +2,8 @@
 
 Export an editable Standard MIDI File of a tune's notes together with the instruments
 `sid-player` already extracts from it, so the piece can be edited in a DAW and played with
-sounds taken from the tune. Status: steps 1 to 3 built (2026-12-14), the rest planned.
+sounds taken from the tune. Status: steps 1 to 3 built, step 4
+under way, step 5 built in the plugin repository (2026-12-14), step 6 not decided.
 
 The idea is not new: converting SID tunes to MIDI dates to 1995, and other projects
 combine instrument detection with MIDI export. The aim here is one automatic,
@@ -192,7 +193,7 @@ Each step lands tested and leaves existing callers unchanged.
   cutoff, the tunes still poor after the gate, the instrument counts the release
   added. The plugin side of the table
   is step 5's.
-- [ ] 5. Plugin repository: the export package and action. Its own plan.
+- [x] 5. Plugin repository: the export package and action (2026-12-14). Its own plan.
 - [ ] 6. Multitimbral playback. Only after the user decides whether faithful single-chip
   playback is a goal. It changes the design of `sid-instrument`, where one patch and one
   program serve all three voices; see
@@ -585,6 +586,21 @@ Tested in hosts (user, 2026-12-14): exports made after these changes, opened as 
 REAPER project in REAPER on Linux and as the Live set in Ableton Live on macOS, play
 right. Commando and Comic Bakery were the tunes the faults were reported on. Windows
 and other hosts are not tried.
+
+### Two program steps off by one (2026-12-15)
+
+Found by reading, confirmed by printing the registers of the demo tune's snare.
+
+- `sid-instrument` held a program's first waveform step one tick longer than its first
+  pitch and pulse steps, so every later waveform step played at the next step's pitch:
+  the snare's second noise tick at the tone's pitch, its tone three octaves up. The
+  reconstruction check did not see it, because it plays `PatchSynth` and not the
+  instrument. All parts of a program are now read at `Voice::whole_ticks`.
+- `PatchSynth` moved a swept pulse width already in the note's first frame, so the
+  sweep ran one step ahead. Pulse error on the 50 tunes, before to after: demo tune 1.2
+  to 0.0 %, Noisy Pillars 1.3 to 0.0, Nemesis the Warlock 1.2 to 0.0, Turbo Outrun 3.4
+  to 1.6, Sanxion 3.0 to 1.2; up by 0.1 to 0.8 on five (Last Ninja 3 the most). Sound:
+  demo tune 2.75 to 2.65 dB, Myth 8.49 to 8.33, none up by more than 0.05.
 
 ## Known limits, stated up front
 

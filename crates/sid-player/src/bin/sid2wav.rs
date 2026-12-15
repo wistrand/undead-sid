@@ -10,6 +10,7 @@
 //!   --tail FRAMES   extra frames rendered after the last write, for release tails (default 50)
 //!   --raw           skip the C64 board output path (AC coupling + treble rolloff),
 //!                   which is ON by default here because the goal is something to listen to
+//!   --hiss          add the chip's noise floor at its measured level
 //!   --gain X        scale before writing (default 1.0; a peak over full scale is
 //!                   normalized to 0.9 either way, since the WAV clamp is not the chip)
 

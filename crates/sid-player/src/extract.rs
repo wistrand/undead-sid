@@ -106,14 +106,11 @@ pub fn extract(sid_bytes: &[u8], subsong: u32, secs: f64, max_patches: usize) ->
     extractor.finish()
 }
 
-/// [extract] in steps, for a caller that must not stall (a user interface, a page):
-/// [Extractor::step] until it returns 1, then [Extractor::finish]. Same result.
-/// Frames allowed beyond what the window holds at the shortest frame: a CIA-timed PSID's
-/// first frame can be shorter than that, before its rate is clamped.
-const FRAME_SLACK: u64 = 16;
 /// The most calls of a tune's own handler in one frame that are taken for its player.
 const MAX_CALLS_A_FRAME: usize = 16;
 
+/// [extract] in steps, for a caller that must not stall (a user interface, a page):
+/// [Extractor::step] until it returns 1, then [Extractor::finish]. Same result.
 pub struct Extractor {
     player: Host,
     target_cycles: u64,
@@ -149,7 +146,7 @@ impl Extractor {
             target_cycles,
             max_patches,
             played: false,
-            frames_left: target_cycles / crate::MIN_FRAME_CYCLES + FRAME_SLACK,
+            frames_left: target_cycles / crate::MIN_FRAME_CYCLES + 1,
             vs: [VState::default(); 3],
             fc: 0,
             res_filt: 0,
@@ -584,10 +581,6 @@ fn fixed_frames(notes: &[(&Note, usize)]) -> [bool; FIXED_FRAMES] {
     fixed
 }
 
-/// Classifies every note and groups the results into instruments, most used first.
-/// Returns each instrument with its note count, and for every note the index of its
-/// instrument (None for a note with no observed frame or no waveform program).
-/// What [cluster] makes of the notes. The three lists are per note, in the notes' order.
 /// A note of the song within an observed note.
 struct Part {
     /// The frame of the observed note it starts at.
@@ -650,6 +643,7 @@ fn departs(freq: &[u16], start: usize, period: usize) -> Option<usize> {
     (first >= TIED_FRAMES && freq.len() - first >= TIED_FRAMES && off * 2 >= after.len()).then_some(first)
 }
 
+/// What [cluster] makes of the notes.
 struct Clustered {
     /// The instruments, most used first, each with how many notes it played.
     ranked: Vec<(Patch, usize)>,
@@ -660,6 +654,9 @@ struct Clustered {
     tuning: i16,
 }
 
+/// Classifies every note and groups the results into instruments, most used first, each
+/// with its note count; and for every note its parts and their instruments (None for a
+/// note with no observed frame or no waveform program).
 fn cluster(notes: &[Note]) -> Result<Clustered, String> {
     let tuning = scale_tuning(notes);
     // A note is read up to where it becomes another under the same gate.

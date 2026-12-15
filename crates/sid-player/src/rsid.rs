@@ -23,7 +23,8 @@
 //!
 //! Not modeled: sprites, badlines (the CPU never loses cycles to the VIC), the
 //! time-of-day clocks, the serial port, the keyboard (reads as "nothing pressed"), and
-//! undocumented opcodes (the CPU core rejects them; the host turns that into an error).
+//! unstable undocumented opcodes (the CPU core rejects them; the host turns that into an
+//! error).
 //!
 //! Timing is per instruction: timers and the raster advance by each instruction's
 //! cycle count and interrupts are taken at instruction boundaries, so a sample write
@@ -475,7 +476,7 @@ impl RsidPlayer {
                 self.recent[self.recent_at % 16] = pc;
                 self.recent_at += 1;
                 let (cpu, bus) = (&mut self.cpu, &mut self.bus);
-                // The CPU core rejects undocumented opcodes by panicking.
+                // The CPU core rejects the unstable undocumented opcodes by panicking.
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cpu.step(bus)))
                     .map_err(|_| {
                         let op = self.bus.read(pc);

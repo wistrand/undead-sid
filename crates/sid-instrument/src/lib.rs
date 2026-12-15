@@ -29,17 +29,22 @@
 //! envelope, tuning, filter and bend stay the patch's. Fixed size and stateless, so it
 //! costs nothing the rules above forbid.
 //!
+//! A voice with [VoicePatch::ring] or [VoicePatch::sync] on is modulated by the voice
+//! before it on the chip, which then plays no notes of its own: [Patch::is_source].
+//!
 //! A caller that wants a note or a setting to land on an exact sample must end one render
 //! call there and start the next: changes take effect at the first sample of a render.
 //!
 //! A note on a silent voice starts at once (idle voices are parked, see
 //! [Instrument::targets]). A note that retriggers or steals a voice that is still
 //! sounding can start up to 33 ms late, as it does on the chip: this instrument has no
-//! look-ahead for the hard restart the old players used.
+//! look-ahead for the hard restart the old players used. With [Instrument::set_tight] on
+//! it starts at most 12 ms late, and most often at once.
 //!
 //! Note velocity is ignored: the chip has no per-voice level.
 
 use sid_core::analog::OutputPath;
+use sid_core::envelope::{rate_period, RATE_COUNTER_WRAP};
 use sid_core::filter::{MODE_BP, MODE_HP, MODE_LP};
 use sid_core::{SidRunner, PAL_CLOCK_HZ};
 
@@ -48,9 +53,10 @@ pub use sid_core::ChipModel;
 pub const VOICES: usize = 3;
 
 /// Upper bound on the register writes pending at once: a test-bit write per voice (reset),
-/// a gate-off per voice (retrigger) and every register once. [Instrument::render] enqueues
+/// a gate-off per voice (retrigger), both envelope registers of each voice
+/// ([Instrument::set_tight]) and every register once. [Instrument::render] enqueues
 /// at most this many before each stretch it clocks, and clocking a stretch consumes them.
-pub const MAX_WRITES_PER_RENDER: usize = 2 * VOICES + REGS;
+pub const MAX_WRITES_PER_RENDER: usize = 4 * VOICES + REGS;
 
 const REGS: usize = 25;
 /// Marks a register whose chip-side value is not known, so the next render writes it.
@@ -88,7 +94,6 @@ const SWEEP_DEPTH_STEP: i32 = 128;
 /// Datasheet release times per rate nibble, in milliseconds, from full level to zero.
 const RELEASE_MS: [u32; 16] = [6, 24, 48, 72, 114, 168, 204, 240, 300, 750, 1500, 2400, 3000, 9000, 15000, 24000];
 
-/// Ticks after which a release at rate `nibble` has ended, with two ticks to spare.
 /// Program ticks for every modulation tick under `patch`, in 1/256.
 fn speed_of(patch: &Patch) -> u32 {
     match patch.program.as_ref().map(|program| program.speed as u32) {
@@ -98,11 +103,13 @@ fn speed_of(patch: &Patch) -> u32 {
     }
 }
 
+/// [release_ticks] in the ticks of a program at `speed`.
 fn release_ticks_at(nibble: u8, speed: u32) -> u32 {
     // Ticks are shorter under a faster program: the release takes more of them.
     ((release_ticks(nibble) as u64 * speed as u64).div_ceil(PROGRAM_SPEED_ONE as u64)).min(u32::MAX as u64) as u32
 }
 
+/// Ticks after which a release at rate `nibble` has ended, with two ticks to spare.
 fn release_ticks(nibble: u8) -> u32 {
     RELEASE_MS[(nibble & 0x0F) as usize] * TICKS_PER_SECOND / 1000 + 2
 }
@@ -203,11 +210,16 @@ pub struct VoicePatch {
     pub release: u8,
     /// Whether this voice goes through the filter when a filter output is selected.
     pub filtered: bool,
+    /// Ring modulation and hard sync, both by the voice before this one on the chip
+    /// (1 listens to 3, 2 to 1, 3 to 2). Either makes this voice a carrier and that
+    /// voice its source ([Patch::is_source]). Ring is heard on a triangle only.
+    pub ring: bool,
+    pub sync: bool,
 }
 
 impl Default for VoicePatch {
     fn default() -> Self {
-        VoicePatch { waveform: Waveform::Pulse, tune: 0, pulse_width: 2048, attack: 1, decay: 6, sustain: 10, release: 6, filtered: true }
+        VoicePatch { waveform: Waveform::Pulse, tune: 0, pulse_width: 2048, attack: 1, decay: 6, sustain: 10, release: 6, filtered: true, ring: false, sync: false }
     }
 }
 
@@ -280,12 +292,14 @@ pub enum PitchProgram {
 /// replaces the waveform knob, the pulse width (unless [PulseProgram::Knob]) and the
 /// modulation section on every voice; envelope, tuning, filter and level stay the
 /// patch's. It is a function of the ticks since the note began, so it keeps no state.
-/// All of it runs on after the note is released, as a tune's player does.
+/// All of it runs on after the note is released, as a tune's player does. Waveform,
+/// pulse, pitch and gate step on the same ticks; the first step of each also sounds for
+/// the part of a tick between the note-on and the next tick.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Program {
     /// Control-register values (waveform, ring and sync bits; gate and test are ignored)
-    /// and how many ticks each lasts. The first lasts one tick more, the tick of the
-    /// note-on itself; the last of the first `wave_len` is held for the rest of the note.
+    /// and how many ticks each lasts. The last of the first `wave_len` is held for the
+    /// rest of the note.
     pub wave: [(u8, u8); PROGRAM_WAVE_STEPS],
     pub wave_len: u8,
     pub pulse: PulseProgram,
@@ -315,7 +329,7 @@ impl Program {
         let len = (self.wave_len as usize).clamp(1, PROGRAM_WAVE_STEPS);
         let mut start = 0u32;
         for (index, (bits, ticks)) in self.wave[..len].iter().enumerate() {
-            let lasts = (*ticks).max(1) as u32 + (index == 0) as u32;
+            let lasts = (*ticks).max(1) as u32;
             if index + 1 == len || age < start + lasts {
                 return bits & PROGRAM_CTRL_MASK;
             }
@@ -407,9 +421,56 @@ pub struct Patch {
     /// Semitones a full pitch bend moves the pitch, 0..=24.
     pub bend_range: u8,
     pub modulation: Modulation,
+    /// Where a carrier's pitch starts, in semitones from its own, -[PITCH_SWEEP_MAX] to
+    /// [PITCH_SWEEP_MAX]; it glides home over [Patch::pitch_sweep_ticks], once a note.
+    /// Its source does not move, so the interval between the two does. 0: no sweep.
+    /// Voices with neither [VoicePatch::ring] nor [VoicePatch::sync] do not sweep.
+    pub pitch_sweep: i8,
+    /// How long the sweep takes, in modulation ticks ([TICKS_PER_SECOND] a second). 0:
+    /// no sweep.
+    pub pitch_sweep_ticks: u8,
     /// A register program played by every note in place of the waveform knob and the
     /// modulation. None for a patch that is all knobs.
     pub program: Option<Program>,
+}
+
+/// The furthest [Patch::pitch_sweep] starts from the note, in semitones.
+pub const PITCH_SWEEP_MAX: i8 = 24;
+const CTRL_RING: u8 = 0x04;
+const CTRL_SYNC: u8 = 0x02;
+
+impl Patch {
+    /// Whether voice `index` is a source: the voice after it on the chip has ring or
+    /// sync on and listens to it. A source takes no note and is never gated; it runs at
+    /// its carrier's note plus its own tune. Its waveform and envelope settings are not
+    /// heard. Never with a [Program], whose control steps carry ring and sync of their
+    /// own: there the switches and the sweep are not read.
+    pub fn is_source(&self, index: usize) -> bool {
+        let carrier = &self.voices[(index + 1) % VOICES];
+        index < VOICES && self.program.is_none() && (carrier.ring || carrier.sync)
+    }
+
+    /// The voice whose note voice `index` plays: itself, or for a source the voice that
+    /// listens to it, followed on while that one is a source too.
+    fn lead(&self, index: usize) -> usize {
+        let mut lead = index;
+        for _ in 1..VOICES {
+            if !self.is_source(lead) {
+                break;
+            }
+            lead = (lead + 1) % VOICES;
+        }
+        lead
+    }
+
+    /// The sweep's offset `age` ticks into a note, in 1/256 semitone.
+    fn sweep(&self, age: u32) -> i32 {
+        let (from, ticks) = (self.pitch_sweep.clamp(-PITCH_SWEEP_MAX, PITCH_SWEEP_MAX) as i32 * 256, self.pitch_sweep_ticks as i32);
+        if age as i64 >= ticks as i64 {
+            return 0;
+        }
+        from * (ticks - age as i32) / ticks
+    }
 }
 
 impl Default for Patch {
@@ -423,6 +484,8 @@ impl Default for Patch {
             high_pass: false,
             bend_range: 2,
             modulation: Modulation::default(),
+            pitch_sweep: 0,
+            pitch_sweep_ticks: 0,
             program: None,
         }
     }
@@ -474,10 +537,6 @@ struct Voice {
     retrigger: bool,
     /// Modulation ticks since the note started.
     age: u32,
-    /// The age a [Program] reads its pitch at: `age`, also after the release. A tune's
-    /// player moves the pitch on then too: a drum gated for one tick has all its
-    /// movement after it.
-    pitch_age: u32,
     /// A note was tied on while the program's pitch table was in its slide: the slide
     /// has ended, and the note is at its own pitch under the table's last step.
     slide_over: bool,
@@ -488,8 +547,57 @@ struct Voice {
     off_age: u32,
 }
 
+impl Voice {
+    /// Whole ticks since the note started: what a [Program] (waveform, pulse, pitch and
+    /// gate alike) and the pitch sweep are read at. The tick clock runs freely, so a note
+    /// starts part way through a tick; that part is not counted, or a step one tick long
+    /// could last no time at all. Runs on after the release: a tune's drum gated for one
+    /// tick has all its movement after it.
+    fn whole_ticks(&self) -> u32 {
+        self.age.saturating_sub(1)
+    }
+}
+
+/// What a voice waits for with [Instrument::set_tight] on: the chip cycle at which its
+/// envelope's rate counter is back at zero.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Wait {
+    No,
+    /// To raise the gate. The voice's registers are left as they are until then.
+    Start(u64),
+    /// To clear the gate. The envelope registers are left as they are until then.
+    Stop(u64),
+    /// To park an idle voice ([Instrument::targets]).
+    Park(u64),
+}
+
+/// A voice's gate as [Instrument::set_tight] times it. Sample counts are [Chip::samples].
+#[derive(Clone, Copy, Debug)]
+struct Timing {
+    wait: Wait,
+    /// The sample the note under way was asked for at, and the one its gate rose at.
+    asked: u64,
+    started: u64,
+    /// The first sample at which its gate was to be down again.
+    ended: Option<u64>,
+    /// The gate is up, or still to rise, past what [Voice::held] says: the note started
+    /// late and keeps its length. Its envelope is still the held note's.
+    late: bool,
+}
+
+impl Timing {
+    const IDLE: Timing = Timing { wait: Wait::No, asked: 0, started: 0, ended: None, late: false };
+
+    /// Forgets a note that has not started, and what a late one is owed.
+    fn cancel(&mut self) {
+        *self = Timing::IDLE;
+    }
+}
+
 struct Chip {
     runner: SidRunner,
+    /// Samples rendered: the runner has reached the cycle [cycle_at] gives for them.
+    samples: u64,
     /// The last value written to each register, or [UNKNOWN].
     written: [u16; REGS],
 }
@@ -504,6 +612,7 @@ impl Chip {
         // the position catches up.
         let mut scratch = [0.0f32; 256];
         let mut remaining = (sample_rate / SETTLE_DIVISOR * SETTLE_MULTIPLIER) as usize;
+        let samples = remaining as u64;
         while remaining > 0 {
             let n = remaining.min(scratch.len());
             runner.process(&mut scratch[..n]);
@@ -511,7 +620,13 @@ impl Chip {
         }
         let mut written = [UNKNOWN; REGS];
         written[0x18] = MASTER_VOLUME as u16;
-        Chip { runner, written }
+        Chip { runner, samples, written }
+    }
+
+    /// The sample whose rendering clocks chip cycle `cycle`: a write for that cycle
+    /// is enqueued before it, however the caller splits its blocks.
+    fn sample_of(&self, cycle: u64) -> u64 {
+        cycle * self.runner.sample_rate() as u64 / PAL_CLOCK_HZ as u64
     }
 }
 
@@ -524,6 +639,12 @@ pub struct Instrument {
     patch: Patch,
     voices: [Voice; VOICES],
     note_ons: u64,
+    /// [Instrument::set_tight], and each voice's gate under it.
+    tight: bool,
+    timing: [Timing; VOICES],
+    /// The sample ([Chip::samples]) at which a voice's wait ends, the first of them;
+    /// u64::MAX when nothing waits.
+    due: u64,
     /// Zero the envelopes and oscillators with the test bit on the next render.
     reset: bool,
     level: f32,
@@ -554,8 +675,11 @@ impl Instrument {
             active: chip_index(model),
             output: OutputPath::c64(sample_rate as f64),
             patch: Patch::default(),
-            voices: [Voice { note: 60, held: false, order: 0, retrigger: false, age: 0, pitch_age: 0, slide_over: false, release_left: 0, off_age: 0 }; VOICES],
+            voices: [Voice { note: 60, held: false, order: 0, retrigger: false, age: 0, slide_over: false, release_left: 0, off_age: 0 }; VOICES],
             note_ons: 0,
+            tight: false,
+            timing: [Timing::IDLE; VOICES],
+            due: u64::MAX,
             reset: false,
             level: 1.0,
             level_target: 1.0,
@@ -584,14 +708,47 @@ impl Instrument {
             // every register and clear its stale envelopes.
             self.chips[index].written = [UNKNOWN; REGS];
             self.reset = true;
+            // Held notes start again on the new chip; a released one still owed a start
+            // or the rest of its length is dropped.
+            self.timing = [Timing::IDLE; VOICES];
         }
+    }
+
+    /// Times gate writes so that envelopes start and end on time. Off by default. May be
+    /// called while notes sound: a held note still waiting starts at once, as it would
+    /// have with this off; a released one still waiting is dropped.
+    ///
+    /// The chip's envelope steps when a free-running counter equals the period of the
+    /// rate in force, and the gate does not reset that counter: a note on a voice that is
+    /// still sounding finds it past its attack's period most of the time and waits about
+    /// 33 ms for it to wrap (sid-core's envelope module). With this on, a gate edge that
+    /// would be caught so is held back until the counter is at zero, with the rate set so
+    /// that it gets there soonest: 12 ms at most, most often under 1 ms. Until then the
+    /// old sound goes on. A note that starts late ends as much later, so it keeps its
+    /// length; modulation and programs still count from the note-on.
+    ///
+    /// Where a [Program] clears the gate itself or cuts the envelope, the note's end is
+    /// the tune's own register timing, and only the start is timed.
+    pub fn set_tight(&mut self, tight: bool) {
+        if self.tight && !tight {
+            for (voice, timing) in self.voices.iter_mut().zip(&mut self.timing) {
+                voice.retrigger |= voice.held && matches!(timing.wait, Wait::Start(_));
+                timing.cancel();
+            }
+        }
+        self.tight = tight;
+    }
+
+    pub fn tight(&self) -> bool {
+        self.tight
     }
 
     pub fn patch(&self) -> &Patch {
         &self.patch
     }
 
-    /// Takes effect at the next rendered sample, on sounding notes too.
+    /// Takes effect at the next rendered sample, on sounding notes too. A voice the patch
+    /// makes a source releases the note it holds.
     pub fn set_patch(&mut self, patch: &Patch) {
         let (was, speed) = (speed_of(&self.patch), speed_of(patch));
         for (voice, (old, new)) in self.voices.iter_mut().zip(self.patch.voices.iter().zip(&patch.voices)) {
@@ -602,6 +759,18 @@ impl Instrument {
             }
         }
         self.patch = *patch;
+        // A voice that has become a source lets go of its note.
+        for index in 0..VOICES {
+            if self.patch.is_source(index) {
+                // Nor does it start one that was waiting.
+                self.timing[index].cancel();
+            }
+            if self.voices[index].held && self.patch.is_source(index) {
+                self.voices[index].held = false;
+                self.voices[index].off_age = 0;
+                self.voices[index].release_left = release_ticks_at(self.patch.voices[index].release, speed);
+            }
+        }
         // A program with shorter ticks does not wait out the longer one under way.
         self.to_tick = self.to_tick.min(self.tick_samples());
         self.set_pitch_bend(self.bend_position);
@@ -624,25 +793,33 @@ impl Instrument {
         (self.samples_per_tick as u64 * PROGRAM_SPEED_ONE as u64 / speed_of(&self.patch) as u64).max(1) as u32
     }
 
+    /// Whether voice `index` can take a note: every voice but a source
+    /// ([Patch::is_source]).
+    pub fn takes_notes(&self, index: usize) -> bool {
+        index < VOICES && !self.patch.is_source(index)
+    }
+
+    /// How many voices can take a note under the patch in use, 0 to [VOICES].
+    pub fn note_voices(&self) -> usize {
+        (0..VOICES).filter(|&index| self.takes_notes(index)).count()
+    }
+
     /// Starts a note. Voice choice, in order: the voice already holding this note; the
     /// lowest-numbered voice with no held note; the voice whose note has been held longest.
+    /// A source is never chosen; with every voice a source the note is not played.
     pub fn note_on(&mut self, note: u8) {
-        let index = self
+        let free = |i: usize| self.takes_notes(i);
+        let Some(index) = self
             .voices
             .iter()
             .position(|v| v.held && v.note == note)
-            .or_else(|| self.voices.iter().position(|v| !v.held))
-            .unwrap_or_else(|| {
-                let mut oldest = 0;
-                for i in 1..VOICES {
-                    if self.voices[i].order < self.voices[oldest].order {
-                        oldest = i;
-                    }
-                }
-                oldest
-            });
+            .or_else(|| (0..VOICES).find(|&i| free(i) && !self.voices[i].held))
+            .or_else(|| (0..VOICES).filter(|&i| free(i)).min_by_key(|&i| self.voices[i].order))
+        else {
+            return;
+        };
         self.note_ons += 1;
-        self.voices[index] = Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0, pitch_age: 0, slide_over: false, release_left: 0, off_age: 0 };
+        self.voices[index] = Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0, slide_over: false, release_left: 0, off_age: 0 };
     }
 
     /// Ties `note` to the held note `from`: the voice holding `from` moves to `note` with
@@ -657,7 +834,7 @@ impl Instrument {
             self.note_on(note);
             return;
         };
-        let sliding = matches!(self.patch.program, Some(Program { pitch: PitchProgram::Table { len, end: TableEnd::Slide { .. }, .. }, .. }) if self.voices[index].pitch_age >= len as u32);
+        let sliding = matches!(self.patch.program, Some(Program { pitch: PitchProgram::Table { len, end: TableEnd::Slide { .. }, .. }, .. }) if self.voices[index].whole_ticks() >= len as u32);
         self.note_ons += 1;
         let voice = &mut self.voices[index];
         voice.note = note;
@@ -678,8 +855,12 @@ impl Instrument {
         }
     }
 
-    /// Releases every voice; envelopes run their release.
+    /// Releases every voice; envelopes run their release. A note still waiting to start
+    /// ([Instrument::set_tight]) is dropped.
     pub fn all_notes_off(&mut self) {
+        for timing in &mut self.timing {
+            timing.cancel();
+        }
         let speed = speed_of(&self.patch);
         for (voice, patch) in self.voices.iter_mut().zip(&self.patch.voices) {
             if voice.held {
@@ -711,6 +892,19 @@ impl Instrument {
         self.chips[self.active].runner.sid().envelope(index)
     }
 
+    /// The two envelope registers of voice `index`. `late`: its gate is still owed the
+    /// rest of a note ([Timing::late]), which counts as held.
+    fn envelope_registers(&self, index: usize, late: bool) -> [u8; 2] {
+        let (voice, patch) = (&self.voices[index], &self.patch.voices[index]);
+        let held = voice.held || late;
+        // The program's cut takes the envelope over from the patch.
+        if let Some((_, value)) = self.patch.program.as_ref().and_then(|program| program.cut).filter(|&(ticks, _)| !held && voice.off_age >= ticks as u32) {
+            return value.to_be_bytes();
+        }
+        let release = if held || voice.release_left > 0 { patch.release & 0x0F } else { 0 };
+        [(patch.attack & 0x0F) << 4 | (patch.decay & 0x0F), (patch.sustain & 0x0F) << 4 | release]
+    }
+
     /// The registers the patch and the held notes call for.
     ///
     /// A voice with no note and no release still running is parked: its release rate is
@@ -725,11 +919,15 @@ impl Instrument {
         let mut routing = 0;
         for (i, (voice, patch)) in self.voices.iter().zip(&self.patch.voices).enumerate() {
             let base = i * 7;
-            let mut pitch = (voice.note as i32 + patch.tune as i32) * 256 + self.bend;
+            // A source plays its carrier's note, with that note's arpeggio and vibrato.
+            let source = self.patch.is_source(i);
+            let lead = &self.voices[self.patch.lead(i)];
+            let mut pitch = (lead.note as i32 + patch.tune as i32) * 256 + self.bend;
             if let Some(program) = &self.patch.program {
                 // The program is the modulation: the knobs for it are not read.
-                let freq = program.freq(pitch, voice.pitch_age, !voice.slide_over);
-                let width = program.width(voice.age).unwrap_or((patch.pulse_width & 0x0FFF) as i32) as u16;
+                let age = voice.whole_ticks();
+                let freq = program.freq(pitch, age, !voice.slide_over);
+                let width = program.width(age).unwrap_or((patch.pulse_width & 0x0FFF) as i32) as u16;
                 if patch.filtered {
                     routing |= 1 << i;
                 }
@@ -737,28 +935,26 @@ impl Instrument {
                 regs[base + 1] = (freq >> 8) as u8;
                 regs[base + 2] = width as u8;
                 regs[base + 3] = (width >> 8) as u8;
-                let gated = voice.held && (program.gate_ticks == 0 || voice.age <= program.gate_ticks as u32);
-                regs[base + 4] = program.control(voice.age) | if gated { CTRL_GATE } else { 0 };
-                regs[base + 5] = (patch.attack & 0x0F) << 4 | (patch.decay & 0x0F);
-                regs[base + 6] = (patch.sustain & 0x0F) << 4 | if voice.held || voice.release_left > 0 { patch.release & 0x0F } else { 0 };
-                // The program's cut takes the envelope over from the patch.
-                if let Some((ticks, value)) = program.cut.filter(|&(ticks, _)| !voice.held && voice.off_age >= ticks as u32) {
-                    let _ = ticks;
-                    regs[base + 5] = (value >> 8) as u8;
-                    regs[base + 6] = value as u8;
-                }
+                let gated = voice.held && (program.gate_ticks == 0 || age < program.gate_ticks as u32);
+                regs[base + 4] = program.control(age) | if gated { CTRL_GATE } else { 0 };
+                [regs[base + 5], regs[base + 6]] = self.envelope_registers(i, self.timing[i].late);
                 continue;
             }
             let steps = modulation.arp.steps();
             if !steps.is_empty() {
                 let speed = modulation.arp_speed.clamp(1, 16) as u32;
-                pitch += steps[(voice.age / speed) as usize % steps.len()] * 256;
+                pitch += steps[(lead.age / speed) as usize % steps.len()] * 256;
             }
             let (rate, depth) = ((modulation.vibrato_rate & 0x0F) as u32, (modulation.vibrato_depth & 0x0F) as i32);
             let delay = (modulation.vibrato_delay & 0x0F) as u32 * VIBRATO_DELAY_TICKS;
-            if rate != 0 && depth != 0 && voice.age >= delay {
-                let phase = (voice.age - delay).wrapping_mul(rate * VIBRATO_PHASE_STEP);
+            if rate != 0 && depth != 0 && lead.age >= delay {
+                let phase = (lead.age - delay).wrapping_mul(rate * VIBRATO_PHASE_STEP);
                 pitch += triangle(phase) * depth * VIBRATO_DEPTH_STEP / 32768;
+            }
+            // The carrier alone sweeps: the interval to its source is what moves.
+            let modulated = if patch.ring { CTRL_RING } else { 0 } | if patch.sync { CTRL_SYNC } else { 0 };
+            if modulated != 0 && !source {
+                pitch += self.patch.sweep(voice.whole_ticks());
             }
             let freq = freq_register_fine(pitch);
             let mut width = (patch.pulse_width & 0x0FFF) as i32;
@@ -775,9 +971,8 @@ impl Instrument {
             regs[base + 1] = (freq >> 8) as u8;
             regs[base + 2] = width as u8;
             regs[base + 3] = (width >> 8) as u8;
-            regs[base + 4] = patch.waveform.bits() | if voice.held { CTRL_GATE } else { 0 };
-            regs[base + 5] = (patch.attack & 0x0F) << 4 | (patch.decay & 0x0F);
-            regs[base + 6] = (patch.sustain & 0x0F) << 4 | if voice.held || voice.release_left > 0 { patch.release & 0x0F } else { 0 };
+            regs[base + 4] = patch.waveform.bits() | modulated | if voice.held && !source { CTRL_GATE } else { 0 };
+            [regs[base + 5], regs[base + 6]] = self.envelope_registers(i, self.timing[i].late);
         }
         let cutoff = self.patch.cutoff & 0x07FF;
         let mut mode = 0;
@@ -817,6 +1012,11 @@ impl Instrument {
             }
             at += TEST_CYCLES;
         }
+        if self.tight {
+            return writes + self.flush_tight(targets, at);
+        }
+        self.due = u64::MAX;
+        let chip = &mut self.chips[self.active];
 
         for (addr, &value) in targets.iter().enumerate() {
             if addr < VOICES * 7 && addr % 7 == 4 {
@@ -840,6 +1040,229 @@ impl Instrument {
         writes
     }
 
+    /// The rest of [Self::flush] with [Self::set_tight] on: writes due at cycle `at`, and
+    /// those that waited for a cycle within the next sample.
+    fn flush_tight(&mut self, mut targets: [u8; REGS], at: u64) -> usize {
+        /// What is written of a voice in this flush, and when.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Now {
+            /// Every register, at `at`.
+            All,
+            /// Every register at this cycle, with the gate raised anew.
+            Start(u64),
+            /// The gate stays up and the envelope registers as they are.
+            Gated,
+            /// The control and envelope registers at this cycle, the others at `at`.
+            Stop(u64),
+            /// The envelope registers stay as they are.
+            Idle,
+            /// Nothing: the note's registers wait with its gate.
+            Nothing,
+        }
+        let now = self.chips[self.active].samples;
+        let mut acts = [Now::All; VOICES];
+        // Rates to count to zero at, set at `at` when a wait begins.
+        let mut hurry = [None; VOICES];
+        for i in 0..VOICES {
+            let chip = &self.chips[self.active];
+            let base = i * 7;
+            let control = chip.written[base + 4];
+            let up = control != UNKNOWN && control as u8 & CTRL_GATE != 0;
+            let gate = targets[base + 4] & CTRL_GATE != 0;
+            let counter = chip.runner.sid().envelope_rate_counter(i).wrapping_add((at - chip.runner.cycle()) as u16) & (RATE_COUNTER_WRAP - 1);
+            // When the counter is next at zero, and the rate that gets it there.
+            let soonest = || match (0..16u8).find(|&rate| rate_period(rate) > counter) {
+                Some(rate) => (at + (rate_period(rate) - counter) as u64, Some(rate)),
+                None => (at + (RATE_COUNTER_WRAP - counter) as u64, None),
+            };
+            let due = |cycle: u64| chip.sample_of(cycle) <= now;
+            let voice = &mut self.voices[i];
+            let timing = &mut self.timing[i];
+            let again = std::mem::take(&mut voice.retrigger);
+
+            if matches!(timing.wait, Wait::Start(_)) {
+                if again && !gate {
+                    // Replaced by a note that was over before it was rendered.
+                    timing.cancel();
+                } else if again {
+                    (timing.asked, timing.ended) = (now, None);
+                } else if !gate && timing.ended.is_none() {
+                    timing.ended = Some(now);
+                }
+            } else if gate && (again || !up) {
+                *timing = Timing { asked: now, ..Timing::IDLE };
+                if counter < rate_period(targets[base + 5] >> 4) {
+                    timing.wait = Wait::Start(at);
+                } else {
+                    let (cycle, rate) = soonest();
+                    timing.wait = Wait::Start(cycle);
+                    hurry[i] = rate;
+                }
+            } else if gate {
+                // Held, or held again by a change of program: nothing is owed.
+                if timing.ended.is_some() || timing.wait != Wait::No {
+                    (timing.wait, timing.ended) = (Wait::No, None);
+                }
+            } else if up && timing.wait == Wait::No {
+                if again {
+                    timing.cancel();
+                }
+                let ended = *timing.ended.get_or_insert(now);
+                let program = self.patch.program.as_ref();
+                // A program's own end keeps its tick, unless the note had not started.
+                let shift = if voice.held && ended >= timing.started { 0 } else { timing.started - timing.asked };
+                let own = program.is_some_and(|program| program.gate_ticks != 0 || program.cut.is_some());
+                if now < ended + shift {
+                    acts[i] = Now::Gated;
+                } else if own || counter < rate_period(targets[base + 6]) {
+                    acts[i] = Now::Stop(at);
+                } else {
+                    let (cycle, rate) = soonest();
+                    timing.wait = Wait::Stop(cycle);
+                    hurry[i] = rate;
+                }
+            } else if !up && timing.wait == Wait::No {
+                let program_cut = self.patch.program.as_ref().is_some_and(|program| program.cut.is_some());
+                let rate = chip.written[base + 6];
+                let parks = !voice.held && voice.release_left == 0 && !program_cut && rate != UNKNOWN && rate & 0x0F != 0 && targets[base + 6] & 0x0F == 0;
+                if parks && counter >= rate_period(0) {
+                    let (cycle, rate) = soonest();
+                    timing.wait = Wait::Park(cycle);
+                    hurry[i] = rate;
+                }
+            }
+
+            match timing.wait {
+                Wait::No => {}
+                Wait::Start(cycle) if due(cycle) => {
+                    timing.started = now;
+                    timing.wait = Wait::No;
+                    acts[i] = Now::Start(cycle);
+                }
+                Wait::Start(_) => acts[i] = Now::Nothing,
+                Wait::Stop(cycle) if due(cycle) => {
+                    timing.wait = Wait::No;
+                    acts[i] = Now::Stop(cycle);
+                }
+                Wait::Stop(_) => acts[i] = Now::Gated,
+                Wait::Park(cycle) if due(cycle) => {
+                    timing.wait = Wait::No;
+                    acts[i] = Now::Stop(cycle);
+                }
+                Wait::Park(_) => acts[i] = Now::Idle,
+            }
+            if matches!(acts[i], Now::Stop(_)) {
+                *timing = Timing::IDLE;
+            }
+            // Until its gate falls a late note's envelope is the held note's, and after
+            // that the release counts ([Self::render]).
+            timing.late = match acts[i] {
+                Now::Nothing | Now::Gated => true,
+                Now::Start(_) => !gate || timing.started > timing.asked,
+                _ => false,
+            };
+            let late = timing.late;
+            [targets[base + 5], targets[base + 6]] = self.envelope_registers(i, late);
+        }
+
+        // The flush after which something falls due, for [Self::render] to stop at.
+        self.due = u64::MAX;
+        for (i, timing) in self.timing.iter().enumerate() {
+            let sample = match timing.wait {
+                Wait::Start(cycle) | Wait::Stop(cycle) | Wait::Park(cycle) => self.chips[self.active].sample_of(cycle),
+                // Owed the rest of its length.
+                Wait::No if acts[i] == Now::Gated => timing.ended.unwrap_or(now) + timing.started - timing.asked,
+                // Over before it started: its end is looked at from the next sample on.
+                Wait::No if matches!(acts[i], Now::Start(_)) && timing.ended.is_some() => now + 1,
+                Wait::No => continue,
+            };
+            self.due = self.due.min(sample);
+        }
+
+        let mut writes = 0;
+        let Chip { runner, written, .. } = &mut self.chips[self.active];
+        let mut write = |written: &mut [u16; REGS], addr: usize, value: u8, cycle: u64| {
+            if written[addr] != value as u16 {
+                runner.enqueue(cycle, addr as u8, value);
+                written[addr] = value as u16;
+                writes += 1;
+            }
+        };
+        for i in 0..VOICES {
+            let base = i * 7;
+            let control = targets[base + 4];
+            if let Some(rate) = hurry[i] {
+                // The same rate for whichever phase the envelope is in. The sustain level
+                // stays the one it has, or a held note would move.
+                let level = if written[base + 6] == UNKNOWN { targets[base + 6] } else { written[base + 6] as u8 } & 0xF0;
+                write(written, base + 5, rate << 4 | rate, at);
+                write(written, base + 6, level | rate, at);
+            }
+            let fresh = written[base + 4] == UNKNOWN || written[base + 4] as u8 & CTRL_TEST != 0;
+            let cycle = match acts[i] {
+                // After a reset there is no old sound to leave alone, and the test bit
+                // has to go or the counter never gets to zero.
+                Now::Nothing if fresh => {
+                    for addr in base..base + 4 {
+                        write(written, addr, targets[addr], at);
+                    }
+                    write(written, base + 4, control & !CTRL_GATE, at);
+                    continue;
+                }
+                Now::Nothing => continue,
+                Now::Start(cycle) => cycle,
+                _ => at,
+            };
+            // A source moves with the note it follows, not ahead of it.
+            let lead = if fresh { Now::All } else { acts[self.patch.lead(i)] };
+            let moves = match lead {
+                Now::Nothing => None,
+                Now::Start(lead) => Some(lead.max(cycle)),
+                _ => Some(cycle),
+            };
+            if let Some(cycle) = moves {
+                write(written, base, targets[base], cycle);
+                write(written, base + 1, targets[base + 1], cycle);
+            }
+            write(written, base + 2, targets[base + 2], cycle);
+            write(written, base + 3, targets[base + 3], cycle);
+            let envelope = match acts[i] {
+                Now::Start(_) => {
+                    if written[base + 4] != UNKNOWN && written[base + 4] as u8 & CTRL_GATE != 0 {
+                        // The envelope restarts on a gate edge, as in [Self::flush].
+                        write(written, base + 4, control & !CTRL_GATE, cycle);
+                    }
+                    write(written, base + 4, control | CTRL_GATE, cycle);
+                    Some(cycle)
+                }
+                Now::Gated => {
+                    write(written, base + 4, control | CTRL_GATE, at);
+                    None
+                }
+                Now::Stop(cycle) => {
+                    write(written, base + 4, control, cycle);
+                    Some(cycle)
+                }
+                Now::Idle => {
+                    write(written, base + 4, control, at);
+                    None
+                }
+                _ => {
+                    write(written, base + 4, control, at);
+                    Some(at)
+                }
+            };
+            if let Some(cycle) = envelope {
+                write(written, base + 5, targets[base + 5], cycle);
+                write(written, base + 6, targets[base + 6], cycle);
+            }
+        }
+        for addr in VOICES * 7..REGS {
+            write(written, addr, targets[addr], at);
+        }
+        writes
+    }
+
     /// Renders the next `out.len()` mono samples. Changes made since the last call take
     /// effect at the first of them.
     pub fn render(&mut self, out: &mut [f32]) {
@@ -849,18 +1272,22 @@ impl Instrument {
         while done < out.len() {
             if self.to_tick == 0 {
                 self.to_tick = self.tick_samples();
-                for voice in &mut self.voices {
+                for (voice, timing) in self.voices.iter_mut().zip(&self.timing) {
                     voice.age = voice.age.saturating_add(1);
-                    if !voice.held {
+                    if !voice.held && !timing.late {
                         voice.release_left = voice.release_left.saturating_sub(1);
                         voice.off_age = voice.off_age.saturating_add(1);
                     }
-                    voice.pitch_age = voice.age;
                 }
             }
-            let n = (out.len() - done).min(self.to_tick as usize);
             self.flush();
-            self.chips[self.active].runner.process(&mut out[done..done + n]);
+            let chip = &mut self.chips[self.active];
+            // And where a held-back gate is due, so that it is written from what is
+            // wanted then ([Self::set_tight]).
+            let due = self.due.saturating_sub(chip.samples).max(1);
+            let n = ((out.len() - done).min(self.to_tick as usize) as u64).min(due) as usize;
+            chip.runner.process(&mut out[done..done + n]);
+            chip.samples += n as u64;
             self.to_tick -= n as u32;
             done += n;
         }
@@ -993,7 +1420,7 @@ mod tests {
         render(&mut instrument, 64);
         let mut patch = Patch::default();
         for voice in &mut patch.voices {
-            *voice = VoicePatch { waveform: Waveform::Saw, tune: 7, pulse_width: 100, attack: 9, decay: 9, sustain: 3, release: 9, filtered: true };
+            *voice = VoicePatch { waveform: Waveform::Saw, tune: 7, pulse_width: 100, attack: 9, decay: 9, sustain: 3, release: 9, filtered: true, ring: false, sync: false };
         }
         patch.cutoff = 2047;
         patch.resonance = 15;
@@ -1012,7 +1439,7 @@ mod tests {
         // The other worst case: every voice retriggers while its gate is up, and every
         // other register changes.
         for voice in &mut patch.voices {
-            *voice = VoicePatch { waveform: Waveform::Triangle, tune: -5, pulse_width: 900, attack: 2, decay: 2, sustain: 9, release: 2, filtered: false };
+            *voice = VoicePatch { waveform: Waveform::Triangle, tune: -5, pulse_width: 900, attack: 2, decay: 2, sustain: 9, release: 2, filtered: false, ring: false, sync: false };
         }
         patch.cutoff = 5;
         patch.resonance = 1;
@@ -1177,7 +1604,9 @@ mod tests {
     fn program_pitch_table_steps_then_holds_loops_or_slides() {
         let freqs = |pitch: PitchProgram, ticks: std::ops::Range<u32>| -> Vec<u16> {
             let patch = with_program(program(&[(0x41, 1)], PulseProgram::Knob, pitch));
-            ticks.map(|tick| freq_of(&registers_after(&patch, tick, 0))).collect()
+            // The first step sounds for the note-on's part of a tick and one whole one.
+            assert_eq!(registers_after(&patch, 0, 0), registers_after(&patch, 1, 0));
+            ticks.map(|tick| freq_of(&registers_after(&patch, tick + 1, 0))).collect()
         };
         let note = freq_register;
         // A step a tick, one of them a register value whatever the note, then held.
@@ -1195,7 +1624,7 @@ mod tests {
         // Bend moves a step that follows the note, not one that is a register value.
         let patch = with_program(program(&[(0x41, 1)], PulseProgram::Knob, held));
         assert_ne!(freq_of(&registers_after(&patch, 0, 8191)), note(69));
-        assert_eq!(freq_of(&registers_after(&patch, 1, 8191)), 0x1234);
+        assert_eq!(freq_of(&registers_after(&patch, 2, 8191)), 0x1234);
     }
 
     #[test]
@@ -1211,7 +1640,7 @@ mod tests {
         // semitones up with the vibrato where it was.
         let after = instrument.targets();
         assert_eq!((after[4], width_of(&after), &after[7..]), (before[4], width_of(&before), &before[7..]));
-        assert_eq!(freq_of(&after), freq_register_fine(64 * 256 + vibrato.pitch(5)));
+        assert_eq!(freq_of(&after), freq_register_fine(64 * 256 + vibrato.pitch(4)));
         // Nothing but the two frequency bytes is written: no gate-off, no restart.
         instrument.flush();
         let written: Vec<usize> = (0..REGS).filter(|&reg| before[reg] != after[reg]).collect();
@@ -1234,7 +1663,7 @@ mod tests {
         instrument.set_patch(&with_program(slide));
         instrument.note_on(60);
         render(&mut instrument, (3 * RATE / TICKS_PER_SECOND) as usize + 1);
-        assert_eq!(freq_of(&instrument.targets()), freq_register(60) + 15);
+        assert_eq!(freq_of(&instrument.targets()), freq_register(60) + 10);
         instrument.note_on_tied(62, 60);
         assert_eq!(freq_of(&instrument.targets()), freq_register(62));
         render(&mut instrument, (3 * RATE / TICKS_PER_SECOND) as usize);
@@ -1243,18 +1672,18 @@ mod tests {
         instrument.note_off(62);
         instrument.note_on(60);
         render(&mut instrument, (2 * RATE / TICKS_PER_SECOND) as usize + 1);
-        assert_eq!(freq_of(&instrument.targets()), freq_register(60) + 10);
+        assert_eq!(freq_of(&instrument.targets()), freq_register(60) + 5);
     }
 
     #[test]
     fn program_speed_shortens_the_tick() {
         let steps: Vec<PitchStep> = (0..12).map(|semitone| PitchStep::Offset(semitone * 256)).collect();
         let mut fast = program(&[(0x41, 1)], PulseProgram::Sweep { start: 0x100, delta: 16 }, table(&steps, TableEnd::Hold));
-        // Twice as fast: after two ticks' time the program is four steps in, and the
-        // steps between were played, not skipped.
+        // Twice as fast: after two ticks' time four have passed and the program is
+        // three steps in, and the steps between were played, not skipped.
         fast.speed = 2 * PROGRAM_SPEED_ONE;
         let regs = registers_after(&with_program(fast), 2, 0);
-        assert_eq!((freq_of(&regs), width_of(&regs)), (freq_register(73), 0x100 + 4 * 16));
+        assert_eq!((freq_of(&regs), width_of(&regs)), (freq_register(72), 0x100 + 3 * 16));
         let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
         instrument.set_patch(&with_program(fast));
         instrument.note_on(69);
@@ -1265,7 +1694,7 @@ mod tests {
             seen.push(freq_of(&instrument.targets()));
             render(&mut instrument, (RATE / TICKS_PER_SECOND / 2) as usize);
         }
-        assert_eq!(seen, [freq_register(69), freq_register(70), freq_register(71), freq_register(72)]);
+        assert_eq!(seen, [freq_register(69), freq_register(69), freq_register(70), freq_register(71)]);
         // The release is as long in time as it was: twice the ticks.
         instrument.note_off(69);
         assert_eq!(instrument.voices[0].release_left, 2 * release_ticks(Patch::default().voices[0].release));
@@ -1295,11 +1724,23 @@ mod tests {
     }
 
     #[test]
+    fn a_programs_waveform_pulse_and_pitch_step_together() {
+        // A snare: noise, a tone for one tick, noise again, each at its own pitch.
+        let pitch = table(&[PitchStep::Offset(40 * 256), PitchStep::Offset(0), PitchStep::Offset(36 * 256), PitchStep::Offset(34 * 256)], TableEnd::Hold);
+        let mut snare = program(&[(0x81, 1), (0x41, 1), (0x81, 2)], PulseProgram::Sweep { start: 0x100, delta: 16 }, pitch);
+        snare.gate_ticks = 2;
+        let patch = with_program(snare);
+        let steps: Vec<(u8, u16, u16)> = (0..5).map(|tick| registers_after(&patch, tick, 0)).map(|regs| (regs[4], freq_of(&regs), width_of(&regs))).collect();
+        let note = freq_register;
+        assert_eq!(steps, [(0x81, note(109), 0x100), (0x81, note(109), 0x100), (0x41, note(69), 0x110), (0x80, note(105), 0x120), (0x80, note(103), 0x130)]);
+    }
+
+    #[test]
     fn program_pulse_width_is_fixed_swept_or_swung() {
         let wave = [(0x41, 1)];
         let widths = |pulse: PulseProgram, ticks: std::ops::Range<u32>| -> Vec<u16> {
             let patch = with_program(program(&wave, pulse, PitchProgram::Steady));
-            ticks.map(|tick| width_of(&registers_after(&patch, tick, 0))).collect()
+            ticks.map(|tick| width_of(&registers_after(&patch, tick + 1, 0))).collect()
         };
         assert_eq!(widths(PulseProgram::Knob, 0..2), [2048, 2048]);
         assert_eq!(widths(PulseProgram::Fixed(0x123), 0..2), [0x123, 0x123]);
@@ -1320,7 +1761,9 @@ mod tests {
         let wave = [(0x41, 1)];
         let freqs = |pitch: PitchProgram, ticks: std::ops::Range<u32>| -> Vec<u16> {
             let patch = with_program(program(&wave, PulseProgram::Knob, pitch));
-            ticks.map(|tick| freq_of(&registers_after(&patch, tick, 0))).collect()
+            // The first step sounds for the note-on's part of a tick and one whole one.
+            assert_eq!(registers_after(&patch, 0, 0), registers_after(&patch, 1, 0));
+            ticks.map(|tick| freq_of(&registers_after(&patch, tick + 1, 0))).collect()
         };
         let note = freq_register;
         assert_eq!(freqs(PitchProgram::Steady, 0..2), [note(69), note(69)]);
@@ -1399,8 +1842,8 @@ mod tests {
         let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
         instrument.set_patch(&patch);
         instrument.note_on(69);
-        // Two ticks in: the arpeggio is on its upper note.
-        render(&mut instrument, 2 * per_tick + 1);
+        // Two steps in: the arpeggio is on its upper note.
+        render(&mut instrument, 3 * per_tick + 1);
         let held = instrument.targets();
         assert_eq!((freq_of(&held), width_of(&held), held[4]), (freq_register(81), 1200, 0x11));
         instrument.note_off(69);
@@ -1517,5 +1960,460 @@ mod tests {
         render(&mut instrument, 4800);
         instrument.reset();
         assert_eq!(instrument.targets()[6] & 0x0F, 0);
+    }
+    /// A patch whose voice 1 is a carrier, so voice 3 is its source.
+    fn carrier_patch(ring: bool, sync: bool) -> Patch {
+        let mut patch = Patch::default();
+        patch.voices[0].ring = ring;
+        patch.voices[0].sync = sync;
+        patch
+    }
+
+    fn voice_freq(regs: &[u8; REGS], voice: usize) -> u16 {
+        u16::from_le_bytes([regs[voice * 7], regs[voice * 7 + 1]])
+    }
+
+    #[test]
+    fn ring_and_sync_are_control_bits_of_the_carrier() {
+        for (ring, sync, bits) in [(false, false, 0), (true, false, CTRL_RING), (false, true, CTRL_SYNC), (true, true, CTRL_RING | CTRL_SYNC)] {
+            let regs = registers_after(&carrier_patch(ring, sync), 0, 0);
+            assert_eq!(regs[4], Waveform::Pulse.bits() | CTRL_GATE | bits);
+            assert_eq!([regs[11], regs[18]], [Waveform::Pulse.bits(); 2], "the other voices");
+        }
+    }
+
+    #[test]
+    fn a_source_takes_no_note_and_is_never_gated() {
+        let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+        assert_eq!(instrument.note_voices(), 3);
+        for note in [60, 64, 67] {
+            instrument.note_on(note);
+        }
+        render(&mut instrument, 64);
+        // Turning the switch on takes the source's note from it.
+        instrument.set_patch(&carrier_patch(false, true));
+        assert_eq!([0, 1, 2].map(|i| instrument.takes_notes(i)), [true, true, false]);
+        assert_eq!(instrument.note_voices(), 2);
+        assert_eq!([0, 1, 2].map(|i| instrument.held_note(i)), [Some(60), Some(64), None]);
+        render(&mut instrument, 64);
+        assert_eq!(instrument.targets()[18] & CTRL_GATE, 0);
+        // Steals go round the two that are left; a tie does not reach the source either.
+        instrument.note_on(72);
+        instrument.note_on(76);
+        assert_eq!([0, 1, 2].map(|i| instrument.held_note(i)), [Some(72), Some(76), None]);
+        instrument.note_on_tied(79, 67);
+        assert_eq!(instrument.held_note(2), None);
+        instrument.note_off(79);
+        instrument.all_notes_off();
+        render(&mut instrument, 64);
+        assert_eq!(instrument.targets()[18] & CTRL_GATE, 0);
+        // Off again, the voice is free for a note.
+        instrument.set_patch(&Patch::default());
+        for note in [60, 64, 67] {
+            instrument.note_on(note);
+        }
+        assert_eq!(instrument.held_note(2), Some(67));
+    }
+
+    #[test]
+    fn a_source_runs_at_its_carriers_note_plus_its_own_tune() {
+        let mut patch = carrier_patch(true, false);
+        patch.voices[2].tune = 7;
+        patch.modulation = Modulation { arp: Arp::Octave, arp_speed: 1, vibrato_rate: 5, vibrato_depth: 9, ..Modulation::default() };
+        for ticks in [0, 1, 2, 7] {
+            for bend in [0, 5000] {
+                let regs = registers_after(&patch, ticks, bend);
+                // The same patch with the carrier tuned as the source is: the same pitch,
+                // whatever moves it.
+                let mut same = patch;
+                same.voices[0].tune = 7;
+                assert_eq!(voice_freq(&regs, 2), voice_freq(&registers_after(&same, ticks, bend), 0), "tick {ticks} bend {bend}");
+            }
+        }
+        let regs = registers_after(&carrier_patch(true, false), 0, 0);
+        assert_eq!((voice_freq(&regs, 0), voice_freq(&regs, 2)), (freq_register(69), freq_register(69)));
+    }
+
+    #[test]
+    fn a_source_can_be_a_carrier_and_three_of_them_play_nothing() {
+        // V1 listens to V3 and V3 to V2: V1 is the one voice left to play.
+        let mut patch = carrier_patch(true, false);
+        patch.voices[2].sync = true;
+        patch.voices[1].tune = -5;
+        let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+        instrument.set_patch(&patch);
+        assert_eq!(instrument.note_voices(), 1);
+        instrument.note_on(60);
+        instrument.note_on(69);
+        render(&mut instrument, 64);
+        let regs = instrument.targets();
+        assert_eq!([0, 1, 2].map(|i| instrument.held_note(i)), [Some(69), None, None]);
+        // Both sources follow V1's note, V2 through V3.
+        assert_eq!([0, 1, 2].map(|v| voice_freq(&regs, v)), [freq_register(69), freq_register(64), freq_register(69)]);
+        assert_eq!([regs[4], regs[11], regs[18]].map(|control| control & !0xF0), [CTRL_GATE | CTRL_RING, 0, CTRL_SYNC]);
+
+        patch.voices[1].ring = true;
+        instrument.set_patch(&patch);
+        assert_eq!(instrument.note_voices(), 0);
+        instrument.note_on(60);
+        instrument.note_on_tied(62, 60);
+        instrument.note_off(60);
+        render(&mut instrument, 4800);
+        assert_eq!([0, 1, 2].map(|i| instrument.held_note(i)), [None; 3]);
+    }
+
+    #[test]
+    fn a_carriers_pitch_sweeps_to_its_note_and_its_source_stays() {
+        for (ring, sync) in [(true, false), (false, true)] {
+            for from in [-24, -7, 12, 24] {
+                let patch = Patch { pitch_sweep: from, pitch_sweep_ticks: 10, ..carrier_patch(ring, sync) };
+                let at = |ticks| registers_after(&patch, ticks, 0);
+                assert_eq!(voice_freq(&at(0), 0), freq_register(69 + from as i32));
+                assert_eq!(voice_freq(&at(1), 0), freq_register(69 + from as i32), "the note-on's part of a tick is not counted");
+                assert_eq!(voice_freq(&at(6), 0), freq_register_fine(69 * 256 + from as i32 * 128));
+                for ticks in [11, 12, 400] {
+                    assert_eq!(voice_freq(&at(ticks), 0), freq_register(69));
+                }
+                for ticks in [0, 6, 11] {
+                    assert_eq!(voice_freq(&at(ticks), 2), freq_register(69), "the source");
+                }
+            }
+        }
+        // Not without a carrier, not without a time, and not past the range.
+        let plain = Patch { pitch_sweep: 12, pitch_sweep_ticks: 10, ..Patch::default() };
+        assert_eq!(voice_freq(&registers_after(&plain, 0, 0), 0), freq_register(69));
+        let timeless = Patch { pitch_sweep: 12, ..carrier_patch(true, false) };
+        assert_eq!(voice_freq(&registers_after(&timeless, 0, 0), 0), freq_register(69));
+        let wide = Patch { pitch_sweep: 127, pitch_sweep_ticks: 10, ..carrier_patch(true, false) };
+        assert_eq!(voice_freq(&registers_after(&wide, 0, 0), 0), freq_register(69 + PITCH_SWEEP_MAX as i32));
+    }
+
+    #[test]
+    fn a_program_ignores_the_ring_and_sync_switches_and_the_sweep() {
+        let plain = with_program(program(&[(0x81, 1), (0x15, 2)], PulseProgram::Fixed(0x300), PitchProgram::Steady));
+        let mut switched = Patch { pitch_sweep: 12, pitch_sweep_ticks: 10, ..plain };
+        for voice in &mut switched.voices {
+            (voice.ring, voice.sync) = (true, true);
+        }
+        for ticks in [0, 1, 5] {
+            assert_eq!(registers_after(&switched, ticks, 0), registers_after(&plain, ticks, 0));
+        }
+    }
+
+    #[test]
+    fn a_source_is_silent_on_both_chips() {
+        for model in [ChipModel::Mos6581, ChipModel::Mos8580] {
+            for waveform in [Waveform::Triangle, Waveform::Saw, Waveform::Pulse, Waveform::Noise] {
+                // Its oscillator runs and its gate never rises: nothing is heard of it.
+                let mut patch = carrier_patch(true, true);
+                patch.voices[0].waveform = Waveform::Triangle;
+                patch.voices[2].waveform = waveform;
+                let mut instrument = Instrument::new(model, RATE);
+                instrument.set_patch(&patch);
+                assert!(peak(&render(&mut instrument, 24_000)) < 1e-4, "{model:?} {waveform:?} with no note");
+
+                // Nor under its carrier's note: another waveform on it, and the widest
+                // envelope, change nothing in the sound.
+                instrument.note_on(57);
+                let heard = render(&mut instrument, 24_000);
+                assert!(peak(&heard) > 0.02, "{model:?} {waveform:?} carrier");
+                let mut other = patch;
+                other.voices[2] = VoicePatch { waveform: Waveform::Triangle, sustain: 15, release: 15, attack: 0, ..patch.voices[2] };
+                let mut again = Instrument::new(model, RATE);
+                again.set_patch(&other);
+                render(&mut again, 24_000);
+                again.note_on(57);
+                let difference: Vec<f32> = render(&mut again, 24_000).iter().zip(&heard).map(|(a, b)| a - b).collect();
+                assert!(peak(&difference) < 1e-4, "{model:?} {waveform:?} differs by {}", peak(&difference));
+            }
+        }
+    }
+
+    #[test]
+    fn carrier_output_does_not_depend_on_block_size() {
+        let scripted = |block: usize| {
+            let mut instrument = Instrument::new(ChipModel::Mos6581, RATE);
+            let mut patch = Patch { pitch_sweep: -12, pitch_sweep_ticks: 8, ..carrier_patch(false, true) };
+            patch.voices[2].tune = -12;
+            instrument.set_patch(&patch);
+            instrument.note_on(57);
+            let mut out = vec![0.0; 12_000];
+            for part in out.chunks_mut(block) {
+                instrument.render(part);
+            }
+            out
+        };
+        let reference = scripted(12_000);
+        assert!(peak(&reference) > 0.02);
+        for block in [7, 64, 333] {
+            assert!(scripted(block) == reference, "block {block}");
+        }
+    }
+    /// One voice takes the notes (the other two are sources), attack 0, a slow decay.
+    fn one_voice(release: u8) -> Patch {
+        let mut patch = Patch::default();
+        (patch.voices[0].ring, patch.voices[2].ring) = (true, true);
+        (patch.voices[0].attack, patch.voices[0].decay, patch.voices[0].sustain, patch.voices[0].release) = (0, 9, 8, release);
+        patch
+    }
+
+    fn tight(model: ChipModel, patch: &Patch) -> Instrument {
+        let mut instrument = Instrument::new(model, RATE);
+        instrument.set_tight(true);
+        instrument.set_patch(patch);
+        instrument
+    }
+
+    fn gate_is_up(instrument: &Instrument) -> bool {
+        let control = instrument.chips[instrument.active].written[4];
+        control != UNKNOWN && control as u8 & CTRL_GATE != 0
+    }
+
+    /// Renders `samples`, and says after how many the envelope of voice 0 first moved
+    /// up (or down).
+    fn moves_after(instrument: &mut Instrument, samples: usize, up: bool) -> Option<usize> {
+        let mut last = instrument.envelope(0);
+        let mut found = None;
+        for sample in 0..samples {
+            render(instrument, 1);
+            let now = instrument.envelope(0);
+            if found.is_none() && now != last && (now > last) == up {
+                found = Some(sample);
+            }
+            last = now;
+        }
+        found
+    }
+
+    const MS: usize = RATE as usize / 1000;
+
+    #[test]
+    fn sixteenths_start_and_end_on_time_when_tight() {
+        for model in [ChipModel::Mos6581, ChipModel::Mos8580] {
+            for release in [4, 9, 12, 14, 15] {
+                for length in [63 * MS, 125 * MS] {
+                    let worst = |on: bool| {
+                        let mut instrument = tight(model, &one_voice(release));
+                        instrument.set_tight(on);
+                        let (mut start, mut end) = (0, 0);
+                        for step in 0..48u8 {
+                            instrument.note_on(50 + step % 5);
+                            // Not the same moment of the tick every time.
+                            start = start.max(moves_after(&mut instrument, length + step as usize * 7, true).expect("the note is heard"));
+                            instrument.note_off(50 + step % 5);
+                            if length < 125 * MS {
+                                end = end.max(moves_after(&mut instrument, 125 * MS - length, false).unwrap_or(0));
+                            }
+                        }
+                        (start, end)
+                    };
+                    let (start, end) = worst(true);
+                    assert!(start <= 12 * MS, "{model:?} release {release}: {start} samples late");
+                    // The release's own first step comes a period after its start.
+                    let own = rate_period(release) as usize * RATE as usize / PAL_CLOCK_HZ as usize;
+                    assert!(end <= own + 2 * MS, "{model:?} release {release}: ends {end} samples late");
+                    // The chip's own delay, with the switch off. Under release 15 the counter can
+                    // be about to wrap anyway, so how late depends on the moment.
+                    let loose = worst(false).0;
+                    assert!(loose > 25 * MS || release == 15, "{model:?} release {release}, {length}: {loose}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_note_soon_after_parking_is_on_time_when_tight() {
+        for release in [6, 9, 12] {
+            for wait in 0..40 {
+                let mut instrument = tight(ChipModel::Mos8580, &one_voice(release));
+                instrument.note_on(60);
+                render(&mut instrument, 50 * MS);
+                instrument.note_off(60);
+                while instrument.voices[0].release_left > 0 || instrument.timing[0].late {
+                    render(&mut instrument, 1);
+                }
+                render(&mut instrument, 1 + wait * MS);
+                instrument.note_on(62);
+                let late = moves_after(&mut instrument, 40 * MS, true);
+                assert!(late.is_some_and(|late| late <= 12 * MS), "release {release}, {wait} ms after: {late:?}");
+            }
+        }
+    }
+
+    /// An instrument whose voice 0 sounds note 60 in the long release of 15, with the
+    /// counter far up, and where the next note has to wait for more than 5 ms.
+    fn about_to_wait() -> Instrument {
+        let mut instrument = tight(ChipModel::Mos8580, &one_voice(15));
+        instrument.note_on(60);
+        render(&mut instrument, 60 * MS);
+        instrument.note_off(60);
+        for _ in 0..100 * MS {
+            render(&mut instrument, 1);
+            let counter = instrument.chips[instrument.active].runner.sid().envelope_rate_counter(0);
+            if !gate_is_up(&instrument) && (20_000..25_000).contains(&counter) {
+                return instrument;
+            }
+        }
+        panic!("the counter never got there");
+    }
+
+    #[test]
+    fn a_waiting_note_leaves_the_old_sound_alone() {
+        let mut instrument = about_to_wait();
+        let before = instrument.chips[instrument.active].written;
+        instrument.note_on(72);
+        render(&mut instrument, 4 * MS);
+        let written = instrument.chips[instrument.active].written;
+        assert!(matches!(instrument.timing[0].wait, Wait::Start(_)));
+        // Pitch, width and control of the voice, and the pitch of both its sources.
+        assert_eq!(written[0..5], before[0..5]);
+        assert_eq!((&written[7..9], &written[14..16]), (&before[7..9], &before[14..16]));
+        render(&mut instrument, 8 * MS);
+        let note = freq_register(72);
+        let pitch = |base: usize| instrument.chips[instrument.active].written[base] | instrument.chips[instrument.active].written[base + 1] << 8;
+        assert_eq!([pitch(0), pitch(7), pitch(14)], [note; 3]);
+        assert!(gate_is_up(&instrument));
+    }
+
+    #[test]
+    fn a_note_shorter_than_its_wait_still_sounds_for_its_length() {
+        for length in [1, MS, 3 * MS, 5 * MS, 30 * MS] {
+            let mut instrument = about_to_wait();
+            instrument.note_on(72);
+            let mut gated = 0;
+            for sample in 0..60 * MS {
+                if sample == length {
+                    instrument.note_off(72);
+                    assert_eq!(instrument.held_note(0), None);
+                }
+                render(&mut instrument, 1);
+                gated += gate_is_up(&instrument) as usize;
+            }
+            // A sample over where the gate falls within one, and what the end waits for
+            // the counter: the attack and decay it is in are fast.
+            assert!((length..=length + 2 * MS).contains(&gated), "{length} samples held: {gated}");
+        }
+    }
+
+    #[test]
+    fn what_drops_or_restarts_a_waiting_note() {
+        let waits = |instrument: &Instrument| matches!(instrument.timing[0].wait, Wait::Start(_));
+        let start = || {
+            let mut instrument = about_to_wait();
+            instrument.note_on(72);
+            render(&mut instrument, MS);
+            assert!(waits(&instrument));
+            instrument
+        };
+        let sounds = |instrument: &mut Instrument| {
+            (0..40 * MS).any(|_| {
+                render(instrument, 1);
+                gate_is_up(instrument)
+            })
+        };
+        let mut dropped = [start(), start(), start()];
+        dropped[0].reset();
+        dropped[1].all_notes_off();
+        // The voice becomes a source.
+        let mut patch = one_voice(15);
+        patch.voices[1].sync = true;
+        dropped[2].set_patch(&patch);
+        for (index, instrument) in dropped.iter_mut().enumerate() {
+            assert!(!sounds(instrument), "{index}");
+        }
+        // A note taken over by another starts when it would have, as the other.
+        let mut stolen = start();
+        let wait = stolen.timing[0].wait;
+        stolen.note_on(74);
+        render(&mut stolen, 1);
+        assert_eq!((stolen.timing[0].wait, stolen.held_note(0)), (wait, Some(74)));
+        // Held, it starts on the other chip, or at once with the switch off.
+        let mut moved = start();
+        moved.set_model(ChipModel::Mos6581);
+        assert!(moves_after(&mut moved, 13 * MS, true).is_some());
+        let mut loose = start();
+        loose.set_tight(false);
+        render(&mut loose, 1);
+        assert!(gate_is_up(&loose));
+    }
+
+    #[test]
+    fn a_programs_own_gate_and_cut_keep_their_ticks_when_tight() {
+        let mut drum = program(&[(0x41, 1), (0x81, 2), (0x41, 1)], PulseProgram::Knob, PitchProgram::Steady);
+        drum.gate_ticks = 1;
+        drum.cut = Some((2, 0x0000));
+        let patch = Patch { program: Some(drum), ..Patch::default() };
+        // On a silent voice nothing has to wait: the same writes with and without.
+        let run = |on: bool| -> Vec<[u16; REGS]> {
+            let mut instrument = tight(ChipModel::Mos8580, &patch);
+            instrument.set_tight(on);
+            render(&mut instrument, 100);
+            instrument.note_on(60);
+            (0..200 * MS)
+                .map(|sample| {
+                    if sample == 70 * MS {
+                        instrument.note_off(60);
+                    }
+                    render(&mut instrument, 1);
+                    instrument.chips[instrument.active].written
+                })
+                .collect()
+        };
+        assert!(run(true) == run(false));
+    }
+
+    #[test]
+    fn tight_output_does_not_depend_on_block_size_and_keeps_to_the_write_bound() {
+        let run = |block: usize| {
+            let mut instrument = tight(ChipModel::Mos6581, &Patch::default());
+            let mut patch = Patch::default();
+            patch.modulation = Modulation { vibrato_rate: 5, vibrato_depth: 9, sweep_rate: 3, sweep_depth: 5, ..Modulation::default() };
+            let mut out = Vec::new();
+            for step in 0..120u32 {
+                match step % 12 {
+                    3 => {
+                        for voice in &mut patch.voices {
+                            (voice.attack, voice.decay, voice.release) = ((step % 5) as u8, (step % 11) as u8, (step % 16) as u8);
+                        }
+                        instrument.set_patch(&patch);
+                    }
+                    7 if step % 5 == 0 => instrument.reset(),
+                    11 if step % 7 == 0 => instrument.set_model(if step % 2 == 0 { ChipModel::Mos6581 } else { ChipModel::Mos8580 }),
+                    even if even % 2 == 0 => instrument.note_on(40 + (step * 7 % 12) as u8),
+                    _ => instrument.note_off(40 + ((step - 1) * 7 % 12) as u8),
+                }
+                let mut part = vec![0.0; 300 + (step * 131 % 900) as usize];
+                for piece in part.chunks_mut(block) {
+                    instrument.render(piece);
+                }
+                out.extend(part);
+            }
+            out
+        };
+        let reference = run(usize::MAX);
+        assert!(peak(&reference) > 0.05);
+        for block in [1, 13, 64, 959] {
+            assert!(run(block) == reference, "block {block}");
+        }
+        // Every voice waits after a reset, with every register changed.
+        let mut instrument = tight(ChipModel::Mos6581, &Patch::default());
+        let mut patch = one_voice(15);
+        (patch.cutoff, patch.resonance, patch.high_pass) = (2047, 15, true);
+        patch.voices[0].ring = false;
+        patch.voices[2].ring = false;
+        for pause in 0..60 {
+            for note in [60, 64, 67] {
+                instrument.note_on(note);
+            }
+            render(&mut instrument, 1 + pause * 97);
+            instrument.set_patch(&patch);
+            instrument.reset();
+            for note in [61, 65, 68] {
+                instrument.note_on(note);
+            }
+            assert!(instrument.flush() <= MAX_WRITES_PER_RENDER);
+            render(&mut instrument, 500);
+            instrument.all_notes_off();
+        }
     }
 }

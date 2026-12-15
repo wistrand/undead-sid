@@ -92,6 +92,26 @@ fn cia_speed_without_latch_defaults_to_60hz() {
 }
 
 #[test]
+fn the_half_of_the_latch_a_tune_leaves_alone_keeps_its_default() {
+    // The same tune with the write to $DC05, or to $DC04, turned into one to RAM.
+    for (kept, frame) in [(0x04, 0x4012u64 + 1), (0x05, 0x2025 + 1)] {
+        let mut bytes = tune(1, Some(0x2012));
+        let at = bytes.windows(3).position(|w| w == [0x8D, 0x09 - kept, 0xDC]).unwrap();
+        bytes[at + 2] = 0x03;
+        assert_eq!(PsidPlayer::load(&bytes, 0).unwrap().frame_cycles(), frame);
+    }
+}
+
+#[test]
+fn a_latch_from_init_is_kept_to_a_sane_rate_from_the_first_frame() {
+    let mut p = PsidPlayer::load(&tune(1, Some(3)), 0).unwrap();
+    let first = p.frame_cycles();
+    assert!(first > 900);
+    p.play_frame().expect("the first call has room to run");
+    assert_eq!(p.frame_cycles(), first);
+}
+
+#[test]
 fn trace_covers_requested_frames() {
     let writes = PsidPlayer::trace(&tune(0, None), 0, 50).unwrap();
     let counter: Vec<u8> = writes.iter().filter(|w| w.addr == 0x00).map(|w| w.val).collect();

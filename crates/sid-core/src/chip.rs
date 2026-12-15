@@ -154,6 +154,13 @@ impl Sid {
         self.env.get(voice).map_or(0, |env| env.value())
     }
 
+    /// The envelope rate counter of voice `voice` (0..=2), 0 for any other index: what a
+    /// caller needs to time a gate write past the ADSR delay bug ([crate::envelope]). Not
+    /// readable on the chip.
+    pub fn envelope_rate_counter(&self, voice: usize) -> u16 {
+        self.env.get(voice).map_or(0, |env| env.rate_counter())
+    }
+
     /// Advance one chip cycle.
     pub fn clock(&mut self) {
         for o in &mut self.osc {

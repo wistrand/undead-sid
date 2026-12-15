@@ -3,8 +3,8 @@
 //!
 //! Scope (plan-sid-instrument.md phase 3): the PSID subset. Flat RAM, no VIC, no
 //! banking, no KERNAL. Covers the large majority of HVSC. RSID files and PSID files
-//! with play address 0 (tunes that install their own IRQ handler) are rejected with a
-//! clear error; hosting those is the deferred phase-5 full-machine work.
+//! with play address 0 (tunes that install their own IRQ handler) are rejected by
+//! [PsidPlayer] with a clear error; [Tune] gives them to the RSID host ([rsid]).
 //!
 //! Timing: play calls are scheduled on a machine-time clock (PAL frame = 19656 cycles,
 //! or the CIA timer-A period for CIA-speed songs, latched from the tune's own $DC04/05
@@ -39,18 +39,25 @@ pub const PAL_FRAME_CYCLES: u64 = 312 * 63;
 /// power-on value produces ~60 Hz (the PSID spec's default rate). CONFIRMED against
 /// SOASC (2026-07-13): forcing 50 Hz made Wizball's main theme measurably worse
 /// (19.3 -> 24.8 dB), so the recordings' rig runs the spec default.
-const CIA_DEFAULT_PERIOD: u64 = 16_421;
+const CIA_DEFAULT_PERIOD: u64 = machine::CIA_DEFAULT_LATCH as u64;
 /// `$D418` as the PSID environment leaves it before init: volume 15, no filter mode.
 pub const PSID_DEFAULT_VOLUME: u8 = 0x0F;
 /// Cycle cap for one init call (unpackers can be slow, runaways must still stop).
 const INIT_CAP: u64 = 40_000_000;
 /// Cycle cap for one play call, as a multiple of the frame period.
 const PLAY_CAP_FRAMES: u64 = 8;
-/// The shortest frame either host produces after its first: the fastest rate a CIA-timed
+/// The shortest frame either host produces: the fastest rate a CIA-timed
 /// PSID may set (about 1 kHz). The RSID host's frames are always a PAL frame.
 pub(crate) const MIN_FRAME_CYCLES: u64 = 985;
+/// The longest frame, the slowest such rate (about 25 Hz).
+const MAX_FRAME_CYCLES: u64 = 40_000;
 /// Return-address sentinel for called routines: execution stops when PC lands here.
 const SENTINEL: u16 = 0xFFF9;
+
+/// Cycles between play calls under a CIA timer-A latch value, clamped to sane rates.
+fn cia_frame_cycles(latch: u16) -> u64 {
+    (latch as u64 + 1).clamp(MIN_FRAME_CYCLES, MAX_FRAME_CYCLES)
+}
 
 /// A tune on whichever host its file needs: the PSID subset (frame-called play routine)
 /// or the RSID machine (interrupt-driven, rsid.rs).
@@ -148,7 +155,7 @@ impl PsidPlayer {
         // Speed: the header bit picks VBI (PAL frame) or CIA timer A; a CIA-speed tune
         // normally programs the latch during init.
         if cia {
-            player.frame_cycles = player.bus.cia_latch.map(|l| l as u64 + 1).unwrap_or(CIA_DEFAULT_PERIOD);
+            player.frame_cycles = player.bus.cia_latch.map_or(CIA_DEFAULT_PERIOD, cia_frame_cycles);
         }
         Ok(player)
     }
@@ -193,7 +200,7 @@ impl PsidPlayer {
         // (~25 Hz .. ~1 kHz).
         if self.cia {
             if let Some(l) = self.bus.cia_latch {
-                self.frame_cycles = (l as u64 + 1).clamp(MIN_FRAME_CYCLES, 40_000);
+                self.frame_cycles = cia_frame_cycles(l);
             }
         }
         Ok(out)

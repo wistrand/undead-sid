@@ -24,9 +24,11 @@ Instrument::render(out)
 |--------------------|---------------------------------------|-----------------------------------------------------------------------|
 | `Patch`            | `Patch`, `VoicePatch`, `Modulation`   | what a musician sets: three voice rows, the shared filter, movement   |
 | `Program`          | `Program`, `PulseProgram`, `PitchProgram` | optional per-note register program in place of waveform and movement |
-| voice allocation   | `Instrument::note_on`                 | which of the three voices a note takes                                |
+| voice allocation   | `Instrument::note_on`, `takes_notes`  | which of the three voices a note takes                                |
+| ring, sync, sweep  | `Patch::is_source`, `lead`, `sweep`   | which voices only modulate another, whose note they follow, the one-shot pitch sweep |
 | register targets   | `Instrument::targets`                 | patch + notes + tick age to register values; all the sound logic      |
 | register diff      | `Instrument::flush`, `Chip::written`  | write only what changed; retrigger and reset sequences                |
+| gate timing        | `set_tight`, `flush_tight`, `Timing`  | hold a gate edge until the envelope can act on it                     |
 | pitch              | `freq_register_fine`, `TOP_OCTAVE`    | 1/256-semitone pitch to the frequency register, by table              |
 | two chips          | `Instrument::chips`, `set_model`      | both revisions allocated, only the active one clocked                 |
 
@@ -61,6 +63,11 @@ Instrument::render(out)
   envelope, tuning, filter, bend and level stay the patch's. All of it runs on
   after the release, as `PatchSynth`'s does (2026-12-14): a tune's drum is often gated for
   one frame and plays its noise burst and pitch movement after it.
+- **All parts of a program step on the same ticks** (`Voice::whole_ticks`, 2026-12-15).
+  The note-on's own part of a tick is not counted, so the first step of waveform, pulse,
+  pitch and gate sounds for that part and its full length. Never give one of them
+  another clock: until this date the waveform alone waited, and a drum's noise and tone
+  swapped pitches. The pitch sweep reads the same count.
 - **A program can clear the gate itself and cut the envelope** (2026-12-14):
   `Program::gate_ticks` clears the gate that many ticks into a held note, and
   `Program::cut` replaces the patch's envelope registers a number of ticks after the
@@ -84,6 +91,29 @@ Instrument::render(out)
   the release time is scaled so that it stays the same in seconds (`release_ticks_at`).
   A tick is a whole number of samples, so a speed that does not divide the tick is
   off by less than a sample a tick.
+- **A voice with ring or sync on is a carrier, and the voice before it is its source**
+  (2026-12-15). On the chip voice 1 listens to voice 3, 2 to 1 and 3 to 2, and a note
+  takes whichever voice is free: with the control bits alone the timbre would change with
+  the chord and with the voice a note lands on. So while `VoicePatch::ring` or `sync` is on:
+  - Never give a source a note. `note_on` skips it, `set_patch` releases the note of a
+    voice that becomes one, and with three sources a note-on does nothing.
+    `Instrument::takes_notes` and `note_voices` tell a caller that spreads notes over
+    several chips: a source never holds a note, so "holds none" does not mean free.
+  - Never gate a source. Its oscillator runs all the same, which is all ring and sync
+    read. Rendered on both chip models: silent with no note, and under its carrier's note
+    its waveform and envelope settings change nothing above 1e-4 of full scale.
+  - A source runs at its carrier's note plus its own tune, with the arpeggio and vibrato
+    of that note's age and the bend, so the interval holds across the keyboard. A source
+    that is a carrier too passes on the note it follows (`Patch::lead`).
+- **The pitch sweep moves the carrier alone** (`Patch::pitch_sweep`,
+  `pitch_sweep_ticks`, 2026-12-15), linear in pitch, from the note's age. Moving both
+  would transpose the sound; the changing interval is the effect. It is in modulation
+  ticks because that is when pitch moves at all. A voice that is source and carrier at
+  once does not sweep.
+- **A program ignores the ring and sync switches, the source rule and the sweep.** Its
+  control steps carry a tune's own ring and sync bits, as before. Applying the source
+  rule to them would be truer to the tune and would change how saved projects play: the
+  user's decision, not made.
 - **Idle voices are parked.** Once a voice's release has run out (timed from the datasheet
   release time, `release_ticks`), its release rate is written as 0. The envelope steps
   when a free-running counter equals the current rate's period and the gate does not
@@ -91,6 +121,34 @@ Instrument::render(out)
   wrap, about 33 ms. With attack 0 and release 6 that hit 97 % of notes. Rate 0 has the
   shortest period, so a parked voice starts any attack at once. Register writes only;
   `sid-core` is unchanged.
+- **`Instrument::set_tight` times gate edges to the envelope's rate counter**
+  (2026-12-15, off by default). A 16th-note line "shuffled": the counter free-runs and is
+  compared for equality, so a gate raised while it is past the attack's period waits for
+  a wrap, about 33 ms, and one raised below it starts at once. The chip model is right
+  and stays; the writes are timed (`Instrument::flush_tight`).
+  - If the counter is below the new phase's period the edge is written at once. If not,
+    the rate in force is set to the one with the next period above the counter, and the
+    edge is written at the cycle the counter is back at zero. No look-ahead is needed.
+    It costs the old sound one envelope step.
+  - The wait is at most the gap between two periods, so it depends on the slowest rate
+    the old note was in: 0.1 ms for rates 0 to 8, 1.2 ms for 9 to 12, 7.9 ms for 13
+    and 14, 11.9 ms for 15. Measured over 400 moments each for releases 13, 14 and 15:
+    7.9, 7.9 and 11.9 ms, against 33.2 ms with the switch off.
+  - Note-offs had the same fault: with a release faster than the decay, up to 33 ms.
+    They wait the same way. So does parking.
+  - A waiting note holds back all of its voice's registers, and the pitch of its sources,
+    or the old tail would jump to the new note first.
+  - A note that started late ends as much later, so one shorter than its wait still
+    sounds for its length. `held_note` says None from the note-off on.
+  - `reset`, `all_notes_off` and becoming a source drop a waiting note. A chip switch or
+    turning the switch off starts it again if it is held and drops it if not.
+  - A program's own gate clear and envelope cut are the tune's register timing and are
+    not timed, only moved behind the start of a note that waited past them. Ticks count
+    from the note-on, so a program called several times a frame can lose its first steps
+    to the wait.
+  - The wait is instrument state (`Timing`) and `render` stops at the sample it ends in
+    (`Instrument::due`). Never write a waiting voice from `written` alone, and never
+    decide anything in `flush_tight` from how long a render is.
 - **Reset uses the test bit**, which the chip model drains the envelope with (a settled,
   measured fact: see "Chip model: settled facts" in
   [architecture-chip.md](architecture-chip.md)).
@@ -105,16 +163,15 @@ Local to this crate. The global ones are in `CLAUDE.md`.
 - Never let output depend on how the caller splits its blocks.
 - Never use host libm in the note or sample path.
 - Never write the volume register after construction.
-- With every `Modulation` field at its default and no `Program`, the register writes of a
-  held note never change after the note-on: additions to movement must default to off.
+- With every `Modulation` field at its default, no pitch sweep and no `Program`, the
+  register writes of a held note never change after the note-on: additions to movement
+  must default to off.
 
 ## Known limits
 
-- A note that retriggers or steals a voice that is still sounding can start up to 33 ms
-  late, as on the chip. So can a note within 33 ms of the moment a voice parks, and the
-  first notes after a chip-model switch. A cure needs look-ahead (the players' hard
-  restart, two frames early) or allocating parked voices first; the second changes which
-  voice a note lands on. Open.
+- With `set_tight` off, a note that retriggers or steals a voice that is still sounding
+  can start up to 33 ms late, as on the chip. So can a note within 33 ms of the moment a
+  voice parks, and the first notes after a chip-model switch. With it on, 12 ms at most.
 - Modulation is shared by the three voices. Only the voice rows and filter routing are
   per voice.
 - Notes above A#7 clamp to the register's maximum and sound flat.
@@ -142,4 +199,7 @@ The unit tests in `src/lib.rs` cover pitch, allocation and stealing, the write b
 block-size independence (plain, modulated, and with a program), each modulation part,
 each program part (the pitch table's three endings, the program speed, the program's own
 gate and the envelope cut among them),
-release behaviour and parking.
+release behaviour, parking, and for ring and sync the control bits, the source rule, the
+sweep and a source's silence on both chips. For `set_tight`: 16ths at five releases on both
+chips, a note soon after parking and one shorter than its wait, what drops a waiting note,
+a program's own timing, block-size independence and the write bound.

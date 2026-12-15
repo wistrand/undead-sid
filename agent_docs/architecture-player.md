@@ -14,7 +14,7 @@ implementation from scratch, never an existing player. Timing traps are in
 | loader            | `crates/sid-player/src/psid.rs`               | PSID v1-v4 and RSID headers                                              |
 | PSID host         | `src/lib.rs` (`PsidPlayer`), `src/machine.rs` | flat 64 KB machine, SID trap bus, frame/CIA scheduler                    |
 | RSID host         | `src/rsid.rs` (`RsidPlayer`)                  | enough of a C64 to run tunes that install their own interrupt handlers   |
-| host choice       | `src/lib.rs` (`Tune`)                         | picks the host by the file's magic                                       |
+| host choice       | `src/lib.rs` (`Tune`)                         | the RSID host for an RSID file or a play address of 0, else the PSID host |
 | real-time pull    | `src/stream.rs` (`TuneStream`)                | samples on demand, for `sidterm` and the site                            |
 | display decoding  | `src/view.rs`                                 | registers to notes, waveforms, filter state                              |
 | instruments       | `src/patch.rs`, `src/extract.rs`              | `.sidpatch` programs, `PatchSynth`, `extract` and `Extractor`            |
@@ -46,7 +46,10 @@ implementation from scratch, never an existing player. Timing traps are in
   (frame start + CPU cycles inside the call). An embedded native chip serves live
   OSC3/ENV3 reads, which players use as a random-number source.
 - The CIA rate is tracked LIVE: `play_frame` re-samples the timer latch after every call,
-  clamped between `MIN_FRAME_CYCLES` and its upper bound. Consumers loop on
+  clamped between `MIN_FRAME_CYCLES` and `MAX_FRAME_CYCLES`, the rate init leaves
+  included. The half of the latch a tune does not write keeps the KERNAL's value
+  (`CIA_DEFAULT_LATCH`), never 0 (2026-12-15; of 1040 tunes it moves the tempo of
+  Shades and Slap Fight, by a fraction of a percent). Consumers loop on
   `machine_time()`, never on a frame count derived at load. Players reprogram the timer
   from the play routine; reading it only at load ran one tune three times too slow.
 - The machine serves live CIA timer-A and VIC raster reads. Players use them as LFO and

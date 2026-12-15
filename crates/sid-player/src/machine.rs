@@ -11,6 +11,10 @@ use mos6502::Bus;
 use sid_core::trace::RegWrite;
 use sid_core::{ChipModel, Sid};
 
+/// CIA 1 timer A's latch as the KERNAL leaves it on a PAL machine (about 60 Hz): what the
+/// half of it that a tune does not write still holds.
+pub const CIA_DEFAULT_LATCH: u16 = 0x4025;
+
 pub struct C64Bus {
     ram: Box<[u8; 65536]>,
     /// Recorded SID writes (absolute machine-time cycles), drained per frame.
@@ -83,7 +87,7 @@ impl Bus for C64Bus {
             // latch at the machine clock; default latch is the PAL KERNAL's ~60 Hz
             // jiffy value when the tune never programs it.
             0xDC04 | 0xDC05 => {
-                let latch = self.cia_latch.unwrap_or(0x4025) as u64;
+                let latch = self.cia_latch.unwrap_or(CIA_DEFAULT_LATCH) as u64;
                 let t = (latch - self.now % (latch + 1)) as u16;
                 if addr == 0xDC04 {
                     t as u8
@@ -108,11 +112,11 @@ impl Bus for C64Bus {
                 self.sid.write(reg, val);
             }
             0xDC04 => {
-                let hi = self.cia_latch.unwrap_or(0) & 0xFF00;
+                let hi = self.cia_latch.unwrap_or(CIA_DEFAULT_LATCH) & 0xFF00;
                 self.cia_latch = Some(hi | val as u16);
             }
             0xDC05 => {
-                let lo = self.cia_latch.unwrap_or(0) & 0x00FF;
+                let lo = self.cia_latch.unwrap_or(CIA_DEFAULT_LATCH) & 0x00FF;
                 self.cia_latch = Some((val as u16) << 8 | lo);
             }
             _ => self.ram[addr as usize] = val,

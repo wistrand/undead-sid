@@ -760,6 +760,8 @@ impl PatchSynth {
                 };
                 // pulse program step
                 match &self.patches[s.patch].pulse {
+                    // The first frame sounds the width the program starts from.
+                    _ if s.frame < 2 => {}
                     PulseProg::Sweep { delta, .. } => {
                         s.pw = (s.pw + *delta as f32).clamp(0.0, 4095.0);
                     }
@@ -1261,7 +1263,7 @@ mod tests {
         let freq = u16::from_le_bytes([writes.iter().find(|w| w.0 == 7).unwrap().1, writes.iter().find(|w| w.0 == 8).unwrap().1]);
         assert_eq!(freq, st_to_reg(midi_to_reg(67), 0.25));
         let width = u16::from_le_bytes([writes.iter().find(|w| w.0 == 9).unwrap().1, writes.iter().find(|w| w.0 == 10).unwrap().1]);
-        assert_eq!(width, 0x400 + 3 * 16);
+        assert_eq!(width, 0x400 + 2 * 16);
         // A voice with no note, or a released one, is left alone.
         synth.retune_voice(0, 67, 0.0);
         synth.note_off_voice(1);

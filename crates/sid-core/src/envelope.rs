@@ -29,6 +29,15 @@ const RATE_PERIODS: [u16; 16] = [
     9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251,
 ];
 
+/// The rate counter's period for rate nibble `rate` (masked to 4 bits), in chip cycles.
+/// Attack, decay and release share it; it rises with the nibble.
+pub const fn rate_period(rate: u8) -> u16 {
+    RATE_PERIODS[(rate & 0x0F) as usize]
+}
+
+/// Where the rate counter wraps: 15 bits.
+pub const RATE_COUNTER_WRAP: u16 = 0x8000;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
     Attack,
@@ -88,6 +97,12 @@ impl Envelope {
     /// Current 8-bit envelope value (the ENV3 readback for voice 3).
     pub fn value(&self) -> u8 {
         self.env
+    }
+
+    /// The free-running rate counter, 0 to 0x7FFF. The next envelope step comes when it
+    /// equals the period of the rate in force ([rate_period]).
+    pub fn rate_counter(&self) -> u16 {
+        self.rate_counter
     }
 
     /// Set the free-running rate counter's phase. The counter never resets, so its
@@ -213,6 +228,25 @@ impl Envelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rate_counter_says_when_the_next_step_comes() {
+        for rate in [0u8, 5, 9, 15] {
+            let mut e = Envelope::new();
+            e.set_ad(rate << 4);
+            e.set_gate(true);
+            for _ in 0..7 {
+                e.clock(false);
+            }
+            let wait = rate_period(rate) - e.rate_counter();
+            for _ in 1..wait {
+                e.clock(false);
+            }
+            assert_eq!(e.value(), 0, "rate {rate}");
+            e.clock(false);
+            assert_eq!((e.value(), e.rate_counter()), (1, 0), "rate {rate}");
+        }
+    }
 
     fn run(e: &mut Envelope, cycles: u64) {
         for _ in 0..cycles {

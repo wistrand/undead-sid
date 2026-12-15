@@ -11,9 +11,9 @@
 use crate::song::{Song, SongNote};
 
 pub const TICKS_PER_SECOND: u64 = 1000;
-/// Every note has the same velocity: the chip has no per-note level to read one from.
 /// How many ticks a note runs on into a note tied to it ([SongNote::tied]).
 pub const TIE_OVERLAP_TICKS: u64 = 10;
+/// Every note has the same velocity: the chip has no per-note level to read one from.
 pub const VELOCITY: u8 = 100;
 /// Name of the track that takes notes with no instrument, when there are any.
 pub const UNCLASSIFIED: &str = "unclassified";

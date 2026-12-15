@@ -1,6 +1,6 @@
-//! PSID header parsing (the documented SID file format, v1-v4). RSID and
-//! play-address-0 files are rejected here: both need a fuller machine than the PSID
-//! subset provides (phase 5 if ever wanted).
+//! PSID and RSID header parsing (the documented SID file format, v1-v4).
+//! [Psid::parse_any] reads either; [Psid::parse] rejects what the PSID subset cannot host
+//! (RSID, play address 0: those go to rsid.rs).
 
 #[derive(Clone, Debug)]
 pub struct Psid {
@@ -52,7 +52,7 @@ impl Psid {
         let version = u16be(4);
         let header_data_offset = u16be(6) as usize;
         let mut load_address = u16be(8);
-        let init_address = u16be(10);
+        let mut init_address = u16be(10);
         let play_address = u16be(12);
         let songs = u16be(14) as u32;
         let start_song = u16be(16) as u32;
@@ -72,6 +72,11 @@ impl Psid {
             }
             load_address = u16::from_le_bytes([bytes[data_offset], bytes[data_offset + 1]]);
             data_offset += 2;
+        }
+        // Init address 0: the load address, says the format. A BASIC tune's 0 means it
+        // has no init routine.
+        if init_address == 0 && !basic {
+            init_address = load_address;
         }
         if songs == 0 {
             return Err("zero songs".into());
@@ -135,6 +140,10 @@ mod tests {
         let b = header(b"PSID", 0, 0x2000, 0x2003, 1, 0, &[0x00, 0x20, 0xEA]);
         let h = Psid::parse(&b).unwrap();
         assert_eq!(h.load_address, 0x2000);
+        // Init address 0 is the load address, embedded or not.
+        let b = header(b"PSID", 0, 0, 0x2003, 1, 0, &[0x00, 0x20, 0xEA]);
+        assert_eq!(Psid::parse(&b).unwrap().init_address, 0x2000);
+        let h = Psid::parse(&header(b"PSID", 0, 0x2000, 0x2003, 1, 0, &[0x00, 0x20, 0xEA])).unwrap();
         assert_eq!(h.data_offset, 0x7C + 2);
     }
 
