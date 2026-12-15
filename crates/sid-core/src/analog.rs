@@ -1,7 +1,8 @@
 //! The C64 board output path (phase 2): what sits between the SID's output pin and the
 //! recording — AC coupling plus the board's treble rolloff — modeled as one-pole
-//! high-pass + one-pole low-pass. Part of the SOASC COMPARISON CHAIN (the recordings
-//! include the real one); the shipped kernel does not run it, the harness renderer does.
+//! high-pass + one-pole low-pass. The harness renderer runs it because the recordings
+//! include the real one; sid-player's `TuneStream` and sid-instrument run it to sound like
+//! the board. [crate::SidRunner] and the `ev_*` kernel do not: their output is the chip's.
 //! Since 2026-12-11 the AC coupling itself lives in the chip (chip.rs `AC_W`), so
 //! [OutputPath::c64] is the treble rolloff alone; the high-pass stage here remains for
 //! callers that pass their own corner.

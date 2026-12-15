@@ -46,7 +46,10 @@ implementation from scratch, never an existing player. Timing traps are in
   rate. No VIC, no banking. This covers the large majority of HVSC.
 - A SID trap bus records writes as machine-time events with REAL sub-frame timestamps
   (frame start + CPU cycles inside the call). An embedded native chip serves live
-  OSC3/ENV3 reads, which players use as a random-number source.
+  OSC3/ENV3 reads, which players use as a random-number source. Machine time and that
+  chip's clock both restart at 0 after init (`C64Bus::restart_time`): until 2026-12-15 only
+  machine time did, and the reads stood still for as long as init had run. Of 1040 tunes
+  it changes the trace of one, A Riddle 1K Intro.
 - The CIA rate is tracked LIVE: `play_frame` re-samples the timer latch after every call,
   clamped between `MIN_FRAME_CYCLES` and `MAX_FRAME_CYCLES`, the rate init leaves
   included. The half of the latch a tune does not write keeps the KERNAL's value

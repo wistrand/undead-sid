@@ -448,7 +448,12 @@ impl PatchSynth {
 
     /// A synth restricted to `voices` (a jam player's owned subset). With an empty subset
     /// every note-on is a no-op (a listener).
-    pub fn with_voices(patches: Vec<Patch>, voices: &[u8]) -> Self {
+    pub fn with_voices(mut patches: Vec<Patch>, voices: &[u8]) -> Self {
+        // Parsed and extracted patches always have a waveform; one built by hand may not,
+        // and is then silent.
+        for patch in patches.iter_mut().filter(|patch| patch.wave.is_empty()) {
+            patch.wave.push((0, 1));
+        }
         let mut allowed = [false; 3];
         for &v in voices {
             if let Some(a) = allowed.get_mut(v as usize) {
@@ -807,7 +812,7 @@ impl PatchSynth {
             // most recent change wins, which is the chip's own semantics)
             if let Some(fp) = &patch.filter {
                 if !released {
-                    let fc = (fp.fc as f32 + self.slots[v].pressure * (0x7FF - fp.fc) as f32) as u16;
+                    let fc = (fp.fc as f32 + self.slots[v].pressure * 0x7FFu16.saturating_sub(fp.fc) as f32) as u16;
                     if self.last_fc != Some(fc) {
                         out.push((0x15, (fc & 7) as u8));
                         out.push((0x16, (fc >> 3) as u8));

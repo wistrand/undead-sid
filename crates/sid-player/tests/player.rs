@@ -191,6 +191,23 @@ fn stream_envelopes_change_no_sample_and_do_not_depend_on_the_slice() {
 }
 
 #[test]
+fn oscillator_reads_move_from_the_first_frame_after_a_long_init() {
+    let mut bytes = tune(0, None);
+    // Voice 3 on a fast sawtooth, then a delay of some 17 frames.
+    let init = [0xA9, 0xFF, 0x8D, 0x0F, 0xD4, 0xA9, 0x20, 0x8D, 0x12, 0xD4, 0xA2, 0, 0xA0, 0, 0x88, 0xD0, 0xFD, 0xCA, 0xD0, 0xFA, 0x60];
+    bytes[0x7C..0x7C + init.len()].copy_from_slice(&init);
+    // LDA $D41B; STA $D400; RTS
+    bytes[0x9C..0x9C + 7].copy_from_slice(&[0xAD, 0x1B, 0xD4, 0x8D, 0x00, 0xD4, 0x60]);
+    let mut player = PsidPlayer::load(&bytes, 0).unwrap();
+    let mut reads = Vec::new();
+    for _ in 0..8 {
+        reads.extend(player.play_frame().unwrap().iter().filter(|w| w.addr == 0).map(|w| w.val));
+    }
+    assert_eq!(reads.len(), 8);
+    assert!(reads.windows(2).all(|pair| pair[0] != pair[1]), "{reads:?}");
+}
+
+#[test]
 fn an_opcode_the_cpu_does_not_run_is_an_error_not_a_panic() {
     for (magic, jam) in [(b"PSID", 0x02), (b"PSID", 0x8B), (b"RSID", 0x02), (b"RSID", 0x8B)] {
         // In init: a PSID is refused, an RSID runs its init while it plays.
