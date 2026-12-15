@@ -892,6 +892,17 @@ impl Instrument {
         self.chips[self.active].runner.sid().envelope(index)
     }
 
+    /// The value last written to each of the 25 writable registers ($D400 to $D418) of
+    /// the active chip, 0 for one not written yet. For display.
+    ///
+    /// These are the writes sent, not what the patch calls for: while a note waits
+    /// ([Instrument::set_tight]) its voice still has the old note's pitch, width and
+    /// control. A write can be queued some cycles ahead, and of several to one register
+    /// in a render only the last is seen.
+    pub fn registers(&self) -> [u8; REGS] {
+        self.chips[self.active].written.map(|value| if value == UNKNOWN { 0 } else { value as u8 })
+    }
+
     /// The two envelope registers of voice `index`. `late`: its gate is still owed the
     /// rest of a note ([Timing::late]), which counts as held.
     fn envelope_registers(&self, index: usize, late: bool) -> [u8; 2] {
@@ -2414,6 +2425,102 @@ mod tests {
             assert!(instrument.flush() <= MAX_WRITES_PER_RENDER);
             render(&mut instrument, 500);
             instrument.all_notes_off();
+        }
+    }
+
+    #[test]
+    fn registers_are_what_the_patch_calls_for() {
+        let mut patch = Patch { cutoff: 0x345, resonance: 9, low_pass: true, ..Patch::default() };
+        for voice in &mut patch.voices {
+            voice.filtered = false;
+        }
+        patch.voices[0] = VoicePatch { pulse_width: 0x0ABC, attack: 2, decay: 7, sustain: 9, release: 5, filtered: true, ..VoicePatch::default() };
+        for on in [false, true] {
+            let mut instrument = tight(ChipModel::Mos8580, &patch);
+            instrument.set_tight(on);
+            // Only the volume has been written, and nothing shows as the marker.
+            let mut first = [0; REGS];
+            first[0x18] = MASTER_VOLUME;
+            assert_eq!(instrument.registers(), first);
+            instrument.note_on(57);
+            render(&mut instrument, 50 * MS);
+            let regs = instrument.registers();
+            let [low, high] = freq_register(57).to_le_bytes();
+            assert_eq!(regs[0..7], [low, high, 0xBC, 0x0A, 0x41, 0x27, 0x95], "tight {on}");
+            assert_eq!([regs[11], regs[18]], [0x40; 2], "the voices without a note");
+            assert_eq!(regs[0x15..], [0x05, 0x68, 0x91, MODE_LP | MASTER_VOLUME]);
+            instrument.note_off(57);
+            render(&mut instrument, 50 * MS);
+            assert_eq!(instrument.registers()[4], 0x40);
+        }
+    }
+
+    #[test]
+    fn registers_are_those_of_the_active_chip() {
+        let mut patch = Patch::default();
+        let mut instrument = Instrument::new(ChipModel::Mos6581, RATE);
+        instrument.note_on(60);
+        render(&mut instrument, 10 * MS);
+        let old = instrument.registers();
+        instrument.set_model(ChipModel::Mos8580);
+        assert_eq!(instrument.registers(), [0; REGS], "nothing written since the switch");
+        patch.voices[0].pulse_width = 0x0123;
+        instrument.set_patch(&patch);
+        render(&mut instrument, 10 * MS);
+        let new = instrument.registers();
+        assert_eq!(new, instrument.targets());
+        assert_eq!((&old[2..4], &new[2..4]), (&[0x00, 0x08][..], &[0x23, 0x01][..]));
+        assert_eq!(new[4] & CTRL_GATE, CTRL_GATE);
+    }
+
+    #[test]
+    fn registers_show_the_old_note_until_a_waiting_one_starts() {
+        let mut instrument = about_to_wait();
+        let before = instrument.registers();
+        instrument.note_on(72);
+        let mut waited = 0;
+        loop {
+            render(&mut instrument, 1);
+            let regs = instrument.registers();
+            if regs[4] & CTRL_GATE != 0 {
+                break;
+            }
+            assert_eq!(regs[0..5], before[0..5]);
+            waited += 1;
+            assert!(waited <= 12 * MS);
+        }
+        assert!(waited > 4 * MS, "{waited} samples");
+        let regs = instrument.registers();
+        assert_eq!(regs[0..2], freq_register(72).to_le_bytes());
+        assert_eq!(regs[4..7], [before[4] | CTRL_GATE, 0x09, 0x8F]);
+    }
+
+    #[test]
+    fn reading_the_registers_changes_no_sample() {
+        for on in [false, true] {
+            let run = |read: bool| {
+                let mut instrument = tight(ChipModel::Mos6581, &Patch::default());
+                instrument.set_tight(on);
+                let mut out = Vec::new();
+                for step in 0..60u8 {
+                    match step % 6 {
+                        5 if step % 4 == 1 => instrument.set_model(ChipModel::Mos8580),
+                        5 => instrument.set_model(ChipModel::Mos6581),
+                        even if even % 2 == 0 => instrument.note_on(50 + step % 7),
+                        _ => instrument.note_off(50 + (step - 1) % 7),
+                    }
+                    for _ in 0..10 {
+                        if read {
+                            std::hint::black_box(instrument.registers());
+                        }
+                        out.extend(render(&mut instrument, 128));
+                    }
+                }
+                out
+            };
+            let reference = run(false);
+            assert!(peak(&reference) > 0.05);
+            assert!(run(true) == reference, "tight {on}");
         }
     }
 }

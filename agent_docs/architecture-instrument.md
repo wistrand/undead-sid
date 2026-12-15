@@ -31,6 +31,7 @@ Instrument::render(out)
 | gate timing        | `set_tight`, `flush_tight`, `Timing`  | hold a gate edge until the envelope can act on it                     |
 | pitch              | `freq_register_fine`, `TOP_OCTAVE`    | 1/256-semitone pitch to the frequency register, by table              |
 | two chips          | `Instrument::chips`, `set_model`      | both revisions allocated, only the active one clocked                 |
+| display            | `registers`, `envelope`, `held_note`  | what the chip was last sent, envelope levels, held notes; safe to call on the audio thread |
 
 ## Decisions and why
 
@@ -186,6 +187,12 @@ Local to this crate. The global ones are in `CLAUDE.md`.
   (found on Commando, 2026-12-14). Open.
 - Changing to a patch whose program has another speed mid-note re-reads sounding notes'
   ages in the new tick length.
+- `Instrument::registers` is for display. It reads `Chip::written`, never `targets`, which
+  is already the new note while a held-back one waits. Accepted (2026-12-15): a write
+  queued some cycles ahead shows slightly early, and of several writes to a register in
+  one render only the last shows, so a gate off and on again within it is not seen.
+  During a wait the envelope registers hold the rates that shorten it, not the old
+  note's.
 - Events between renders are not ordered in time: two changes before one render both land
   on its first sample.
 
@@ -202,4 +209,6 @@ gate and the envelope cut among them),
 release behaviour, parking, and for ring and sync the control bits, the source rule, the
 sweep and a source's silence on both chips. For `set_tight`: 16ths at five releases on both
 chips, a note soon after parking and one shorter than its wait, what drops a waiting note,
-a program's own timing, block-size independence and the write bound.
+a program's own timing, block-size independence and the write bound. For `registers`: the
+values after a note-on, before the first render, after a chip switch and during a wait, and
+that reading them changes no sample.
