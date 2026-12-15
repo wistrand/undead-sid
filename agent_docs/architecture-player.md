@@ -15,7 +15,7 @@ implementation from scratch, never an existing player. Timing traps are in
 | PSID host         | `src/lib.rs` (`PsidPlayer`), `src/machine.rs` | flat 64 KB machine, SID trap bus, frame/CIA scheduler                    |
 | RSID host         | `src/rsid.rs` (`RsidPlayer`)                  | enough of a C64 to run tunes that install their own interrupt handlers   |
 | host choice       | `src/lib.rs` (`Tune`)                         | the RSID host for an RSID file or a play address of 0, else the PSID host |
-| real-time pull    | `src/stream.rs` (`TuneStream`)                | samples on demand, for `sidterm` and the site                            |
+| real-time pull    | `src/stream.rs` (`TuneStream`)                | samples on demand, for `sidterm`, the site and the synth. The tune's code runs up to `LOOKAHEAD` ahead of the sound, so `Frame::regs` is ahead too; `envelopes` is the chip at the last sample rendered |
 | display decoding  | `src/view.rs`                                 | registers to notes, waveforms, filter state                              |
 | instruments       | `src/patch.rs`, `src/extract.rs`              | `.sidpatch` programs, `PatchSynth`, `extract` and `Extractor`            |
 | notes             | `src/song.rs`, `Extractor::finish_song`       | a tune as notes with time, voice, pitch and patch; see [plan-song-export.md](plan-song-export.md) |

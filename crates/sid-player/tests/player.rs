@@ -2,6 +2,8 @@
 //! loader, scheduler, cycle attribution, and CIA speed path are covered without any
 //! external tune data.
 
+use sid_core::{ChipModel, SidRunner};
+use sid_player::stream::{Frame, TuneStream};
 use sid_player::{PsidPlayer, PAL_FRAME_CYCLES};
 
 /// Build a tiny PSID: init sets volume+ADSR (and optionally the CIA latch); play
@@ -122,4 +124,82 @@ fn trace_covers_requested_frames() {
 #[test]
 fn subsong_out_of_range_is_rejected() {
     assert!(PsidPlayer::load(&tune(0, None), 7).is_err());
+}
+
+const STREAM_RATE: u32 = 48_000;
+
+/// A stream of a tune whose voice 1 is gated for its first 24 play calls (0.48 s), with
+/// the fastest attack, full sustain and a short release. The play call numbered `hang`
+/// never returns, which stops the tune.
+fn gated_stream(hang: u8) -> TuneStream {
+    let mut bytes = tune(0, None);
+    // LDA #$0F; STA $D418; LDA #$20; STA $D401; LDA #$00; STA $D405; LDA #$F2; STA $D406; RTS
+    let init = [0xA9, 0x0F, 0x8D, 0x18, 0xD4, 0xA9, 0x20, 0x8D, 0x01, 0xD4, 0xA9, 0x00, 0x8D, 0x05, 0xD4, 0xA9, 0xF2, 0x8D, 0x06, 0xD4, 0x60];
+    // INC $20; LDX #$21; LDA $20; CMP #25; BCC +1; DEX; STX $D404; CMP #hang; BEQ *; RTS
+    let play = [0xE6, 0x20, 0xA2, 0x21, 0xA5, 0x20, 0xC9, 25, 0x90, 0x01, 0xCA, 0x8E, 0x04, 0xD4, 0xC9, hang, 0xF0, 0xFE, 0x60];
+    bytes[0x7C..0x7C + init.len()].copy_from_slice(&init);
+    bytes[0x9C..0x9C + play.len()].copy_from_slice(&play);
+    TuneStream::new(&bytes, None, ChipModel::Mos8580, STREAM_RATE).unwrap()
+}
+
+/// Renders `samples` in slices of `slice`, reading the envelopes after each if `read`.
+fn render_stream(stream: &mut TuneStream, samples: usize, slice: usize, read: bool) -> Vec<f32> {
+    let mut out = vec![0.0; samples];
+    for part in out.chunks_mut(slice) {
+        stream.render(part, &mut Vec::new()).unwrap();
+        if read {
+            std::hint::black_box(stream.envelopes());
+        }
+    }
+    out
+}
+
+#[test]
+fn stream_envelopes_follow_the_gate_as_it_is_heard() {
+    let mut stream = gated_stream(0xFF);
+    let fresh = SidRunner::new(ChipModel::Mos8580, STREAM_RATE);
+    assert_eq!(stream.envelopes(), std::array::from_fn(|voice| fresh.sid().envelope(voice)));
+    render_stream(&mut stream, 4800, 512, true);
+    assert_eq!(stream.envelopes()[0], 255, "gated");
+    // The tune's code clears the gate ahead of the sound; the envelope has not fallen yet.
+    let mut frames = Vec::new();
+    while !frames.last().is_some_and(|frame: &Frame| frame.regs[4] == 0x20) {
+        assert!(stream.seconds() < 1.0, "the gate is never cleared");
+        stream.render(&mut [0.0; 48], &mut frames).unwrap();
+    }
+    assert_eq!(stream.envelopes()[0], 255, "the gate-off is not heard yet");
+    render_stream(&mut stream, 9600, 512, true);
+    assert_eq!(stream.envelopes()[0], 0, "released");
+}
+
+#[test]
+fn stream_envelopes_change_no_sample_and_do_not_depend_on_the_slice() {
+    // Ends 11 ms into the release, with the level on its way down.
+    let run = |slice: usize, read: bool| {
+        let mut stream = gated_stream(0xFF);
+        let out = render_stream(&mut stream, 23_500, slice, read);
+        (out, stream.envelopes())
+    };
+    let (samples, levels) = run(23_500, false);
+    assert!(samples.iter().any(|s| s.abs() > 0.01));
+    assert!((1..255).contains(&levels[0]), "{levels:?}");
+    for (slice, read) in [(512, false), (512, true)] {
+        let (sliced, sliced_levels) = run(slice, read);
+        assert!(sliced == samples, "slice {slice}, read {read}");
+        assert_eq!(sliced_levels, levels);
+    }
+}
+
+#[test]
+fn stream_envelopes_stay_after_the_tune_stops() {
+    let mut stream = gated_stream(10);
+    let mut last = stream.envelopes();
+    let mut part = [0.0; 512];
+    while stream.render(&mut part, &mut Vec::new()).is_ok() {
+        last = stream.envelopes();
+        assert!(stream.seconds() < 1.0, "the tune never stops");
+    }
+    assert_eq!(last[0], 255);
+    assert!(stream.render(&mut part, &mut Vec::new()).is_err());
+    assert_eq!(stream.envelopes(), last);
 }

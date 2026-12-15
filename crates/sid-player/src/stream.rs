@@ -107,6 +107,16 @@ impl TuneStream {
         self.samples as f64 / self.rate as f64
     }
 
+    /// The envelope level of each voice, 0..=255, after the last sample rendered; before
+    /// the first, the chip's power-on levels. For display.
+    ///
+    /// This is the chip's state, not the tune's code's, which runs up to [LOOKAHEAD]
+    /// cycles and a play call ahead: [Frame::regs] is ahead of the sound, this is not.
+    /// Once the code has stopped it stays at the last levels.
+    pub fn envelopes(&self) -> [u8; 3] {
+        std::array::from_fn(|voice| self.runner.sid().envelope(voice))
+    }
+
     /// Run the tune's code far enough to cover `out`, then render it. Appends one
     /// [Frame] per play-routine call made on the way. Once the tune's code has stopped
     /// (a runaway, an unimplemented opcode) this returns the reason, every time.
