@@ -288,6 +288,12 @@ pub enum PitchProgram {
     /// player did to the pitch, as it did it: an arpeggio in its own order, a drum, a
     /// slide, a vibrato after a start that is played once.
     Table { steps: [PitchStep; PROGRAM_PITCH_STEPS], len: u8, end: TableEnd },
+    /// A vibrato that grows: after `delay` ticks the pitch is off by a count times a size.
+    /// The count goes from `low` to `high` and back by one a tick, and at the note-on is
+    /// `start` ticks into that round. The size is `depth` (1/256 semitone) of the note, and
+    /// `growth` sixteenths of a frequency register step more for every tick since the
+    /// note-on, the same whatever the note, up to `ticks` of them; 0 is for ever.
+    Swell { delay: u8, low: i8, high: i8, start: u8, depth: i16, growth: i16, ticks: u8 },
 }
 
 /// A per-note register program: what the frame-driven players of the chip's own time did
@@ -379,6 +385,18 @@ impl Program {
     /// bend, is `pitch` in 1/256 semitone. Without `slides`, a table that ends in a
     /// slide stays on its last step.
     fn freq(&self, pitch: i32, age: u32, slides: bool) -> u16 {
+        if let PitchProgram::Swell { delay, low, high, start, depth, growth, ticks } = self.pitch {
+            let base = freq_register_fine(pitch) as i64;
+            if age < delay as u32 {
+                return base as u16;
+            }
+            let period = 2 * (high as i32 - low as i32).max(1) as u32;
+            let at = (start as u32 + age % period) % period;
+            let count = low as i64 + at.min(period - at) as i64;
+            let grown = growth as i64 * age.min(if ticks == 0 { 1 << 16 } else { ticks as u32 }) as i64 / 16;
+            let size = freq_register_fine(pitch.saturating_add(depth as i32)) as i64 - base + grown;
+            return (base + count * size).clamp(0, 0xFFFF) as u16;
+        }
         let PitchProgram::Table { steps, len, end } = self.pitch else {
             return freq_register_fine(pitch.saturating_add(self.pitch(age)));
         };
@@ -402,11 +420,11 @@ impl Program {
         }
     }
 
-    /// The pitch offset `age` ticks into a note, in 1/256 semitone. Not for a table,
-    /// whose steps are not all offsets: [Program::freq].
+    /// The pitch offset `age` ticks into a note, in 1/256 semitone. Not for a table or a
+    /// swell, which are not all offsets: [Program::freq].
     fn pitch(&self, age: u32) -> i32 {
         match self.pitch {
-            PitchProgram::Steady | PitchProgram::Table { .. } => 0,
+            PitchProgram::Steady | PitchProgram::Table { .. } | PitchProgram::Swell { .. } => 0,
             PitchProgram::Arp { offsets, len, ticks_per_step } => {
                 let len = (len as usize).clamp(1, PROGRAM_ARP_STEPS);
                 offsets[(age / ticks_per_step.max(1) as u32) as usize % len] as i32 * 256
@@ -1817,6 +1835,14 @@ mod tests {
         assert_eq!(freqs(fall, 0..6), [note(81), note(77), note(73), note(69), note(69), note(69)]);
 
         // One semitone each way over 8 ticks: centre, up, centre, down.
+        // A count of 0 1 2 1 0 -1, hidden for two ticks, times a size that grows by 160
+        // register steps a tick until the fourth.
+        let swell = PitchProgram::Swell { delay: 2, low: -1, high: 2, start: 1, depth: 0, growth: 160 * 16, ticks: 4 };
+        let base = note(69) as i32;
+        assert_eq!(freqs(swell, 0..8).iter().map(|&freq| freq as i32 - base).collect::<Vec<i32>>(), [0, 0, 640, 480, 0, -640, 0, 640]);
+        // Held for hours it stays on the chip's range.
+        let held = program(&[(0x21, 1)], PulseProgram::Knob, PitchProgram::Swell { delay: 0, low: -128, high: 127, start: 255, depth: i16::MAX, growth: i16::MAX, ticks: 0 });
+        assert!([1, 1 << 20, u32::MAX].iter().all(|&age| [0, 0xFFFF].contains(&held.freq(69 * 256, age, true))));
         let wobble = freqs(PitchProgram::Vibrato { depth: 256, period: 8 }, 0..8);
         assert_eq!(wobble[0], note(69));
         assert_eq!(wobble[4], note(69));

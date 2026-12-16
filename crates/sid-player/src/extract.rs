@@ -9,10 +9,10 @@
 //! between them. Both run PSID tunes on the PSID subset and RSID tunes on the RSID host,
 //! and give the same list for the same tune on every run.
 
-use crate::patch::{FilterProg, Patch, PitchProg, PitchStep, PulseProg, TableEnd};
+use crate::patch::{FilterProg, Patch, PitchProg, PitchStep, PulseProg, Swell, TableEnd};
 use crate::song::{register_pitch, Song, SongNote};
 use crate::PsidPlayer;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Per-frame register state of one voice (carried forward between writes).
 #[derive(Clone, Copy, Default)]
@@ -25,6 +25,8 @@ struct VState {
     adsr: u16,
     /// Cycle of the last write to either envelope register.
     adsr_cycle: u64,
+    /// The frequency at the end of the last call.
+    seen: u16,
 }
 
 struct Note {
@@ -42,6 +44,8 @@ struct Note {
     /// The first time the envelope registers were given a faster release after the gate
     /// was cleared: how many frames after, the value, and the cycle of the write.
     cut: Option<(usize, u16, u64)>,
+    /// The frequency in the last call before the gate.
+    before: u16,
     /// The frequency the voice's next note starts on. None for the last on a voice.
     next_freq: Option<u16>,
     ctrl: Vec<u8>,
@@ -264,6 +268,7 @@ impl Extractor {
                                     gate_off: None,
                                     adsr: s.adsr,
                                     cut: None,
+                                    before: s.seen,
                                     next_freq: None,
                                     ctrl: Vec::new(),
                                     freq: Vec::new(),
@@ -294,6 +299,7 @@ impl Extractor {
     fn observe(&mut self, frame_end: u64) {
         for v in 0..3 {
             let (state, res_filt) = (self.vs[v], self.res_filt);
+            self.vs[v].seen = state.freq;
             let Some(n) = self.open[v].as_mut() else { continue };
             if n.ctrl.is_empty() {
                 // ADSR from the END of the gate-on frame: players write it in the
@@ -382,6 +388,7 @@ impl Extractor {
     pub fn finish_song(self) -> Result<Song, String> {
         let (mut notes, duration_cycles, frame_cycles) = self.close();
         notes.iter_mut().for_each(pass_over_silence);
+        pass_over_late_pitch(&mut notes);
         let Clustered { ranked, parts_of, tuning } = cluster(&notes, true)?;
         let clock_hz = sid_core::PAL_CLOCK_HZ as u32;
         let mut song_notes: Vec<SongNote> = Vec::with_capacity(notes.len());
@@ -605,6 +612,7 @@ fn slice(n: &Note, from: usize, until: usize) -> Note {
         gate_off: n.gate_off,
         adsr: n.adsr,
         cut: n.cut,
+        before: n.before,
         next_freq: n.next_freq,
         ctrl: n.ctrl[from..until].to_vec(),
         freq: n.freq[from..until].to_vec(),
@@ -655,6 +663,45 @@ fn pass_over_silence(n: &mut Note) {
         let control = n.ctrl[i - 1];
         if control & 0x08 != 0 || control & 0xF0 == 0 {
             (n.freq[i - 1], n.freq_at[i - 1]) = (n.freq[i], n.freq_at[i]);
+        }
+    }
+}
+
+/// How many calls after its gate a note may get its pitch, and from how many different
+/// pitches, before and after, that is seen. PROVISIONAL: choices, not measurements.
+const LATE_FRAMES: usize = 4;
+const LATE_PITCHES: usize = 3;
+
+/// Gives the first frames of a note the pitch that follows them, where they have that of
+/// the note before: a player that sets the gate a call before it writes the pitch. How
+/// far apart the two are belongs to the two notes, and every interval in the tune made an
+/// instrument (Haakon 92: 106 of 160).
+///
+/// That is a habit of the player's, so nine in ten notes of a sound have to show it: one
+/// note may well start where the last one ended. The pitch that follows has to differ from
+/// note to note: a bass with a click of noise at a fixed pitch in its second frame starts
+/// where the last note ended too, when it plays the same key again.
+fn pass_over_late_pitch(notes: &mut [Note]) {
+    let late = |n: &Note| n.freq[..gated_frames(n).min(n.freq.len())].iter().take(LATE_FRAMES).take_while(|&&freq| freq == n.before).count();
+    let mut sounds: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, n) in notes.iter().enumerate().filter(|(_, n)| !n.ctrl.is_empty() && n.before > 0) {
+        if let Some(shape) = shape(n, true) {
+            sounds.entry(coarse_key(&shape)).or_default().push(i);
+        }
+    }
+    for members in sounds.into_values() {
+        let frames = (1..=LATE_FRAMES).rev().find(|&frames| members.iter().filter(|&&i| late(&notes[i]) >= frames).count() * 10 >= members.len() * 9);
+        let Some(frames) = frames else { continue };
+        let moved: Vec<usize> = members.into_iter().filter(|&i| late(&notes[i]) >= frames && gated_frames(&notes[i]).min(notes[i].freq.len()) > frames).collect();
+        let differ: Vec<(u16, u16)> = moved.iter().map(|&i| (notes[i].before, notes[i].freq[frames])).filter(|(before, after)| before != after).collect();
+        let pitches = |of: fn(&(u16, u16)) -> u16| differ.iter().map(of).collect::<BTreeSet<u16>>().len();
+        if pitches(|pair| pair.0) < LATE_PITCHES || pitches(|pair| pair.1) < LATE_PITCHES {
+            continue;
+        }
+        for i in moved {
+            let (freq, at) = (notes[i].freq[frames], notes[i].freq_at[frames]);
+            notes[i].freq[..frames].fill(freq);
+            notes[i].freq_at[..frames].fill(at);
         }
     }
 }
@@ -711,6 +758,222 @@ fn joined(clusters: &HashMap<String, (usize, Vec<Patch>)>, heard: &HashMap<Strin
         }
     }
     into
+}
+
+/// A part of a note while instruments are looked for: the frame it starts at, its cluster,
+/// the register it counts from, and whether it starts a pitch movement of its own.
+type Found = (usize, Option<String>, Option<u16>, bool);
+
+/// How far a frame may be from what a vibrato that grows plays for it, in semitones, but
+/// no more than half of how far the vibrato goes there; and the fewest instruments with
+/// a pitch movement that one has to replace.
+/// PROVISIONAL: choices, not measurements.
+const SWELL_OFF: f64 = 0.2;
+const SWELL_REPLACES: usize = 3;
+
+/// Finds vibratos that grow ([Swell]) and makes one instrument of those that differ only in
+/// what one of them does to another note. A table of such a vibrato fits one pitch, one
+/// length, and one place in its round, which the players that do this let run on from
+/// note to note: Mega Apocalypse had 58 instruments of two sounds. The round starts
+/// where most of the notes have it, so that of the others is not kept.
+///
+/// An instrument is replaced whole or not at all, and only with at least
+/// [SWELL_REPLACES] of them.
+fn swells(notes: &[Note], clusters: &mut HashMap<String, (usize, Vec<Patch>)>, heard: &mut HashMap<String, usize>, found: &mut [Vec<Found>], ends: &[Vec<usize>]) {
+    let mut alike: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (key, (_, members)) in clusters.iter() {
+        alike.entry(coarse_key(&Patch { pitch: PitchProg::Steady, ..members[0].clone() })).or_default().insert(key.clone());
+    }
+    for mut keys in alike.into_values() {
+        loop {
+            let moving = |keys: &BTreeSet<String>| keys.iter().filter(|&key| clusters[key].1[0].pitch != PitchProg::Steady).count();
+            if moving(&keys) < SWELL_REPLACES {
+                break;
+            }
+            // The longest notes show the most of it.
+            let mut longest: Vec<(usize, usize)> = (0..notes.len()).filter(|&i| found[i][0].1.as_ref().is_some_and(|key| keys.contains(key))).map(|i| (ends[i][0], i)).collect();
+            longest.sort_by_key(|&(frames, i)| (std::cmp::Reverse(frames), i));
+            let mut best: Option<(Swell, BTreeSet<String>, Vec<SwellPart>)> = None;
+            for (i, swell) in longest.iter().take(8).filter_map(|&(frames, i)| Some((i, swell_of(&notes[i].freq[..frames])?))).flat_map(|(i, swells)| swells.into_iter().map(move |swell| (i, swell))) {
+                // Their pulse widths have to start at the same place, as for [joined].
+                let start = pulse_start(&clusters[found[i][0].1.as_ref().expect("it has a cluster")].1);
+                let near: BTreeSet<String> = keys.iter().filter(|&key| pulse_start(&clusters[key].1).abs_diff(start) <= PULSE_OFF).cloned().collect();
+                let (fit, parts) = swell_fits(notes, found, ends, &near, &swell);
+                let frames = |parts: &[SwellPart]| parts.iter().map(|part| part.near).sum::<usize>();
+                if moving(&fit) >= SWELL_REPLACES && best.as_ref().is_none_or(|(_, most, others)| (fit.len(), frames(&parts)) > (most.len(), frames(others))) {
+                    best = Some((swell, fit, parts));
+                }
+            }
+            let Some((mut swell, fit, parts)) = best else { break };
+
+            let mut starts = vec![0usize; swell.period()];
+            for part in parts.iter().filter(|part| part.starts.len() == 1) {
+                starts[part.starts[0] as usize] += 1;
+            }
+            if let Some((start, _)) = starts.iter().enumerate().filter(|&(_, &count)| count > 0).max_by_key(|&(start, &count)| (count, std::cmp::Reverse(start))) {
+                swell.start = start as u8;
+            }
+            let frames = parts.iter().map(|part| part.heard).max().unwrap_or(0);
+            swell.frames = frames.min(255) as u8;
+            // As for [joined], the pulse is that of the one heard longest.
+            let longest = fit.iter().max_by_key(|&key| (heard[key], std::cmp::Reverse(key))).expect("some fit");
+            let pulse = merge(&clusters[longest].1).pulse;
+            let (mut uses, mut members) = (0, Vec::new());
+            for key in &fit {
+                let (count, patches) = clusters.remove(key).expect("it is one of them");
+                heard.remove(key);
+                uses += count;
+                members.extend(patches.into_iter().map(|patch| Patch { name: "lead".to_string(), pulse: pulse.clone(), pitch: PitchProg::Swell(swell), ..patch }));
+                keys.remove(key);
+            }
+            let key = coarse_key(&members[0]);
+            for part in parts {
+                let (_, cluster, root, restarts) = &mut found[part.note][part.part];
+                (*cluster, *root, *restarts) = (Some(key.clone()), Some(part.root), part.restarts);
+            }
+            let into = clusters.entry(key.clone()).or_default();
+            into.0 += uses;
+            into.1.extend(members);
+            let most = heard.entry(key).or_default();
+            *most = frames.max(*most);
+        }
+    }
+}
+
+/// A part of a note that a [Swell] plays.
+struct SwellPart {
+    note: usize,
+    part: usize,
+    root: u16,
+    restarts: bool,
+    /// Where the count was at the start: the places that play the most frames.
+    starts: Vec<u8>,
+    /// How many frames those play.
+    near: usize,
+    /// Frames from where the vibrato started to the end of the part.
+    heard: usize,
+}
+
+/// Which of the instruments `keys` have only notes that `swell` plays, whatever place in
+/// its round it starts from, and those notes.
+fn swell_fits(notes: &[Note], found: &[Vec<Found>], ends: &[Vec<usize>], keys: &BTreeSet<String>, swell: &Swell) -> (BTreeSet<String>, Vec<SwellPart>) {
+    let mut fit = keys.clone();
+    loop {
+        let mut parts: Vec<SwellPart> = Vec::new();
+        let mut out: BTreeSet<&String> = BTreeSet::new();
+        for (i, n) in notes.iter().enumerate() {
+            // The run of the part before, if the swell plays it: its start, and where in
+            // the round it may have begun.
+            let mut run: Option<(usize, Vec<u8>)> = None;
+            for (j, (at, key, _, _)) in found[i].iter().enumerate() {
+                let Some(key) = key.as_ref().filter(|key| fit.contains(*key)) else {
+                    run = None;
+                    continue;
+                };
+                let until = ends[i][j];
+                let freq = &n.freq[*at..until];
+                // Every start that plays it, with the root and the frames it plays.
+                let from = |age: usize, starts: &[u8]| -> Option<Vec<(u8, u16, usize)>> {
+                    let played: Vec<_> = starts.iter().filter_map(|&start| swell_root(freq, &Swell { start, ..*swell }, age).map(|(root, near)| (start, root, near))).collect();
+                    (!played.is_empty()).then_some(played)
+                };
+                // Tied on, the vibrato runs on if it can.
+                let on = run.take().and_then(|(began, starts)| from(*at - began, &starts).map(|played| (began, played, false)));
+                let all: Vec<u8> = (0..swell.period() as u8).collect();
+                match on.or_else(|| from(0, &all).map(|played| (*at, played, j > 0))) {
+                    Some((began, played, restarts)) => {
+                        let near = played.iter().map(|one| one.2).max().unwrap_or(0);
+                        let closest = || played.iter().filter(|one| one.2 == near);
+                        let root = closest().next().map_or(0, |one| one.1);
+                        parts.push(SwellPart { note: i, part: j, root, restarts, starts: closest().map(|one| one.0).collect(), near, heard: until - began });
+                        run = Some((began, played.iter().map(|one| one.0).collect()));
+                    }
+                    None => {
+                        out.insert(key);
+                    }
+                }
+            }
+        }
+        if out.is_empty() {
+            return (fit, parts);
+        }
+        let out: Vec<String> = out.into_iter().cloned().collect();
+        out.iter().for_each(|key| {
+            fit.remove(key);
+        });
+    }
+}
+
+/// The register `freq` is counted from if `swell`, `age` frames after it started, plays it:
+/// nine frames in ten close enough ([SWELL_OFF]). Also how many are.
+fn swell_root(freq: &[u16], swell: &Swell, age: usize) -> Option<(u16, usize)> {
+    let first = *freq.first().filter(|&&first| first > 0)? as f64;
+    // first = root + count * (root * share + grown)
+    let share = 2f64.powf(swell.depth as f64 / 1200.0) - 1.0;
+    let count = swell.count_at(age) as f64;
+    let root = ((first - count * swell.grown_at(age) as f64) / (1.0 + count * share)).round();
+    if !(1.0..=65535.0).contains(&root) {
+        return None;
+    }
+    let root_st = semitones(root as u16);
+    let played: Vec<f64> = (0..freq.len()).map(|i| semitones(swell.register(root as u16, age + i).max(1))).collect();
+    let widest = played.iter().map(|st| (st - root_st).abs()).fold(0.0, f64::max);
+    let off = (widest / 2.0).clamp(0.05, SWELL_OFF);
+    let near = freq.iter().zip(&played).filter(|&(&freq, st)| freq > 0 && (semitones(freq) - st).abs() <= off).count();
+    (near * 10 >= freq.len() * 9).then_some((root as u16, near))
+}
+
+/// The vibratos that grow which a note from its start may play: one, with the delay it
+/// shows and, where the count could have been at 0 in the last frame of that, one less.
+/// None if it does not start with two frames at its pitch, or does not swing for
+/// one and a half rounds after them and end a quarter wider.
+fn swell_of(freq: &[u16]) -> Option<Vec<Swell>> {
+    let root = *freq.first().filter(|&&root| root > 0)? as f64;
+    let delay = freq.iter().take_while(|&&other| other as f64 == root).count();
+    if delay < 2 || delay > 250 || freq.len() < delay + 6 {
+        return None;
+    }
+    let off: Vec<f64> = freq.iter().map(|&other| other as f64 - root).collect();
+    // As close as a tenth of a semitone, and a quarter of how far it goes.
+    let widest = off.iter().map(|y| y.abs()).fold(0.0, f64::max);
+    let close = (root * (2f64.powf(SWELL_OFF / 24.0) - 1.0)).min(widest / 4.0);
+    let mut best: Option<(f64, Swell)> = None;
+    for span in 1..=16i32 {
+        let period = 2 * span as usize;
+        if (freq.len() - delay) * 2 < period * 3 {
+            break;
+        }
+        for low in -span..=0 {
+            for start in 0..period {
+                let shape = Swell { delay: delay as u8, low: low as i8, high: (low + span) as i8, start: start as u8, depth: 0, growth: 0, frames: 0 };
+                // Least squares for off = count * (size + growth * frame).
+                let (mut aa, mut ab, mut bb, mut ay, mut by) = (0.0, 0.0, 0.0, 0.0, 0.0);
+                for (age, &y) in off.iter().enumerate().skip(delay) {
+                    let a = shape.count_at(age) as f64;
+                    let b = a * age as f64;
+                    (aa, ab, bb, ay, by) = (aa + a * a, ab + a * b, bb + b * b, ay + a * y, by + b * y);
+                }
+                let det = aa * bb - ab * ab;
+                if det <= 1e-6 {
+                    continue;
+                }
+                let (size, growth) = ((ay * bb - by * ab) / det, (by * aa - ay * ab) / det);
+                let (first, last) = (size + growth * delay as f64, size + growth * (freq.len() - 1) as f64);
+                if growth <= 0.0 || first <= 0.0 || last < first * 1.25 || growth > 1000.0 || size <= -root / 2.0 {
+                    continue;
+                }
+                let worst = off.iter().enumerate().skip(delay).map(|(age, &y)| (y - shape.count_at(age) as f64 * (size + growth * age as f64)).abs()).fold(0.0, f64::max);
+                if worst <= close && best.as_ref().is_none_or(|(least, _)| worst < *least) {
+                    let depth = (1200.0 * ((root + size) / root).log2()).round().clamp(-12000.0, 12000.0) as i16;
+                    best = Some((worst, Swell { depth, growth: (growth * 16.0).round() as i16, ..shape }));
+                }
+            }
+        }
+    }
+    let swell = best.filter(|(_, swell)| swell.growth > 0)?.1;
+    let earlier = Swell { delay: swell.delay - 1, ..swell };
+    let hidden = earlier.count_at(earlier.delay as usize) == 0;
+    Some(if hidden { vec![swell, earlier] } else { vec![swell] })
 }
 
 /// How far apart the pulse widths of one instrument's notes may start, of 4096.
@@ -801,16 +1064,20 @@ fn cluster(notes: &[Note], for_song: bool) -> Result<Clustered, String> {
         *most = frames.max(*most);
     };
     // Per note, its parts: the frame each starts at, its cluster, its root.
-    let mut found: Vec<Vec<(usize, Option<String>, Option<u16>, bool)>> = Vec::with_capacity(notes.len());
+    let mut found: Vec<Vec<Found>> = Vec::with_capacity(notes.len());
+    // Per note, where each of its parts ends.
+    let mut ends: Vec<Vec<usize>> = Vec::with_capacity(notes.len());
     for (i, (n, shape)) in notes.iter().zip(shapes).enumerate() {
         let Some(shape) = shape else {
             found.push(vec![(0, None, None, false)]);
+            ends.push(vec![0]);
             continue;
         };
         // A note that is one note is read on after its gate, if the gate is short.
         let gated = if cuts_of[i].is_empty() { reads[i] } else { gated_frames(n) };
         let nowhere = [false; FIXED_FRAMES];
         let mut parts = Vec::new();
+        let mut until_of = Vec::new();
         // The program of the part before, its cluster, and the frame it started at.
         let mut before: Option<(PitchProg, String, usize)> = None;
         let mut at = 0;
@@ -822,6 +1089,7 @@ fn cluster(notes: &[Note], for_song: bool) -> Result<Clustered, String> {
                     clusters.get_mut(key).expect("the part before is in it").0 += 1;
                     hear(key, until - from);
                     parts.push((at, Some(key.clone()), Some(root), false));
+                    until_of.push(until);
                     at = until;
                     continue;
                 }
@@ -848,15 +1116,19 @@ fn cluster(notes: &[Note], for_song: bool) -> Result<Clustered, String> {
             members.1.push(p);
             hear(&key, until - at);
             parts.push((at, Some(key.clone()), root, at > 0));
+            until_of.push(until);
             before = Some((pitch, key, at));
             at = until;
         }
         if parts.is_empty() {
             parts.push((0, None, None, false));
+            until_of.push(0);
         }
         found.push(parts);
+        ends.push(until_of);
     }
     if for_song {
+        swells(notes, &mut clusters, &mut heard, &mut found, &ends);
         let into = joined(&clusters, &heard);
         // In key order: a joined instrument's medians do not depend on the HashMap's.
         let mut moved: Vec<&String> = into.keys().collect();
@@ -932,6 +1204,8 @@ pub(crate) fn coarse_key(p: &Patch) -> String {
         PitchProg::Arp { offsets, frames_per_step } => format!("arp{offsets:?}@{frames_per_step}"),
         PitchProg::Drum { .. } => "drum".to_string(),
         PitchProg::Vib { .. } => "vib".to_string(),
+        // Not where in its round it starts, nor how long it was heard to grow.
+        PitchProg::Swell(Swell { delay, low, high, depth, growth, .. }) => format!("swell{delay}:{low}:{high}:{depth}:{growth}"),
     };
     let filt = p.filter.as_ref().map(|f| format!("f{:02X}:{:X}", f.mode, f.res)).unwrap_or_else(|| "-".into());
     format!("{:04X}|{}{again}|{pulse}|{pitch}|{filt}|{:?}", p.adsr, wave.join(","), p.cut)
@@ -1622,6 +1896,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_pitch_written_after_the_gate_is_not_a_movement() {
+        // The first frame of every note is still at the pitch of the one before.
+        let note = |before: u8, hi: u8| [vec![(before, 0x21)], vec![(hi, 0x21); 5]].concat();
+        let song = notes_of(&[&note(0x20, 0x20), &note(0x20, 0x30), &note(0x30, 0x18), &note(0x18, 0x26)]);
+        assert_eq!((song.patches.len(), &song.patches[0].pitch), (1, &PitchProg::Steady), "{:?}", song.patches);
+        assert_eq!(song.notes.iter().map(|note| note.root.unwrap()).collect::<Vec<u8>>(), [71, 78, 66, 74]);
+        // A click of noise at one pitch in the second frame, under notes whose pitch is
+        // written ahead of the gate: the first frame is the note's own.
+        let bass = |hi: u8| [vec![(hi, 0x21), (0x40, 0x81)], vec![(hi, 0x21); 4]].concat();
+        let song = notes_of(&[&bass(0x20), &bass(0x20), &bass(0x20), &bass(0x20)]);
+        assert_eq!(song.patches.len(), 1, "{:?}", song.patches);
+        assert!(matches!(&song.patches[0].pitch, PitchProg::Table { steps, .. } if steps[0] == PitchStep::Rel(0)), "{:?}", song.patches);
+        // A note that starts from the pitch before it once, where others do not, does move.
+        let song = notes_of(&[&note(0x40, 0x20), &note(0x20, 0x30), &note(0x60, 0x18), &note(0x50, 0x26)]);
+        assert!(song.patches.iter().any(|patch| patch.pitch != PitchProg::Steady), "{:?}", song.patches);
+    }
+
+    #[test]
     fn a_short_note_is_the_instrument_of_the_long_one_it_begins_like() {
         // Ten calls of one pitch, then a step every call: the short note ends before it.
         let mut long = [(0x1C, 0x41); 18];
@@ -1678,6 +1970,47 @@ pub(crate) mod tests {
         // A swing turns. Near the end of the range it has not gone round.
         let swing: Vec<(usize, u16)> = (0..30).map(|frame| (frame, 0xF00 - 0x20 * (frame as i32 % 14 - 7).unsigned_abs() as u16)).collect();
         assert_eq!(swept(&swing), None);
+    }
+
+    #[test]
+    fn a_vibrato_that_grows_is_one_instrument_on_every_note() {
+        // Three frames at the note, then -1 0 1 0 times a size that grows; every note
+        // finds that count somewhere else, and is at another pitch.
+        let note = |base: i32, start: i32| -> Vec<(u8, u8)> {
+            (0..13).map(|age| (if age < 3 { base } else { base + [-1, 0, 1, 0][((start + age) % 4) as usize] * (4 + age / 2) } as u8, 0x21)).collect()
+        };
+        let song = notes_of(&[&note(0xC0, 0), &note(0xB0, 1), &note(0xA0, 2)]);
+        assert_eq!(song.patches.len(), 1, "{:?}", song.patches);
+        let PitchProg::Swell(swell) = song.patches[0].pitch else { panic!("{:?}", song.patches[0].pitch) };
+        assert_eq!((swell.delay, swell.low, swell.high, swell.frames), (3, -1, 1, 13));
+        assert!((120..=136).contains(&(swell.growth / 16)), "{swell:?}");
+        // In cents: which key is nearest depends on the tune's tuning.
+        for (note, freq) in song.notes.iter().zip([0xC000, 0xB000, 0xA000]) {
+            let (root, cents) = register_pitch(freq, song.clock_hz).unwrap();
+            assert_eq!(note.root.unwrap() as i32 * 100 + note.tuning_cents as i32, root as i32 * 100 + cents as i32);
+        }
+        // Two of them are left as they are: there is little to gain.
+        let two = notes_of(&[&note(0xC0, 0), &note(0xB0, 1)]);
+        assert!(two.patches.iter().all(|patch| matches!(patch.pitch, PitchProg::Table { .. })), "{:?}", two.patches);
+    }
+
+    #[test]
+    fn a_growing_vibrato_is_read_from_the_registers_it_wrote() {
+        let made = Swell { delay: 12, low: -1, high: 2, start: 3, depth: 6, growth: 128, frames: 0 };
+        let freq: Vec<u16> = (0..60).map(|age| made.register(5945, age)).collect();
+        let read = swell_of(&freq).unwrap()[0];
+        assert_eq!((read.low, read.high, read.growth), (made.low, made.high, made.growth));
+        assert!((read.depth - made.depth).abs() <= 1, "{read:?}");
+        for age in 0..60 {
+            assert!(read.register(5945, age).abs_diff(freq[age]) <= 6, "frame {age}");
+        }
+        // Another note, tied on after twenty frames, still has its own pitch found.
+        let tied: Vec<u16> = (20..40).map(|age| made.register(4456, age)).collect();
+        assert!(swell_root(&tied, &read, 20).unwrap().0.abs_diff(4456) <= 3);
+        // A vibrato that stays as wide as it is, and a slide, are not one.
+        let steady = Swell { growth: 0, depth: 60, ..made };
+        assert_eq!(swell_of(&(0..60).map(|age| steady.register(5945, age)).collect::<Vec<u16>>()), None);
+        assert_eq!(swell_of(&(0..60).map(|age: u16| 5945 + 40 * age.saturating_sub(11)).collect::<Vec<u16>>()), None);
     }
 
     #[test]

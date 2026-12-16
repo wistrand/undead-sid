@@ -37,6 +37,12 @@
 //!                `slide@D` adds D to the frequency register every frame, D a signed
 //!                decimal, the same whatever the note, wrapping at either end;
 //!                `slide@DxN` does so for N frames and then stays)
+//!                | `swell:DELAY:LOW:HIGH:START:DEPTH:GROWTH:FRAMES` (a vibrato that
+//!                grows: after DELAY frames at the note, its pitch is off by a count
+//!                times a size. The count goes from LOW to HIGH and back by one a
+//!                frame, from step START of that round at the note-on. The size is
+//!                DEPTH cents of the note and GROWTH frequency register steps more for
+//!                every frame since the note-on, up to FRAMES of them, 0 for no end)
 //!   filter-spec: `-` | `MODE:FC:R` (MODE one of `lp`, `bp`, `hp`, or several joined
 //!                by `+`, as `bp+hp`; 11-bit hex cutoff, resonance nibble)
 //!   cut-spec:    `cut@F:HHHH`: F frames after the note-off the envelope registers
@@ -109,6 +115,57 @@ pub enum PitchProg {
     Arp { offsets: Vec<i8>, frames_per_step: u8 },
     Drum { total_st: f32, per_frame_st: f32 },
     Vib { depth_st: f32, period_frames: f32 },
+    /// A vibrato that grows, which no table can hold.
+    Swell(Swell),
+}
+
+/// A vibrato that gets wider for as long as the note is held: a count that goes up and
+/// down by one a frame, times a size that grows (Mega Apocalypse).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Swell {
+    /// Frames at the note's own pitch first. Count and size run meanwhile.
+    pub delay: u8,
+    /// The ends of the count.
+    pub low: i8,
+    pub high: i8,
+    /// Where in its round, which starts at `low`, the count is at the note-on.
+    pub start: u8,
+    /// The size at the note-on, in cents of the note.
+    pub depth: i16,
+    /// What it grows by a frame, in 1/16 of a frequency register step: the same amount
+    /// whatever the note, as the players that do this add it to the register.
+    pub growth: i16,
+    /// It grows for so many frames; 0, for as long as the note lasts.
+    pub frames: u8,
+}
+
+impl Swell {
+    /// Frames the count takes to go round.
+    pub fn period(&self) -> usize {
+        2 * (self.high as i32 - self.low as i32).max(1) as usize
+    }
+
+    /// The count `age` frames into a note; 0 during the delay.
+    pub fn count_at(&self, age: usize) -> i32 {
+        let period = self.period();
+        let at = (self.start as usize + age % period) % period;
+        match at.min(period - at) {
+            _ if age < self.delay as usize => 0,
+            up => self.low as i32 + up as i32,
+        }
+    }
+
+    /// How much of its growth the size has `age` frames into a note, in register steps.
+    pub fn grown_at(&self, age: usize) -> i32 {
+        let age = if self.frames == 0 { age.min(1 << 16) } else { age.min(self.frames as usize) };
+        (self.growth as i64 * age as i64 / 16) as i32
+    }
+
+    /// The frequency register `age` frames into a note at `base`.
+    pub fn register(&self, base: u16, age: usize) -> u16 {
+        let size = st_to_reg(base, self.depth as f32 / 100.0) as i64 - base as i64 + self.grown_at(age) as i64;
+        (base as i64 + self.count_at(age) as i64 * size).clamp(0, 0xFFFF) as u16
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -235,6 +292,9 @@ impl Patch {
             PitchProg::Vib { depth_st, period_frames } => {
                 let _ = write!(s, " vib:{depth_st:.2}:{period_frames:.0}");
             }
+            PitchProg::Swell(Swell { delay, low, high, start, depth, growth, frames }) => {
+                let _ = write!(s, " swell:{delay}:{low}:{high}:{start}:{depth}:{}:{frames}", *growth as f64 / 16.0);
+            }
         }
         match &self.filter {
             None => s.push_str(" -"),
@@ -343,6 +403,30 @@ fn parse_pitch(s: &str) -> Result<PitchProg, String> {
             let (a, b) = rest.split_once(':').ok_or("vib needs depth:period")?;
             Ok(PitchProg::Vib { depth_st: a.parse().map_err(|e| format!("vib: {e}"))?, period_frames: b.parse().map_err(|e| format!("vib: {e}"))? })
         }
+        "swell" => {
+            let parts: Vec<&str> = rest.split(':').collect();
+            let &[delay, low, high, start, depth, growth, frames] = &parts[..] else {
+                return Err("swell needs DELAY:LOW:HIGH:START:DEPTH:GROWTH:FRAMES".into());
+            };
+            let bad = |e: &dyn std::fmt::Display| format!("swell: {e}");
+            let growth: f64 = growth.parse().map_err(|e| bad(&e))?;
+            if !(-2047.0..=2047.0).contains(&growth) {
+                return Err(format!("swell growth {growth} is out of range"));
+            }
+            let swell = Swell {
+                delay: delay.parse().map_err(|e| bad(&e))?,
+                low: low.parse().map_err(|e| bad(&e))?,
+                high: high.parse().map_err(|e| bad(&e))?,
+                start: start.parse().map_err(|e| bad(&e))?,
+                depth: depth.parse().map_err(|e| bad(&e))?,
+                growth: (growth * 16.0).round() as i16,
+                frames: frames.parse().map_err(|e| bad(&e))?,
+            };
+            if swell.low >= swell.high {
+                return Err(format!("swell: {low} is not below {high}"));
+            }
+            Ok(PitchProg::Swell(swell))
+        }
         _ => Err(format!("bad pitch spec: {s}")),
     }
 }
@@ -372,13 +456,14 @@ fn parse_filter(s: &str) -> Result<Option<FilterProg>, String> {
 }
 
 impl PitchProg {
-    /// The step played `age` frames into a note. None once a slide has begun, and for the
-    /// older programs.
+    /// The step played `age` frames into a note. None once a slide or a swell has begun,
+    /// and for the older programs.
     pub fn step_at(&self, age: usize) -> Option<PitchStep> {
         match self {
             PitchProg::Steady => Some(PitchStep::Rel(0)),
             PitchProg::Table { steps, end: TableEnd::Slide { .. } } => steps.get(age).copied(),
             PitchProg::Table { steps, end } => steps.get(table_index(steps.len(), *end, age)).copied(),
+            PitchProg::Swell(swell) => (age < swell.delay as usize).then_some(PitchStep::Rel(0)),
             _ => None,
         }
     }
@@ -752,6 +837,10 @@ impl PatchSynth {
             PitchProg::Vib { depth_st, period_frames } => {
                 let ph = age as f32 / period_frames.max(1.0) * std::f32::consts::TAU;
                 depth_st * ph.sin()
+            }
+            PitchProg::Swell(swell) => {
+                let base = if s.bend_st == 0.0 { s.base_reg } else { st_to_reg(s.base_reg, s.bend_st) };
+                return swell.register(base, age as usize);
             }
         };
         let st = prog_st + s.bend_st;
@@ -1319,6 +1408,36 @@ mod tests {
         assert_eq!(control("patch b 0998 81,41@1 const:800 steady -")[1..], [0x41; 11]);
         for wrong in ["41,81@2", "41@x", "41@"] {
             assert!(Patch::parse_line(&format!("patch b 0998 {wrong} const:800 steady -")).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_vibrato_can_grow() {
+        let line = "patch lead 00B9 41 - swell:2:-1:2:1:0:8.5:6 -";
+        let patch = Patch::parse_line(line).unwrap().unwrap();
+        assert_eq!(patch.to_line(), line);
+        let PitchProg::Swell(swell) = patch.pitch else { panic!() };
+        assert_eq!((swell.growth, swell.period()), (136, 6));
+        // The count is 0 1 2 1 0 -1 from the note-on, hidden for two frames; the size
+        // stops growing at the sixth.
+        assert_eq!((0..8).map(|age| swell.count_at(age)).collect::<Vec<i32>>(), [0, 0, 2, 1, 0, -1, 0, 1]);
+        assert_eq!((0..8).map(|age| swell.register(5000, age)).collect::<Vec<u16>>(), [5000, 5000, 5034, 5025, 5000, 4958, 5000, 5051]);
+        // The same growth in register steps an octave up, and the depth an octave's.
+        let deep = Swell { depth: 100, growth: 0, ..swell };
+        assert!(deep.register(10_000, 2).abs_diff(10_000 + 2 * 595) <= 2);
+        // Played by the synth, with a bend under it.
+        let mut synth = PatchSynth::new(vec![Patch::parse_line(line).unwrap().unwrap()]);
+        synth.note_on_voice(0, 69, 0, 0.0);
+        let (mut registers, mut freqs) = ([0u8; 25], Vec::new());
+        for _ in 0..8 {
+            for (addr, value) in synth.frame() {
+                registers[addr as usize] = value;
+            }
+            freqs.push(u16::from_le_bytes([registers[0], registers[1]]));
+        }
+        assert_eq!(freqs, (0..8).map(|age| swell.register(midi_to_reg(69), age)).collect::<Vec<u16>>());
+        for wrong in ["swell:2:2:2:1:0:8:6", "swell:2:-1:2:1:0:8", "swell:2:-1:2:1:0:9999:6", "swell:x:-1:2:1:0:8:6"] {
+            assert!(Patch::parse_line(&format!("patch lead 00B9 41 - {wrong} -")).is_err(), "{wrong}");
         }
     }
 

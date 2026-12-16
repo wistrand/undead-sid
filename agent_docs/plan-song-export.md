@@ -706,7 +706,7 @@ same bytes as before on all 50 files.
 
 Reported as a bad extraction. Measured over 180 s; every note is found, with its gate,
 and the pitch under the gate is right in 97.5 % of frames. The first two are fixed, below;
-the third is open.
+the third too, on the same day.
 
 | Fault                        | What the tune does                                        | What the patch says                                                     |
 |------------------------------|-----------------------------------------------------------|-------------------------------------------------------------------------|
@@ -763,6 +763,60 @@ Fixed the same day, in `finish_song` only (`finish` gives the same patches as be
 - 48 tunes, 60 s: 1068 to 1063 instruments, summed sound distance 323.2 to 321.3 dB, no
   figure worse on any tune. Nemesis the Warlock had the same waveform fault: 84.9 to 100 %.
   The pulse is closer on Sanxion, Katakis and Cybernoid II.
+
+**The vibrato that grows**, `PitchProg::Swell` and `PitchProgram::Swell`. What the tune
+does: after 12 calls the pitch is off by a count times a size. The count goes
+`-1 0 1 2 1 0` round and round and runs on from note to note. The size is about a
+sixteenth of a semitone and 8 register steps more for every call since the note-on. A table
+of that fits one pitch, one length and one place in the round.
+
+- `swells` in `extract.rs` reads it from the longest notes by least squares (`swell_of`),
+  then asks of every instrument alike but for pitch whether all its notes can be played by
+  it, from any place in the round (`swell_fits`). It replaces three instruments or more, or
+  none.
+- It stops growing at the longest it was heard, so that a key held for ten seconds does not
+  turn into a siren.
+- Left out: where in its round a note finds the count. The replay starts every note where
+  most of the tune's are, so the swing is out of step with the tune's (the limit Hawkeye
+  has too). That is the lower pitch figure below.
+
+| Mega Apocalypse, 180 s  | Before  | After   |
+|-------------------------|---------|---------|
+| instruments             | 77      | 35      |
+| for one or two notes    | 43      | 12      |
+| pitch within 50 cents   | 97.7 %  | 88.6 %  |
+| sound against the tune  | 4.04 dB | 4.11 dB |
+
+No other of the 48 tunes changes.
+
+### Pitch written a call after the gate (2026-12-16)
+
+The largest single reason found for split instruments in a sample of 1,718 tunes: the first
+one to four frames differ and the rest is the same (13 % of all instruments). In Haakon 92,
+Elite Intro and Robotpop the first frame of nearly every such note is at the pitch the
+voice had before its gate (347 of 355, 323 of 323, 144 of 144): the player sets the gate a
+call before it writes the pitch. `pass_over_late_pitch` gives those frames the pitch that
+follows, if nine in ten notes of a sound do it and the pitches before and after both vary.
+Without the second condition a bass with a fixed click in its second frame lost its own
+pitch to the click (It's a Sin, Dragon's Lair Part II). What is lost
+is that one frame, which is heard where it is not silent.
+
+| 60 s                        | Instruments | Pitch          | Sound          |
+|-----------------------------|-------------|----------------|----------------|
+| Haakon 92                   | 160 to 68   | 99.8 to 90.3 % | 4.90 to 4.92 dB |
+| Elite Intro                 | 118 to 72   | 98.7 to 83.2 % | 3.88 to 3.98 dB |
+| Instant Coffee              | 136 to 48   | 100 to 92.2 %  | 9.33 to 9.35 dB |
+| A Chipful of Love for You   | 202 to 164  | 98.9 to 96.1 % | 5.02 to 5.26 dB |
+| Beach plus Bass (a swell)   | 35 to 10    | 100 %          | 3.07 to 3.22 dB |
+
+The pitch figure falls by the one frame in each note, which is a quarter of a note of four.
+
+Both changes over 902 tunes of HVSC, 40 s: 20338 to 19746 instruments, 38 tunes with fewer, 2 with more.
+
+Still open, with a tune to look at: a fixed pitch that `fixed_frames` misses (Robotpop,
+Vibe, Sommargubbe, Out and About, Type Mismatch), one chord with uneven steps (Levende Ord),
+another chord as another instrument (`design-arpeggio-chords.md`), and noise with a new
+pitch every frame (Heard It Through the Grapevine).
 
 ## Known limits, stated up front
 
