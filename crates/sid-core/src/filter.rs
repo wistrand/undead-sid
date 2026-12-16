@@ -150,7 +150,7 @@ impl FilterParams {
     /// Cutoff at fc, in Hz. All-zero `cutoff_knots` selects the linear base+step map;
     /// otherwise a piecewise-LINEAR interpolation of the knot table, evaluated with
     /// integer segment selection + one lerp (no libm on this per-cycle path).
-    fn cutoff_hz(&self, fc: u16) -> f64 {
+    pub fn cutoff_hz(&self, fc: u16) -> f64 {
         if self.cutoff_knots[CUTOFF_KNOTS - 1] == 0.0 {
             return self.base_hz + self.step_hz * fc as f64;
         }
@@ -183,9 +183,54 @@ impl FilterParams {
         lines
     }
 
+    /// The filter's Q at resonance register value `res`, 0 to 15.
+    pub fn q(&self, res: u8) -> f64 {
+        self.q_min + (self.q_max - self.q_min) * (res & 0x0F) as f64 / 15.0
+    }
+
     fn damping(&self, res: u8) -> f64 {
-        let q = self.q_min + (self.q_max - self.q_min) * (res & 0x0F) as f64 / 15.0;
-        1.0 / q
+        1.0 / self.q(res)
+    }
+
+    /// The gain of the filter at `hz`, for drawing its curve: 1 is the level of the input.
+    /// `fc`, `res` and `mode` as for [Filter::clock], whose loop this is, solved for a
+    /// steady sine. It holds for a quiet input: the input distortion and the cutoff that
+    /// follows the signal (`input_a2`, `fc_mod`) are left out. Uses libm, so never call it
+    /// in the sample path.
+    pub fn response(&self, fc: u16, res: u8, mode: u8, hz: f64) -> f64 {
+        let w = core::f64::consts::TAU * self.cutoff_hz(fc) / PAL_CLOCK_HZ as f64;
+        let damp = self.damping(res);
+        // u = z^-1, one cycle back. From the loop: bp (1 - u) = w hp, lp (1 - u) = w bp,
+        // hp = in - u lp - damp u bp. Multiplied through by (1 - u)^2, so nothing divides
+        // by zero at 0 Hz.
+        let angle = core::f64::consts::TAU * hz / PAL_CLOCK_HZ as f64;
+        let u = (angle.cos(), -angle.sin());
+        let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
+        let d = (1.0 - u.0, -u.1);
+        let d2 = mul(d, d);
+        let du = mul(d, u);
+        let below = (d2.0 + damp * w * du.0 + w * w * u.0, d2.1 + damp * w * du.1 + w * w * u.1);
+        // The taps' weights, as in [Filter::clock].
+        let (low, band, high) = (mode & MODE_LP != 0, mode & MODE_BP != 0, mode & MODE_HP != 0);
+        let mut lp = 0.0;
+        let mut bp = 0.0;
+        let mut hp = 0.0;
+        if low {
+            lp += 1.0;
+        }
+        if band {
+            bp += 1.0;
+        }
+        if high {
+            hp += self.hp_gain;
+        }
+        if low && high {
+            bp += self.notch_leak;
+        } else if low {
+            hp -= self.lp_leak;
+        }
+        let above = (lp * w * w + bp * w * d.0 + hp * d2.0, bp * w * d.1 + hp * d2.1);
+        (above.0.hypot(above.1)) / below.0.hypot(below.1)
     }
 }
 
@@ -429,5 +474,32 @@ mod tests {
         let a = f.clock(0.5, 700, 9, MODE_LP);
         let b = g.clock(0.5, 700, 9, MODE_LP);
         assert_eq!(a.to_bits(), b.to_bits());
+    }
+
+    #[test]
+    fn the_drawn_curve_is_the_loops() {
+        for params in [FilterParams::mos6581(), FilterParams::mos8580()] {
+            for mode in [MODE_LP, MODE_BP, MODE_HP, MODE_LP | MODE_HP, MODE_LP | MODE_BP | MODE_HP] {
+                for (fc, res, hz) in [(600, 0, 250.0), (1100, 8, 1000.0), (1600, 15, 4000.0)] {
+                    let mut filter = Filter::new(params);
+                    let step = core::f64::consts::TAU * hz / PAL_CLOCK_HZ as f64;
+                    let settled = PAL_CLOCK_HZ as usize / 10;
+                    let whole = (20.0 / hz * PAL_CLOCK_HZ as f64).round() as usize;
+                    let (mut s, mut c) = (0.0, 0.0);
+                    for i in 0..settled + whole {
+                        let x = step * i as f64;
+                        // Quiet, so that the parts that follow the signal stay out of it.
+                        let y = filter.clock(x.sin() * 10.0, fc, res, mode);
+                        if i >= settled {
+                            s += y * x.sin();
+                            c += y * x.cos();
+                        }
+                    }
+                    let measured = 2.0 * s.hypot(c) / whole as f64 / 10.0;
+                    let drawn = params.response(fc, res, mode, hz);
+                    assert!((measured / drawn - 1.0).abs() < 1e-3, "mode {mode:02x} fc {fc} res {res}: {measured} {drawn}");
+                }
+            }
+        }
     }
 }

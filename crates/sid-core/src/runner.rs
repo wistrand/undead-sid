@@ -108,6 +108,7 @@ pub struct SidRunner {
     hist2: [f32; 2 * T_NARROW], // stage 2: intermediate samples, slot = index % taps
     queue: VecDeque<(u64, u8, u8)>, // (absolute cycle, addr, val), non-decreasing
     hiss: bool,                     // noise floor requested (re-applied after a restore)
+    muted: u8,                      // voices left out of the mix (re-applied after a restore)
 }
 
 impl SidRunner {
@@ -124,6 +125,7 @@ impl SidRunner {
             hist2: [0.0; 2 * T_NARROW],
             queue: VecDeque::new(),
             hiss: false,
+            muted: 0,
         };
         r.realign();
         r
@@ -160,6 +162,13 @@ impl SidRunner {
         self.hiss = on;
         let peak = if on { self.sid.default_noise_floor() } else { 0.0 };
         self.sid.set_noise_floor(peak);
+    }
+
+    /// Leave voices out of the mix ([Sid::set_muted]). Takes effect at the next cycle
+    /// clocked, and survives [Self::restore].
+    pub fn set_muted(&mut self, voices: u8) {
+        self.muted = voices;
+        self.sid.set_muted(voices);
     }
 
     /// Set the envelopes' free-running rate-counter phase (the power-on initial
@@ -311,6 +320,7 @@ impl SidRunner {
         sid.load(&mut r).ok_or("short or invalid snapshot (chip state)")?;
         self.sid = sid;
         self.set_noise_floor(self.hiss);
+        self.set_muted(self.muted);
         self.cycle = cycle;
         self.sample = samples_by_clock / PAL_CLOCK_HZ as u64;
         self.realign();
@@ -472,5 +482,38 @@ mod tests {
         let mut out = vec![0.0f32; 4800];
         r.process(&mut out);
         assert!(out.iter().any(|s| s.abs() > 0.01), "volume write was lost");
+    }
+
+    #[test]
+    fn muted_voices_leave_the_mix_and_run_on() {
+        for model in [ChipModel::Mos6581, ChipModel::Mos8580] {
+            let render = |muted: u8, voices: bool| {
+                let mut r = SidRunner::new(model, 48_000);
+                r.enqueue(0, 0x18, 0x1F);
+                r.enqueue(0, 0x17, 0xA2);
+                r.enqueue(0, 0x16, 0x40);
+                for v in 0..3 * voices as u8 {
+                    r.enqueue(0, v * 7 + 1, 0x11 + v * 9);
+                    r.enqueue(0, v * 7 + 6, 0xF4);
+                    r.enqueue(0, v * 7 + 4, 0x21);
+                }
+                r.set_muted(muted);
+                let mut out = vec![0.0f32; 9_600];
+                r.process(&mut out);
+                (out, r)
+            };
+            let (heard, whole) = render(0, true);
+            let (silent, mut muted) = render(7, true);
+            assert_eq!(silent, render(0, false).0);
+            assert_ne!(heard, silent);
+            for v in 0..3 {
+                assert_eq!(muted.sid().voice_output(v), whole.sid().voice_output(v));
+            }
+            // A restore keeps the choice.
+            muted.restore(&whole.snapshot()).unwrap();
+            let mut out = vec![0.0f32; 9_600];
+            muted.process(&mut out);
+            assert!(out[4_800..].iter().all(|s| s.abs() < 0.01));
+        }
     }
 }

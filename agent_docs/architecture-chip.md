@@ -44,6 +44,18 @@ deterministic, so native and wasm renders of one trace must be bit-identical: as
 equality, no tolerance bands. That is why the runtime path uses no host libm. The `ev_*`
 ABI and the snapshot format are contracts (see [CLAUDE.md](../CLAUDE.md) "Invariants").
 
+For displays and for muting a voice, none of it on the chip, in the snapshot or in the
+`ev_*` ABI:
+
+- `Sid::voice_output` and `Sid::filter_output`: what a voice and the filter gave in the
+  last clocked cycle, before the volume.
+- `Sid::set_muted`, `SidRunner::set_muted`: voices left out of the mix. A muted voice runs
+  on, so sync, ring modulation, OSC3 and ENV3 do not change. `SidRunner::restore` applies
+  it again.
+- `FilterParams::response`: the filter's gain at a frequency, to draw its curve. It leaves
+  out `input_a2` and `fc_mod`, so it holds for a quiet signal. Never call it in the sample
+  path: it uses libm.
+
 ## The chip core, by subcomponent
 
 | Subcomponent           | Fidelity target                        | Source of truth                                   | Verification                                        |

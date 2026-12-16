@@ -64,6 +64,14 @@ Non-obvious traps in the SID crates and the harness, with the symptom that revea
   `analog::OutputPath` and the band-log metric, never by raw waveform distance, and treat a
   low-band residual as buzz until the debuzzed measurement says otherwise.
 
+- **Never read `AudioContext.outputLatency` in Firefox.** It can hang the page for good
+  while a tune plays. Measured 2026-12-16 in undead-sid-synth (Firefox 161, Linux):
+  `docs/player.js` read it for every drawn frame and hung in 5 of 5 runs within ten
+  rounds; without it 50 rounds finished. `outputDelay` in `player.js` assumes a value
+  there and asks other browsers once a second. The place inside Firefox was not traced.
+  Never keep the first value either: Chrome starts at 0 and takes most of a second to
+  reach the real one, so it is asked for every frame in the first two seconds.
+
 - **`SidRunner::advance_to_cycle` desynchronizes a runner that then renders.** It moves the
   cycle count but not the sample position, so the next `process` clocks one cycle per
   sample until the position catches up: slow motion, heard as silence and a late first

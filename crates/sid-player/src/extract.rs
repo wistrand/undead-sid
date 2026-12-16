@@ -367,7 +367,7 @@ impl Extractor {
     pub fn finish(self) -> Result<Vec<(Patch, usize)>, String> {
         let max_patches = self.max_patches;
         let (notes, _, _) = self.close();
-        let mut ranked = cluster(&notes)?.ranked;
+        let mut ranked = cluster(&notes, false)?.ranked;
         ranked.truncate(max_patches);
         Ok(ranked)
     }
@@ -375,11 +375,14 @@ impl Extractor {
     /// What was played so far as notes: when each began and ended, on which voice, at
     /// which pitch, and which instrument played it. A gate held over several notes
     /// gives the first of them and the rest tied to it ([cuts]). Every instrument is in the song,
-    /// whatever `max_patches` this extractor was made with; [Extractor::finish] returns
-    /// the first of the same list.
+    /// whatever `max_patches` this extractor was made with. They are fewer than
+    /// [Extractor::finish] finds and can count from another pitch: a song's instruments
+    /// are joined where a shorter note is all that sets them apart ([joined]), and its
+    /// notes are named after the pitch they settle on ([settled]).
     pub fn finish_song(self) -> Result<Song, String> {
-        let (notes, duration_cycles, frame_cycles) = self.close();
-        let Clustered { ranked, parts_of, tuning } = cluster(&notes)?;
+        let (mut notes, duration_cycles, frame_cycles) = self.close();
+        notes.iter_mut().for_each(pass_over_silence);
+        let Clustered { ranked, parts_of, tuning } = cluster(&notes, true)?;
         let clock_hz = sid_core::PAL_CLOCK_HZ as u32;
         let mut song_notes: Vec<SongNote> = Vec::with_capacity(notes.len());
         for (n, parts) in notes.iter().zip(&parts_of) {
@@ -643,6 +646,97 @@ fn departs(freq: &[u16], start: usize, period: usize) -> Option<usize> {
     (first >= TIED_FRAMES && freq.len() - first >= TIED_FRAMES && off * 2 >= after.len()).then_some(first)
 }
 
+/// Gives a gated frame that makes no sound (the test bit set, or no waveform) the pitch
+/// of the next one that does. What the frequency register holds there is often the note
+/// before: Dazzler starts every note with such a frame, and had an instrument for every
+/// interval and a wrong key for every note.
+fn pass_over_silence(n: &mut Note) {
+    for i in (1..gated_frames(n)).rev() {
+        let control = n.ctrl[i - 1];
+        if control & 0x08 != 0 || control & 0xF0 == 0 {
+            (n.freq[i - 1], n.freq_at[i - 1]) = (n.freq[i], n.freq_at[i]);
+        }
+    }
+}
+
+/// The pitch a note settles on, if that is not `root`, the one it starts on: most of
+/// `frames` lie within half a semitone of it, and at least twice as many as lie that
+/// near `root`. The demo tune's saw lead starts every note with one frame an octave up.
+/// Of the register values that near, the one played most, then the lowest.
+fn settled(n: &Note, frames: &[usize], root: u16) -> Option<u16> {
+    let heard: Vec<u16> = frames.iter().take(SETTLE_FRAMES).map(|&i| n.freq[i]).collect();
+    let near = |freq: u16| heard.iter().filter(|&&other| (semitones(other) - semitones(freq)).abs() <= 0.5).count();
+    let most = heard.iter().copied().max_by_key(|&freq| (near(freq), std::cmp::Reverse(freq)))?;
+    if near(most) * 10 < heard.len() * 6 || near(most) < 2 * near(root) || (semitones(most) - semitones(root)).abs() <= TIED_STEP {
+        return None;
+    }
+    let count = |freq: u16| heard.iter().filter(|&&other| other == freq).count();
+    heard.iter().copied().filter(|&freq| (semitones(freq) - semitones(most)).abs() <= 0.5).max_by_key(|&freq| (count(freq), std::cmp::Reverse(freq)))
+}
+
+/// How much of a note [settled] looks at.
+const SETTLE_FRAMES: usize = 256;
+
+/// Which instruments of a song are another one heard for less long: same in everything
+/// but pitch movement, and for as many frames as any of its notes was read the movement
+/// is the other's, within [RUNS_ON]. Per key of `clusters` that is one, the key of the
+/// other. A vibrato that starts after ten frames is not heard in a note of eight, which
+/// is still the same instrument. Its pulse width has to start at the same place too,
+/// within [PULSE_OFF]. `heard` is the most frames read of a note of each.
+fn joined(clusters: &HashMap<String, (usize, Vec<Patch>)>, heard: &HashMap<String, usize>) -> HashMap<String, String> {
+    let mut alike: HashMap<String, Vec<&String>> = HashMap::new();
+    for (key, (_, members)) in clusters {
+        let mut shape = members[0].clone();
+        shape.pitch = PitchProg::Steady;
+        alike.entry(coarse_key(&shape)).or_default().push(key);
+    }
+    let mut into = HashMap::new();
+    for mut keys in alike.into_values() {
+        // The longest heard first: the others are looked for in those.
+        keys.sort_by_key(|&key| (std::cmp::Reverse((heard[key], clusters[key].0)), key));
+        let mut kept: Vec<(&String, usize)> = Vec::new();
+        for key in keys {
+            let (uses, members) = &clusters[key];
+            let start = pulse_start(members);
+            let same = |other: &String| pulse_start(&clusters[other].1).abs_diff(start) <= PULSE_OFF && (0..heard[key]).all(|frame| same_step(&clusters[other].1[0].pitch, &members[0].pitch, frame));
+            // Where several play it, the one with most notes; of equals the first.
+            let found = kept.iter_mut().filter(|(other, _)| same(other)).reduce(|best, next| if next.1 > best.1 { next } else { best });
+            match found {
+                Some((other, total)) => {
+                    *total += uses;
+                    into.insert(key.clone(), other.to_string());
+                }
+                None => kept.push((key, *uses)),
+            }
+        }
+    }
+    into
+}
+
+/// How far apart the pulse widths of one instrument's notes may start, of 4096.
+/// PROVISIONAL: a choice, not a measurement.
+const PULSE_OFF: u16 = 0x80;
+
+/// Where the pulse width of an instrument starts; its lower end if it swings.
+fn pulse_start(members: &[Patch]) -> u16 {
+    match merge(members).pulse {
+        PulseProg::None => 0,
+        PulseProg::Const(width) => width,
+        PulseProg::Sweep { start, .. } | PulseProg::Wrap { start, .. } => start,
+        PulseProg::Pwm { lo, .. } => lo,
+    }
+}
+
+/// Whether two pitch programs play the same, within [RUNS_ON], `frame` frames into a
+/// note. A slide is compared up to where it starts: what it does then is not in cents.
+fn same_step(a: &PitchProg, b: &PitchProg, frame: usize) -> bool {
+    match (a.step_at(frame), b.step_at(frame)) {
+        (Some(PitchStep::Rel(a)), Some(PitchStep::Rel(b))) => (a as f64 - b as f64).abs() <= RUNS_ON * 100.0,
+        (Some(PitchStep::Abs(a)), Some(PitchStep::Abs(b))) => a == b || (a > 0 && b > 0 && (semitones(a) - semitones(b)).abs() <= RUNS_ON),
+        _ => false,
+    }
+}
+
 /// What [cluster] makes of the notes.
 struct Clustered {
     /// The instruments, most used first, each with how many notes it played.
@@ -656,14 +750,15 @@ struct Clustered {
 
 /// Classifies every note and groups the results into instruments, most used first, each
 /// with its note count; and for every note its parts and their instruments (None for a
-/// note with no observed frame or no waveform program).
-fn cluster(notes: &[Note]) -> Result<Clustered, String> {
+/// note with no observed frame or no waveform program). `for_song`: as a song has them,
+/// see [Extractor::finish_song].
+fn cluster(notes: &[Note], for_song: bool) -> Result<Clustered, String> {
     let tuning = scale_tuning(notes);
     // A note is read up to where it becomes another under the same gate.
     let cuts_of: Vec<Vec<usize>> = notes.iter().map(|n| if n.ctrl.is_empty() { Vec::new() } else { cuts(n) }).collect();
     // First what each note is apart from its pitch, so that notes of one instrument can
     // be compared frame by frame to find the frames played at a fixed pitch.
-    let shapes: Vec<Option<Patch>> = notes.iter().map(|n| if n.ctrl.is_empty() { None } else { shape(n) }).collect();
+    let shapes: Vec<Option<Patch>> = notes.iter().map(|n| if n.ctrl.is_empty() { None } else { shape(n, for_song) }).collect();
     // A pitch a note only ends on is the instrument's, not the next note's written
     // ahead, if two notes of one shape move the same way from start to end and the note
     // after one of them starts on another pitch. The demo tune's snare and kick fall a
@@ -699,6 +794,12 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
     // merge into the cluster as medians (a swept bass is ONE instrument, not one
     // cluster per cutoff value).
     let mut clusters: HashMap<String, (usize, Vec<Patch>)> = HashMap::new();
+    // Per cluster, the most frames of one note that its pitch program was heard for.
+    let mut heard: HashMap<String, usize> = HashMap::new();
+    let mut hear = |key: &str, frames: usize| {
+        let most = heard.entry(key.to_string()).or_default();
+        *most = frames.max(*most);
+    };
     // Per note, its parts: the frame each starts at, its cluster, its root.
     let mut found: Vec<Vec<(usize, Option<String>, Option<u16>, bool)>> = Vec::with_capacity(notes.len());
     for (i, (n, shape)) in notes.iter().zip(shapes).enumerate() {
@@ -719,6 +820,7 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
             if let Some((program, key, from)) = &before {
                 if let Some(root) = runs_on(n, program, *from, at, until) {
                     clusters.get_mut(key).expect("the part before is in it").0 += 1;
+                    hear(key, until - from);
                     parts.push((at, Some(key.clone()), Some(root), false));
                     at = until;
                     continue;
@@ -726,7 +828,7 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
             }
             let fixed = if at == 0 { &fixed[&coarse_key(&shape)] } else { &nowhere };
             let mut part = slice(n, at, until);
-            let (mut pitch, mut role, mut root) = pitch_program(&part, fixed, until - at, tuning);
+            let (mut pitch, mut role, mut root) = pitch_program(&part, fixed, until - at, tuning, for_song);
             // A loop the note then leaves: the part ends there, and is read again
             // without what follows.
             if let PitchProg::Table { steps, end: TableEnd::Loop(start) } = &pitch {
@@ -734,7 +836,7 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
                 if let Some(left) = departs(&part.freq, *start, steps.len() - start).filter(|left| at + left < gated_frames(n)) {
                     until = at + left;
                     part = slice(n, at, until);
-                    (pitch, role, root) = pitch_program(&part, fixed, until - at, tuning);
+                    (pitch, role, root) = pitch_program(&part, fixed, until - at, tuning, for_song);
                 }
             }
             let mut p = shape.clone();
@@ -744,6 +846,7 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
             let members = clusters.entry(key.clone()).or_default();
             members.0 += 1;
             members.1.push(p);
+            hear(&key, until - at);
             parts.push((at, Some(key.clone()), root, at > 0));
             before = Some((pitch, key, at));
             at = until;
@@ -752,6 +855,26 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
             parts.push((0, None, None, false));
         }
         found.push(parts);
+    }
+    if for_song {
+        let into = joined(&clusters, &heard);
+        // In key order: a joined instrument's medians do not depend on the HashMap's.
+        let mut moved: Vec<&String> = into.keys().collect();
+        moved.sort();
+        for key in moved {
+            let (uses, members) = clusters.remove(key).expect("a cluster is joined once");
+            let other = clusters.get_mut(&into[key]).expect("joined to one that is kept");
+            // A short note hears a pulse sweep only begin, as it does a vibrato: how far
+            // and how fast it goes is taken from the notes heard longest.
+            let pulse = merge(&other.1).pulse;
+            other.0 += uses;
+            other.1.extend(members.into_iter().map(|member| Patch { pulse: pulse.clone(), ..member }));
+        }
+        for (_, key, _, _) in found.iter_mut().flatten() {
+            if let Some(other) = key.as_ref().and_then(|key| into.get(key)) {
+                *key = Some(other.clone());
+            }
+        }
     }
     // Most used first; equal counts in key order, so the same tune always gives the same
     // list (a HashMap's own order changes from run to run).
@@ -774,15 +897,17 @@ fn cluster(notes: &[Note]) -> Result<Clustered, String> {
 
 /// Cluster identity: adsr + wave program shape (sustain counts normalized) + pulse KIND
 /// + pitch class + filter mode/res. Excludes pulse-width and cutoff VALUES.
-fn coarse_key(p: &Patch) -> String {
+pub(crate) fn coarse_key(p: &Patch) -> String {
     // A program that goes on after the gate is played by the frame: its lengths count.
     let after_gate = p.wave.iter().any(|(control, _)| control & 1 == 0);
     let last = p.wave.len().saturating_sub(1);
-    let wave: Vec<String> = p.wave.iter().enumerate().map(|(i, (c, n))| format!("{c:02X}x{}", if after_gate && i < last { *n } else { (*n).min(3) })).collect();
+    let wave: Vec<String> = p.wave.iter().enumerate().map(|(i, (c, n))| format!("{c:02X}x{}", if after_gate && i < last || p.wave_loop.is_some() { *n } else { (*n).min(3) })).collect();
+    let again = p.wave_loop.map_or(String::new(), |from| format!("@{from}"));
     let pulse = match p.pulse {
         PulseProg::None => "none",
         PulseProg::Const(_) => "const",
-        PulseProg::Sweep { .. } => "sweep",
+        // A wrap is a sweep heard for long enough.
+        PulseProg::Sweep { .. } | PulseProg::Wrap { .. } => "sweep",
         PulseProg::Pwm { .. } => "pwm",
     };
     let pitch = match &p.pitch {
@@ -809,7 +934,7 @@ fn coarse_key(p: &Patch) -> String {
         PitchProg::Vib { .. } => "vib".to_string(),
     };
     let filt = p.filter.as_ref().map(|f| format!("f{:02X}:{:X}", f.mode, f.res)).unwrap_or_else(|| "-".into());
-    format!("{:04X}|{}|{pulse}|{pitch}|{filt}|{:?}", p.adsr, wave.join(","), p.cut)
+    format!("{:04X}|{}{again}|{pulse}|{pitch}|{filt}|{:?}", p.adsr, wave.join(","), p.cut)
 }
 
 /// One patch per cluster: the program shape from the first member, numeric fields
@@ -817,7 +942,7 @@ fn coarse_key(p: &Patch) -> String {
 fn merge(members: &[Patch]) -> Patch {
     let mut p = members[0].clone();
     // The final (sustaining) wave entry's repeat count is meaningless; normalize.
-    if let Some(last) = p.wave.last_mut() {
+    if let Some(last) = p.wave.last_mut().filter(|_| p.wave_loop.is_none()) {
         if last.1 >= 4 {
             last.1 = 1;
         }
@@ -829,10 +954,15 @@ fn merge(members: &[Patch]) -> Patch {
     p.pulse = match p.pulse {
         PulseProg::None => PulseProg::None,
         PulseProg::Const(_) => PulseProg::Const(med(members.iter().filter_map(|m| if let PulseProg::Const(x) = m.pulse { Some(x as i64) } else { None }).collect()) as u16),
-        PulseProg::Sweep { .. } => {
-            let starts: Vec<i64> = members.iter().filter_map(|m| if let PulseProg::Sweep { start, .. } = m.pulse { Some(start as i64) } else { None }).collect();
-            let deltas: Vec<i64> = members.iter().filter_map(|m| if let PulseProg::Sweep { delta, .. } = m.pulse { Some(delta as i64) } else { None }).collect();
-            PulseProg::Sweep { start: med(starts) as u16, delta: med(deltas) as i16 }
+        PulseProg::Sweep { .. } | PulseProg::Wrap { .. } => {
+            let sweeps: Vec<(i64, i64)> = members.iter().filter_map(|m| if let PulseProg::Sweep { start, delta } | PulseProg::Wrap { start, delta } = m.pulse { Some((start as i64, delta as i64)) } else { None }).collect();
+            let (start, delta) = (med(sweeps.iter().map(|sweep| sweep.0).collect()) as u16, med(sweeps.iter().map(|sweep| sweep.1).collect()) as i16);
+            // One note that went round says what the instrument does at the end.
+            if members.iter().any(|m| matches!(m.pulse, PulseProg::Wrap { .. })) {
+                PulseProg::Wrap { start, delta }
+            } else {
+                PulseProg::Sweep { start, delta }
+            }
         }
         PulseProg::Pwm { .. } => {
             let f = |pick: fn(&PulseProg) -> Option<i64>| med(members.iter().filter_map(|m| pick(&m.pulse)).collect());
@@ -855,14 +985,15 @@ fn merge(members: &[Patch]) -> Patch {
 /// What a note's pitch does, the role that names its patch, and the frequency register
 /// value the program counts from (None: the note has no frequency). `fixed` marks the
 /// frames its instrument plays at a fixed pitch ([fixed_frames]); `gated` is how many
-/// frames of the note are read; `tuning` is where the tune's scale lies ([scale_tuning]).
+/// frames of the note are read; `tuning` is where the tune's scale lies ([scale_tuning]);
+/// `settle` has the note counted from the pitch it settles on ([settled]).
 ///
 /// Any movement is kept as a table of what was played while the gate was set. Where the
 /// note comes round to the same register values again the table loops (an arpeggio, a
 /// vibrato, either of them after a start that is played once); where it ends by moving
 /// the register the same amount every frame the table ends in that slide; otherwise it
 /// holds its last step.
-fn pitch_program(n: &Note, fixed: &[bool; FIXED_FRAMES], gated: usize, tuning: i16) -> (PitchProg, &'static str, Option<u16>) {
+fn pitch_program(n: &Note, fixed: &[bool; FIXED_FRAMES], gated: usize, tuning: i16, settle: bool) -> (PitchProg, &'static str, Option<u16>) {
     let is_fixed = |i: usize| i < FIXED_FRAMES && fixed[i];
     let any_fixed = (0..gated).any(is_fixed);
     let noise = n.ctrl.iter().take(6).any(|c| c & 0x80 != 0);
@@ -895,6 +1026,9 @@ fn pitch_program(n: &Note, fixed: &[bool; FIXED_FRAMES], gated: usize, tuning: i
     let changes = offsets.windows(2).filter(|pair| pair[0] != pair[1]).count();
     let cyclic = span >= 1.5 && (2..=6).contains(&distinct.len()) && changes >= 3 && changes >= distinct.len() && distinct.last().is_some_and(|&top| top <= 24);
     let mut root = n.freq[if cyclic { lowest } else { first }];
+    if settle && !cyclic {
+        root = settled(n, &candidates, root).unwrap_or(root);
+    }
     // A note that starts off the scale glides in from the note before it (Comic Bakery:
     // 42 cents). The note is then the pitch it comes back to most, and of those the
     // one nearest the scale: a MIDI file has the note's number and not its tuning.
@@ -1001,10 +1135,74 @@ const WAVE_HELD: u8 = 8;
 /// The most steps a waveform program keeps.
 const WAVE_STEPS: usize = 8;
 
+/// The waveform program of a note that goes round the same steps for as long as it is
+/// gated, and the step it goes back to: Mega Apocalypse puts a frame of noise into a bass
+/// every sixth. It has to be heard twice, the second time up to where the note ends.
+fn looped_wave(n: &Note) -> Option<(Vec<(u8, u8)>, u8)> {
+    if ends_at_cut(n) {
+        return None;
+    }
+    let mut runs: Vec<(u8, u8)> = Vec::new();
+    for &control in &n.ctrl[..gated_frames(n).min(n.ctrl.len())] {
+        match runs.last_mut() {
+            Some((last, frames)) if *last == control => *frames = frames.saturating_add(1),
+            _ => runs.push((control, 1)),
+        }
+    }
+    for len in 2..=WAVE_STEPS {
+        for from in 0..=len - 2 {
+            let cycle = len - from;
+            let again = |at: usize| {
+                let (run, before) = (runs[at], runs[at - cycle]);
+                run.0 == before.0 && (run.1 == before.1 || at + 1 == runs.len() && run.1 < before.1)
+            };
+            if runs.len() >= from + 2 * cycle && (len..runs.len()).all(again) {
+                runs.truncate(len);
+                return Some((runs, from as u8));
+            }
+        }
+    }
+    None
+}
+
+/// The pulse program of a note whose width moves by the same amount every frame, going
+/// on from the other end of the range where it passes one. `widths` are the frames it
+/// plays a pulse in and the register then: a frame of noise between two of them is
+/// counted, which an average of the differences cannot do.
+fn swept(widths: &[(usize, u16)]) -> Option<PulseProg> {
+    const RANGE: i32 = 0x1000;
+    // Per step: how far a frame, and whether the register went round in it.
+    let steps: Vec<(Option<i32>, bool)> = widths
+        .windows(2)
+        .map(|pair| {
+            let (frames, moved) = ((pair[1].0 - pair[0].0) as i32, pair[1].1 as i32 - pair[0].1 as i32);
+            let short = (moved + RANGE / 2).rem_euclid(RANGE) - RANGE / 2;
+            ((short % frames == 0).then_some(short / frames), short != moved)
+        })
+        .collect();
+    let mut deltas: Vec<i32> = steps.iter().filter_map(|step| step.0).collect();
+    deltas.sort_unstable();
+    let delta = *deltas.get(deltas.len() / 2)?;
+    let alike = deltas.iter().filter(|&&other| other == delta).count();
+    let round = steps.iter().any(|&(step, round)| round && step == Some(delta));
+    // Without having gone round it could as well be a swing about to turn.
+    if delta == 0 || steps.len() < 3 || if round { alike * 10 < steps.len() * 9 } else { alike < steps.len() } {
+        return None;
+    }
+    let mut starts: Vec<i32> = widths.iter().map(|&(frame, width)| (width as i32 - delta * frame as i32).rem_euclid(RANGE)).collect();
+    starts.sort_unstable();
+    // A note that starts with noise may have gone round before its first pulse: a sweep
+    // from there would stop at the end of the range and stay.
+    let round = round || !(0..RANGE).contains(&(widths[0].1 as i32 - delta * widths[0].0 as i32));
+    let (start, delta) = (starts[starts.len() / 2] as u16, delta as i16);
+    Some(if round { PulseProg::Wrap { start, delta } } else { PulseProg::Sweep { start, delta } })
+}
+
 /// Everything about a note's patch but its pitch program and name: envelope, waveform
 /// program, pulse program and filter (the classifier from the analysis pass, simplified
-/// to what PatchSynth can express).
-fn shape(n: &Note) -> Option<Patch> {
+/// to what PatchSynth can express). `for_song` also looks for a waveform program that
+/// loops ([looped_wave]) and a pulse sweep that wraps ([swept]).
+fn shape(n: &Note, for_song: bool) -> Option<Patch> {
     // Wave program: runs of the same control byte, up to the one that is held. With
     // the gate set that is the first to last WAVE_HELD frames (a shorter one is a step:
     // Cybernoid II plays saw, pulse for four frames, saw). After the gate is cleared
@@ -1037,19 +1235,26 @@ fn shape(n: &Note) -> Option<Patch> {
     if wave.is_empty() {
         return None;
     }
+    let mut wave_loop = None;
+    if let Some((looped, from)) = looped_wave(n).filter(|_| for_song) {
+        (wave, wave_loop) = (looped, Some(from));
+    }
 
     // Pulse program from the pw trajectory while a pulse waveform is selected.
     // Read while the gate is set and for the frame after: later the width is whatever
     // the player leaves it at, or the next note's (Parallax). A note gated for a frame
     // or two has all its sound after the gate, and is read as far as its pitch is.
     let read = if gated_frames(n) < 3 { read_frames(n).max(gated_frames(n) + 1) } else { gated_frames(n) + 1 };
-    let pws: Vec<u16> = n.pw.iter().zip(&n.ctrl).take(read).filter(|(_, c)| **c & 0x40 != 0).map(|(p, _)| *p).collect();
+    let widths: Vec<(usize, u16)> = n.pw.iter().zip(&n.ctrl).enumerate().take(read).filter(|(_, (_, c))| **c & 0x40 != 0).map(|(frame, (p, _))| (frame, *p)).collect();
+    let pws: Vec<u16> = widths.iter().map(|width| width.1).collect();
     let pulse = if pws.is_empty() {
         PulseProg::None
     } else {
         let (lo, hi) = (*pws.iter().min().unwrap(), *pws.iter().max().unwrap());
         if hi - lo < 0x10 {
             PulseProg::Const(pws[0])
+        } else if let Some(sweep) = swept(&widths).filter(|_| for_song) {
+            sweep
         } else {
             let d: Vec<i32> = pws.windows(2).map(|p| p[1] as i32 - p[0] as i32).collect();
             let flips = d.windows(2).filter(|p| p[0] != 0 && p[1] != 0 && (p[0] > 0) != (p[1] > 0)).count();
@@ -1077,7 +1282,7 @@ fn shape(n: &Note) -> Option<Patch> {
 
     // A note that ends at its cut is cut by its note-off.
     let cut = n.cut.map(|(frames, value, _)| (if held_on { 0 } else { frames.min(255) as u8 }, value));
-    Some(Patch { name: String::new(), adsr: n.adsr, wave, pulse, pitch: PitchProg::Steady, filter, cut })
+    Some(Patch { name: String::new(), adsr: n.adsr, wave, wave_loop, pulse, pitch: PitchProg::Steady, filter, cut })
 }
 
 #[cfg(test)]
@@ -1369,6 +1574,118 @@ pub(crate) mod tests {
         let (channel, key, start, end) = notes[0];
         assert_eq!((channel, key), (0, 68));
         assert!((end - start).abs_diff(24 * 20) <= 2, "{start} to {end}");
+        // With chords as notes, the three keys for as long, on a sound that holds them.
+        let chords = song.with_chords_as_notes();
+        assert_eq!(midi_notes(&chords), [(0, 68, start, end), (0, 72, start, end), (0, 75, start, end)]);
+        assert_eq!(chords.patches[0].pitch, PitchProg::Steady);
+    }
+
+    /// Notes of a pulse on voice 1, one after another with eight calls between them: the
+    /// frequency high byte and control of every call the gate is set for.
+    fn notes_of(notes: &[&[(u8, u8)]]) -> Song {
+        let (mut freq_hi, mut control) = ([0x1C; 64], [0x40; 64]);
+        let mut call = 1;
+        for note in notes {
+            for &(hi, ctrl) in *note {
+                (freq_hi[call], control[call]) = (hi, ctrl);
+                call += 1;
+            }
+            let rest = freq_hi[call - 1];
+            freq_hi[call..call + 8].fill(rest);
+            call += 8;
+        }
+        song_of(&scripted(&freq_hi, &control), 60)
+    }
+
+    #[test]
+    fn a_note_is_named_after_the_pitch_it_settles_on() {
+        // One call an octave up, then the note.
+        let mut note = [(0x1C, 0x41); 12];
+        note[0].0 = 0x38;
+        let song = notes_of(&[&note]);
+        assert_eq!(song.notes[0].root, Some(68));
+        assert_eq!(song.patches[0].pitch, PitchProg::Table { steps: vec![PitchStep::Rel(1200), PitchStep::Rel(0)], end: TableEnd::Hold });
+        // Half the note on each pitch settles nothing: the first names it.
+        note[..6].fill((0x38, 0x41));
+        assert_eq!(notes_of(&[&note]).notes[0].root, Some(80));
+    }
+
+    #[test]
+    fn a_frame_that_makes_no_sound_says_nothing_about_the_pitch() {
+        // The test bit for one call, the register still on another note each time.
+        let (mut low, mut high) = ([(0x1C, 0x41); 12], [(0x1C, 0x41); 12]);
+        (low[0], high[0]) = ((0x10, 0x49), (0x30, 0x49));
+        let song = notes_of(&[&low, &high]);
+        assert_eq!(song.patches.len(), 1, "{:?}", song.patches);
+        assert_eq!(song.patches[0].pitch, PitchProg::Steady);
+        assert!(song.notes.iter().all(|note| note.root == Some(68)), "{:?}", song.notes);
+    }
+
+    #[test]
+    fn a_short_note_is_the_instrument_of_the_long_one_it_begins_like() {
+        // Ten calls of one pitch, then a step every call: the short note ends before it.
+        let mut long = [(0x1C, 0x41); 18];
+        for (i, step) in long[10..].iter_mut().enumerate() {
+            step.0 = [0x1D, 0x1C, 0x1B, 0x1C][i % 4];
+        }
+        let song = notes_of(&[&long, &long[..9]]);
+        assert_eq!((song.notes.len(), song.patches.len()), (2, 1), "{:?}", song.patches);
+        assert!(matches!(song.patches[0].pitch, PitchProg::Table { .. }));
+        // As long, and not the same movement: another instrument.
+        let song = notes_of(&[&long, &[(0x1C, 0x41); 18]]);
+        assert_eq!(song.patches.len(), 2, "{:?}", song.patches);
+    }
+
+    #[test]
+    fn a_waveform_that_comes_round_is_a_loop() {
+        // A frame of noise every fourth under a held pulse, to the middle of a round.
+        let long: Vec<(u8, u8)> = (0..22).map(|call| (0x1C, if call % 4 == 1 { 0x81 } else { 0x41 })).collect();
+        let tune = |note: &[(u8, u8)]| {
+            let (mut freq_hi, mut control) = ([0x1C; 64], [0x40; 64]);
+            for (call, &(hi, ctrl)) in note.iter().enumerate() {
+                (freq_hi[call + 1], control[call + 1]) = (hi, ctrl);
+            }
+            scripted(&freq_hi, &control)
+        };
+        let song = song_of(&tune(&long), 60);
+        assert_eq!((&song.patches[0].wave[..], song.patches[0].wave_loop), (&[(0x41, 1), (0x81, 1), (0x41, 3)][..], Some(1)));
+        let (written, replayed) = (crate::recon::original(&tune(&long), 0, song.duration_cycles).unwrap(), crate::recon::replay(&song));
+        let report = crate::recon::compare(&song, &written, &replayed);
+        assert!(report.waveform.fraction() > 0.99, "{report}");
+        // The plain list is as it was: the steps, as many as it keeps, and no loop.
+        let mut extractor = Extractor::new(&tune(&long), 0, 60.0, 8).unwrap();
+        extractor.step(60);
+        let plain = extractor.finish().unwrap().remove(0).0;
+        assert_eq!((plain.wave.len(), plain.wave_loop), (WAVE_STEPS, None));
+        // Heard once is not heard to come round.
+        assert_eq!(song_of(&tune(&long[..6]), 60).patches[0].wave_loop, None);
+    }
+
+    #[test]
+    fn a_pulse_that_passes_the_end_of_its_range_wraps() {
+        // $28 a frame from $F58, with a frame of noise in which the width is not heard.
+        let frames = |from: i32, delta: i32, frames: std::ops::Range<usize>| -> Vec<(usize, u16)> {
+            frames.filter(|frame| frame % 6 != 1).map(|frame| (frame, (from + delta * frame as i32).rem_euclid(0x1000) as u16)).collect()
+        };
+        assert_eq!(swept(&frames(0xF58, 0x28, 0..30)), Some(PulseProg::Wrap { start: 0xF58, delta: 0x28 }));
+        assert_eq!(swept(&frames(0x050, -0x28, 0..30)), Some(PulseProg::Wrap { start: 0x050, delta: -0x28 }));
+        // The frame of noise does not make the sweep look faster.
+        assert_eq!(swept(&frames(0x400, 0x28, 0..30)), Some(PulseProg::Sweep { start: 0x400, delta: 0x28 }));
+        // Noise first, and the first width heard is nearer the end than the sweep would
+        // have moved by then: counted back to the note's start it has gone round.
+        let late: Vec<(usize, u16)> = (2..30).map(|frame| (frame, 0x10 + 0x28 * (frame as u16 - 2))).collect();
+        assert_eq!(swept(&late), Some(PulseProg::Wrap { start: 0xFC0, delta: 0x28 }));
+        // A swing turns. Near the end of the range it has not gone round.
+        let swing: Vec<(usize, u16)> = (0..30).map(|frame| (frame, 0xF00 - 0x20 * (frame as i32 % 14 - 7).unsigned_abs() as u16)).collect();
+        assert_eq!(swept(&swing), None);
+    }
+
+    #[test]
+    fn a_sweep_and_the_same_one_gone_round_are_one_instrument() {
+        let patch = |pulse: &str| Patch::parse_line(&format!("patch lead 0998 41 {pulse} steady -")).unwrap().unwrap();
+        let members = [patch("sweep:D00:40"), patch("wrap:D00:40"), patch("sweep:D08:40")];
+        assert_eq!(coarse_key(&members[0]), coarse_key(&members[1]));
+        assert_eq!(merge(&members).pulse, PulseProg::Wrap { start: 0xD00, delta: 40 });
     }
 
     #[test]

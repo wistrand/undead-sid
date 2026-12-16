@@ -18,9 +18,13 @@
 //!                after the note-off. Before it, it is as written: an entry with the
 //!                gate clear is one the tune played after its gate (a drum gated for
 //!                one frame: `41,80x2,40`), and clears it while the note is held. A
-//!                program with no gate bit anywhere is gated for as long as the note
-//!   pulse-spec:  `-` | `const:HHH` | `sweep:START:DELTA` | `pwm:LO:HI:DELTA`
-//!                (12-bit hex pw; DELTA decimal per frame, may be negative for sweep)
+//!                program with no gate bit anywhere is gated for as long as the note.
+//!                With `@K` after the last entry the program goes back to entry K,
+//!                counted from 0, when the last has had its frames: `41,81,41x5@1`
+//!   pulse-spec:  `-` | `const:HHH` | `sweep:START:DELTA` | `wrap:START:DELTA`
+//!                | `pwm:LO:HI:DELTA` (12-bit hex pw; DELTA decimal per frame, may be
+//!                negative for sweep and wrap; a sweep stops at either end of the
+//!                range, a wrap goes on from the other end)
 //!   pitch-spec:  `steady` | `arp:o1,o2,..@F` (semitone offsets, F frames per step)
 //!                | `drum:TOTAL:PERFRAME` (start TOTAL st above the note, fall
 //!                PERFRAME st/frame) | `vib:DEPTH:PERIOD` (st, frames)
@@ -55,6 +59,9 @@ pub enum PulseProg {
     None,
     Const(u16),
     Sweep { start: u16, delta: i16 },
+    /// As a sweep, but past either end of the 12-bit range it goes on from the other: a
+    /// player that adds to the register and never looks at it.
+    Wrap { start: u16, delta: i16 },
     Pwm { lo: u16, hi: u16, delta: i16 },
 }
 
@@ -115,8 +122,11 @@ pub struct FilterProg {
 pub struct Patch {
     pub name: String,
     pub adsr: u16,
-    /// (control byte, frames); the last entry sustains.
+    /// (control byte, frames); the last entry sustains, unless [Patch::wave_loop].
     pub wave: Vec<(u8, u8)>,
+    /// The entry of `wave` the program goes back to after the last one's frames, counted
+    /// from 0: a drum under a bass that is struck again every few frames.
+    pub wave_loop: Option<u8>,
     pub pulse: PulseProg,
     pub pitch: PitchProg,
     pub filter: Option<FilterProg>,
@@ -139,7 +149,7 @@ impl Patch {
         }
         let name = t.next().ok_or("missing name")?.to_string();
         let adsr = u16::from_str_radix(t.next().ok_or("missing adsr")?, 16).map_err(|e| format!("adsr: {e}"))?;
-        let wave = parse_wave(t.next().ok_or("missing wave program")?)?;
+        let (wave, wave_loop) = parse_wave(t.next().ok_or("missing wave program")?)?;
         let pulse = parse_pulse(t.next().ok_or("missing pulse spec")?)?;
         let pitch = parse_pitch(t.next().ok_or("missing pitch spec")?)?;
         let filter = parse_filter(t.next().unwrap_or("-"))?;
@@ -150,7 +160,7 @@ impl Patch {
                 Some((frames.parse().map_err(|e| format!("cut frames: {e}"))?, u16::from_str_radix(value, 16).map_err(|e| format!("cut value: {e}"))?))
             }
         };
-        Ok(Some(Patch { name, adsr, wave, pulse, pitch, filter, cut }))
+        Ok(Some(Patch { name, adsr, wave, wave_loop, pulse, pitch, filter, cut }))
     }
 
     pub fn parse_file(text: &str) -> Result<Vec<Patch>, String> {
@@ -177,6 +187,9 @@ impl Patch {
                 let _ = write!(s, "{c:02X}");
             }
         }
+        if let Some(from) = self.wave_loop {
+            let _ = write!(s, "@{from}");
+        }
         match &self.pulse {
             PulseProg::None => s.push_str(" -"),
             PulseProg::Const(v) => {
@@ -184,6 +197,9 @@ impl Patch {
             }
             PulseProg::Sweep { start, delta } => {
                 let _ = write!(s, " sweep:{start:03X}:{delta}");
+            }
+            PulseProg::Wrap { start, delta } => {
+                let _ = write!(s, " wrap:{start:03X}:{delta}");
             }
             PulseProg::Pwm { lo, hi, delta } => {
                 let _ = write!(s, " pwm:{lo:03X}:{hi:03X}:{delta}");
@@ -235,7 +251,11 @@ impl Patch {
     }
 }
 
-fn parse_wave(s: &str) -> Result<Vec<(u8, u8)>, String> {
+fn parse_wave(s: &str) -> Result<(Vec<(u8, u8)>, Option<u8>), String> {
+    let (s, from) = match s.split_once('@') {
+        Some((entries, from)) => (entries, Some(from.parse::<u8>().map_err(|e| format!("wave loop: {e}"))?)),
+        None => (s, None),
+    };
     let mut out = Vec::new();
     for part in s.split(',') {
         let (hex, n) = match part.split_once('x') {
@@ -247,7 +267,10 @@ fn parse_wave(s: &str) -> Result<Vec<(u8, u8)>, String> {
     if out.is_empty() {
         return Err("empty wave program".into());
     }
-    Ok(out)
+    if from.is_some_and(|from| from as usize >= out.len()) {
+        return Err(format!("wave loop: the program has {} entries, counted from 0", out.len()));
+    }
+    Ok((out, from))
 }
 
 fn parse_pulse(s: &str) -> Result<PulseProg, String> {
@@ -259,6 +282,7 @@ fn parse_pulse(s: &str) -> Result<PulseProg, String> {
     match parts[0] {
         "const" if parts.len() == 2 => Ok(PulseProg::Const(hex(parts[1])? & 0xFFF)),
         "sweep" if parts.len() == 3 => Ok(PulseProg::Sweep { start: hex(parts[1])? & 0xFFF, delta: parts[2].parse().map_err(|e| format!("pulse delta: {e}"))? }),
+        "wrap" if parts.len() == 3 => Ok(PulseProg::Wrap { start: hex(parts[1])? & 0xFFF, delta: parts[2].parse().map_err(|e| format!("pulse delta: {e}"))? }),
         "pwm" if parts.len() == 4 => Ok(PulseProg::Pwm {
             lo: hex(parts[1])? & 0xFFF,
             hi: hex(parts[2])? & 0xFFF,
@@ -348,6 +372,17 @@ fn parse_filter(s: &str) -> Result<Option<FilterProg>, String> {
 }
 
 impl PitchProg {
+    /// The step played `age` frames into a note. None once a slide has begun, and for the
+    /// older programs.
+    pub fn step_at(&self, age: usize) -> Option<PitchStep> {
+        match self {
+            PitchProg::Steady => Some(PitchStep::Rel(0)),
+            PitchProg::Table { steps, end: TableEnd::Slide { .. } } => steps.get(age).copied(),
+            PitchProg::Table { steps, end } => steps.get(table_index(steps.len(), *end, age)).copied(),
+            _ => None,
+        }
+    }
+
     /// How many cents the program's step is off the note `age` frames into it; 0 where
     /// it plays a fixed pitch, and for the older programs. What a slide has added is not
     /// counted: a note tied on after one starts from the step ([PatchSynth::retune_voice]).
@@ -584,7 +619,7 @@ impl PatchSynth {
             wave_left: p.wave[0].1,
             pw: match &p.pulse {
                 PulseProg::Const(v) => *v as f32,
-                PulseProg::Sweep { start, .. } => *start as f32,
+                PulseProg::Sweep { start, .. } | PulseProg::Wrap { start, .. } => *start as f32,
                 PulseProg::Pwm { lo, .. } => *lo as f32,
                 PulseProg::None => 0x800 as f32,
             },
@@ -751,13 +786,17 @@ impl PatchSynth {
                 s.frame += 1;
                 // wave program step. The note's FIRST frame is the setup flush: entry 0
                 // must sound for its full count, so stepping starts on the second frame.
+                let next = match self.patches[s.patch].wave_loop {
+                    Some(from) if s.wave_pos + 1 == self.patches[s.patch].wave.len() => from as usize,
+                    _ => s.wave_pos + 1,
+                };
                 advance_wave = if s.frame < 2 {
                     false
                 } else if s.wave_left > 1 {
                     s.wave_left -= 1;
                     false
-                } else if s.wave_pos + 1 < self.patches[s.patch].wave.len() {
-                    s.wave_pos += 1;
+                } else if next < self.patches[s.patch].wave.len() {
+                    s.wave_pos = next;
                     s.wave_left = self.patches[s.patch].wave[s.wave_pos].1;
                     true
                 } else {
@@ -770,6 +809,7 @@ impl PatchSynth {
                     PulseProg::Sweep { delta, .. } => {
                         s.pw = (s.pw + *delta as f32).clamp(0.0, 4095.0);
                     }
+                    PulseProg::Wrap { delta, .. } => s.pw = (s.pw + *delta as f32).rem_euclid(4096.0),
                     PulseProg::Pwm { lo, hi, delta } => {
                         s.pw += *delta as f32 * s.pw_dir;
                         if s.pw >= *hi as f32 {
@@ -1251,6 +1291,43 @@ mod tests {
         assert!(!synth.frame().iter().any(|&(addr, _)| addr == 6));
         assert!(!synth.frame().iter().any(|&(addr, _)| addr == 6));
         assert!(synth.frame().contains(&(6, 0x01)));
+    }
+
+    /// What `frames` frames of a note leave in the registers of voice 1, frame by frame.
+    fn registers_of(line: &str, frames: usize) -> Vec<[u8; 7]> {
+        let patch = Patch::parse_line(line).unwrap().unwrap();
+        assert_eq!(Patch::parse_line(&patch.to_line()).unwrap().unwrap(), patch);
+        let mut synth = PatchSynth::new(vec![patch]);
+        synth.note_on_voice(0, 60, 0, 0.0);
+        let mut registers = [0u8; 7];
+        (0..frames)
+            .map(|_| {
+                for (addr, val) in synth.frame().into_iter().filter(|write| write.0 < 7) {
+                    registers[addr as usize] = val;
+                }
+                registers
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_waveform_program_can_loop() {
+        let control = |line: &str| registers_of(line, 12).iter().map(|registers| registers[4]).collect::<Vec<_>>();
+        assert_eq!(control("patch b 0998 41,81,41x3@1 const:800 steady -"), [0x41, 0x81, 0x41, 0x41, 0x41, 0x81, 0x41, 0x41, 0x41, 0x81, 0x41, 0x41]);
+        assert_eq!(control("patch b 0998 41x2,11@0 const:800 steady -"), [0x41, 0x41, 0x11, 0x41, 0x41, 0x11, 0x41, 0x41, 0x11, 0x41, 0x41, 0x11]);
+        // One entry going back to itself is one that is held.
+        assert_eq!(control("patch b 0998 81,41@1 const:800 steady -")[1..], [0x41; 11]);
+        for wrong in ["41,81@2", "41@x", "41@"] {
+            assert!(Patch::parse_line(&format!("patch b 0998 {wrong} const:800 steady -")).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_pulse_sweep_can_wrap() {
+        let widths = |line: &str| registers_of(line, 4).iter().map(|registers| u16::from_le_bytes([registers[2], registers[3]])).collect::<Vec<_>>();
+        assert_eq!(widths("patch b 0998 41 wrap:FD0:40 steady -"), [0xFD0, 0xFF8, 0x020, 0x048]);
+        assert_eq!(widths("patch b 0998 41 wrap:030:-40 steady -"), [0x030, 0x008, 0xFE0, 0xFB8]);
+        assert_eq!(widths("patch b 0998 41 sweep:FD0:40 steady -"), [0xFD0, 0xFF8, 0xFFF, 0xFFF]);
     }
 
     #[test]

@@ -2,11 +2,13 @@
 //! bank (a thin wrapper over `sid_player::extract::extract_song` and `sid_player::midi`).
 //!
 //! Usage: export_song <tune.sid> <out-dir> [--secs N] [--subsong N] [--by-voice]
-//!                    [--samples] [--model 6581|8580]
+//!                    [--chords-as-notes] [--samples] [--model 6581|8580]
 //!
 //! Writes <out-dir>/song.mid and <out-dir>/song.sidpatch. By default the file has one
 //! track per instrument, and track N plays line N of the bank; --by-voice gives one
-//! track per chip voice instead. --samples adds samples.wav if the tune plays digitized
+//! track per chip voice instead. --chords-as-notes writes a chord that a voice steps
+//! through as one note per pitch, on an instrument without the arpeggio: for editing the
+//! harmony or for other synthesizers, as the arpeggio is then lost. --samples adds samples.wav if the tune plays digitized
 //! sound through the volume register: that sound alone, without the three voices, on
 //! the chip --model names (6581 if not given), from the start of the tune so that it
 //! lines up with song.mid.
@@ -24,7 +26,7 @@ fn fail(message: &str) -> ! {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mut paths, mut secs, mut subsong, mut layout) = (Vec::new(), 180.0f64, 0u32, Layout::ByPatch);
-    let (mut samples, mut model) = (false, sid_core::ChipModel::Mos6581);
+    let (mut samples, mut chords, mut model) = (false, false, sid_core::ChipModel::Mos6581);
     let mut i = 0;
     while i < args.len() {
         let value = |i: usize| args.get(i + 1).unwrap_or_else(|| fail(&format!("{} needs a value", args[i])));
@@ -38,6 +40,7 @@ fn main() {
                 i += 1;
             }
             "--by-voice" => layout = Layout::ByVoice,
+            "--chords-as-notes" => chords = true,
             "--samples" => samples = true,
             "--model" => {
                 model = match value(i).as_str() {
@@ -53,14 +56,22 @@ fn main() {
         i += 1;
     }
     if paths.len() != 2 || !(secs > 0.0) {
-        eprintln!("usage: export_song <tune.sid> <out-dir> [--secs N] [--subsong N] [--by-voice] [--samples] [--model 6581|8580]");
+        eprintln!("usage: export_song <tune.sid> <out-dir> [--secs N] [--subsong N] [--by-voice] [--chords-as-notes] [--samples] [--model 6581|8580]");
         std::process::exit(2);
     }
     let bytes = std::fs::read(&paths[0]).unwrap_or_else(|e| fail(&format!("{}: {e}", paths[0])));
-    let song = sid_player::extract::extract_song(&bytes, subsong, secs).unwrap_or_else(|e| fail(&e));
+    let mut song = sid_player::extract::extract_song(&bytes, subsong, secs).unwrap_or_else(|e| fail(&e));
+    if chords {
+        let written = song.with_chords_as_notes();
+        println!("chords as notes: {} notes and {} instruments are now {} and {}", song.notes.len(), song.patches.len(), written.notes.len(), written.patches.len());
+        song = written;
+    }
     let midi = to_midi(&song, layout);
 
     let mut bank = format!("# sidpatch v0: the instruments of {} (subsong {subsong}, {secs}s), in the track order of song.mid\n", paths[0]);
+    if chords {
+        bank.push_str("# chords are written as notes: the instruments that played them have no arpeggio here\n");
+    }
     if song.frame_cycles as u64 != sid_player::PAL_FRAME_CYCLES {
         bank.push_str(&format!("# the tune's player is called every {} cycles, not once a frame: the programs below step at that rate\n", song.frame_cycles));
     }

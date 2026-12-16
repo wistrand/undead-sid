@@ -265,6 +265,9 @@ pub enum PulseProgram {
     Fixed(u16),
     /// From `start`, `delta` register steps a tick, stopping at either end of the range.
     Sweep { start: u16, delta: i16 },
+    /// As a sweep, but past either end it goes on from the other, for ever: a player that
+    /// added to the register and never looked at it.
+    Wrap { start: u16, delta: i16 },
     /// From `low` up to `high` and back, `delta` register steps a tick, for ever.
     Swing { low: u16, high: u16, delta: u16 },
 }
@@ -299,9 +302,12 @@ pub enum PitchProgram {
 pub struct Program {
     /// Control-register values (waveform, ring and sync bits; gate and test are ignored)
     /// and how many ticks each lasts. The last of the first `wave_len` is held for the
-    /// rest of the note.
+    /// rest of the note, unless `wave_loop`.
     pub wave: [(u8, u8); PROGRAM_WAVE_STEPS],
     pub wave_len: u8,
+    /// The step to go back to after the ticks of the last, counted from 0. None, or a step
+    /// past the last: the last is held.
+    pub wave_loop: Option<u8>,
     pub pulse: PulseProgram,
     pub pitch: PitchProgram,
     /// Program ticks for every modulation tick, in 1/256: [PROGRAM_SPEED_ONE] for a tune
@@ -327,6 +333,14 @@ impl Program {
     /// The control bits `age` ticks into a note.
     fn control(&self, age: u32) -> u8 {
         let len = (self.wave_len as usize).clamp(1, PROGRAM_WAVE_STEPS);
+        let ticks = |steps: &[(u8, u8)]| steps.iter().map(|step| step.1.max(1) as u32).sum::<u32>();
+        let age = match self.wave_loop {
+            Some(from) if (from as usize) < len => {
+                let lead = ticks(&self.wave[..from as usize]);
+                if age < lead { age } else { lead + (age - lead) % ticks(&self.wave[from as usize..len]) }
+            }
+            _ => age,
+        };
         let mut start = 0u32;
         for (index, (bits, ticks)) in self.wave[..len].iter().enumerate() {
             let lasts = (*ticks).max(1) as u32;
@@ -342,10 +356,11 @@ impl Program {
     fn width(&self, age: u32) -> Option<i32> {
         // Far past where any sweep has reached its end, and small enough that no step
         // size overflows below.
-        let age = age.min(1 << 15) as i32;
+        let (ticks, age) = (age, age.min(1 << 15) as i32);
         match self.pulse {
             PulseProgram::Knob => None,
             PulseProgram::Fixed(width) => Some(width as i32 & 0x0FFF),
+            PulseProgram::Wrap { start, delta } => Some((start as i64 + delta as i64 * ticks as i64).rem_euclid(0x1000) as i32),
             PulseProgram::Sweep { start, delta } => Some((start as i32 + delta as i32 * age).clamp(0, 0x0FFF)),
             PulseProgram::Swing { low, high, delta } => {
                 let (low, high, delta) = (low as i32 & 0x0FFF, high as i32 & 0x0FFF, delta as i32);
@@ -1602,7 +1617,7 @@ mod tests {
     fn program(wave: &[(u8, u8)], pulse: PulseProgram, pitch: PitchProgram) -> Program {
         let mut steps = [(0, 0); PROGRAM_WAVE_STEPS];
         steps[..wave.len()].copy_from_slice(wave);
-        Program { wave: steps, wave_len: wave.len() as u8, pulse, pitch, speed: PROGRAM_SPEED_ONE, gate_ticks: 0, cut: None }
+        Program { wave: steps, wave_len: wave.len() as u8, wave_loop: None, pulse, pitch, speed: PROGRAM_SPEED_ONE, gate_ticks: 0, cut: None }
     }
 
     fn table(steps: &[PitchStep], end: TableEnd) -> PitchProgram {
@@ -1728,6 +1743,14 @@ mod tests {
         assert_eq!(control, [0x81, 0x81, 0x41, 0x41, 0x11, 0x11, 0x11, 0x11]);
         // The other voices are silent but carry the program's first step, without a gate.
         assert_eq!(registers_after(&patch, 0, 0)[7 + 4], 0x80);
+        // Going back to the second step after the last has had its ticks.
+        let mut looped = program(&[(0x41, 1), (0x81, 1), (0x41, 2)], PulseProgram::Knob, PitchProgram::Steady);
+        looped.wave_loop = Some(1);
+        let control: Vec<u8> = (0..9).map(|tick| registers_after(&with_program(looped), tick, 0)[4]).collect();
+        assert_eq!(control, [0x41, 0x41, 0x81, 0x41, 0x41, 0x81, 0x41, 0x41, 0x81]);
+        // A step there is none of holds the last.
+        looped.wave_loop = Some(3);
+        assert_eq!(registers_after(&with_program(looped), 8, 0)[4], 0x41);
         // A program with no steps declared still has its first.
         let mut empty = program(&[(0x21, 3)], PulseProgram::Knob, PitchProgram::Steady);
         empty.wave_len = 0;
@@ -1759,6 +1782,11 @@ mod tests {
         // A sweep stops at the end of the register's range, in either direction.
         assert_eq!(widths(PulseProgram::Sweep { start: 3900, delta: 100 }, 1..4), [4000, 4095, 4095]);
         assert_eq!(widths(PulseProgram::Sweep { start: 150, delta: -100 }, 1..4), [50, 0, 0]);
+        // Or goes on from the other end, however long the note is.
+        assert_eq!(widths(PulseProgram::Wrap { start: 4000, delta: 100 }, 0..3), [4000, 4, 104]);
+        assert_eq!(widths(PulseProgram::Wrap { start: 50, delta: -100 }, 0..3), [50, 4046, 3946]);
+        let wrap = program(&[(0x41, 1)], PulseProgram::Wrap { start: 0, delta: 1 }, PitchProgram::Steady);
+        assert_eq!([40_959, 40_960, u32::MAX].map(|tick| wrap.width(tick)), [Some(4095), Some(0), Some(4095)]);
         assert_eq!(widths(PulseProgram::Swing { low: 1000, high: 1300, delta: 100 }, 0..8), [1000, 1100, 1200, 1300, 1200, 1100, 1000, 1100]);
         // A step that does not divide the range stops at each end.
         assert_eq!(widths(PulseProgram::Swing { low: 1000, high: 1250, delta: 100 }, 0..7), [1000, 1100, 1200, 1250, 1150, 1050, 1000]);

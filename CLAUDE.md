@@ -44,7 +44,7 @@ cargo build --release --workspace --examples           # + the example tools
 ./target/release/sid2wav tune.sid out.wav --secs 60 --model 6581   # --help lists options
 ./target/release/sidterm tune.sid [--model 8580]                   # terminal player, alternate screen, piano roll; needs a tty
 ./target/release/examples/psid_trace tune.sid 30 > t.regstream
-./target/release/examples/export_song tune.sid out-dir [--secs N] [--subsong N] [--by-voice] [--samples] [--model 6581|8580]   # song.mid + song.sidpatch (+ samples.wav: volume-register samples alone); tune-derived, never into the repo
+./target/release/examples/export_song tune.sid out-dir [--secs N] [--subsong N] [--by-voice] [--chords-as-notes] [--samples] [--model 6581|8580]   # song.mid + song.sidpatch (+ samples.wav: volume-register samples alone); tune-derived, never into the repo
 ./target/release/examples/song_check tune.sid [--secs N] [--subsong N] [--wav DIR]   # how close the exported notes and patches come to the tune, in registers (under the gate and after it) and in sound
 ./target/release/examples/compose [out.sid]            # the demo tune; then copy it to docs/tunes/clean_room.sid
 ./target/release/examples/render_trace t.regstream out.wav 48000 50 --c64 --model 8580
@@ -65,6 +65,7 @@ node scripts/serve.mjs [port]                          # serve docs/ on 127.0.0.
 - [agent_docs/findings-measurements.md](agent_docs/findings-measurements.md): the dated measurement record. Read "Measuring stick v2" and "Capture noise: measuring stick v3" before quoting or comparing any harness ratio.
 - [agent_docs/plan-sid-instrument.md](agent_docs/plan-sid-instrument.md): the phases and "Open questions / risks": the remaining work (6581 resonance and input distortion, the undiagnosed tunes, NTSC).
 - [agent_docs/plan-song-export.md](agent_docs/plan-song-export.md): a tune exported as a MIDI file plus its extracted instruments: the steps (1 to 3 built, 4 under way, 5 built in the plugin repository), the measurements on real tunes, the known limits, and how the work is split with the plugin repository. Read before changing the song, MIDI, replay or extraction code.
+- [agent_docs/design-arpeggio-chords.md](agent_docs/design-arpeggio-chords.md): the export option "write chords as notes" (built here, not in the plugin), and the chord kept per note (design only). Read before changing how arpeggios are exported.
 - [agent_docs/architecture-instrument.md](agent_docs/architecture-instrument.md): the playable instrument in `crates/sid-instrument/`: design, the reasons behind it, its local invariants and known limits. Read before changing that crate or anything the VST3 plugin relies on.
 - [agent_docs/research-sid-instruments.md](agent_docs/research-sid-instruments.md): what a SID instrument is as data (per-note register programs), measured from the repertoire. Read before touching `crates/sid-player/src/patch.rs` or `extract.rs`.
 - [agent_docs/gotchas.md](agent_docs/gotchas.md): traps that each cost a diagnosis round. Skim before touching the player's timing, the harness caches, or the snapshot format.

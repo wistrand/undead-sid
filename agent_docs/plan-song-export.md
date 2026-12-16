@@ -27,8 +27,10 @@ close the reconstruction is. Never describe the result as lossless.
   plugin repository, which has a dependency budget.
 - Never change `Cfg::soasc()` for the reconstruction check. The check reads it as it is;
   its numbers are not harness ratios and are never compared with them.
-- Always keep the existing `extract` and `Extractor::finish` results unchanged: the
-  plugin calls them.
+- Always keep the existing `extract` and `Extractor::finish` results unchanged. The
+  plugin calls `finish_song`, for its patch list as well as its export (checked
+  2026-12-16): a change to the song changes what its list shows for a tune loaded anew.
+  Its saved states hold the program itself and do not change.
 
 ## Where things stand (checked against the source, 2026-12-14)
 
@@ -38,7 +40,7 @@ close the reconstruction is. Never describe the result as lossless.
 | A note keeps per-frame control, frequency and pulse width, plus envelope and filter, and since step 1 its voice and the cycles of its gate writes. | `extract.rs`, `Note` |
 | A note ends, as a note of the song, at its gate-off, or at its envelope cut if it is gated briefly. It is observed for `TAIL_FRAMES` after the gate. | `extract.rs`, `Extractor::observe`, `ends_at_cut` |
 | `Extractor::finish` returns patches and note counts only; `finish_song` returns the notes too. | `extract.rs`                                  |
-| A note's root is its first pitched frame, its lowest pitch if it is an arpeggio, or the pitch it settles on if it starts off the tune's scale; its pitch table counts from it. | `extract.rs`, `pitch_program`, `scale_tuning` |
+| A note's root is its first pitched frame, its lowest pitch if it is an arpeggio, or the pitch it settles on if it starts off the tune's scale; in a song also if most of it is on another pitch. Its pitch table counts from it. | `extract.rs`, `pitch_program`, `settled`, `scale_tuning` |
 | Observation is once per call of the tune's player, or once per frame where the calls cannot be told (see "Calls, not frames"). | `extract.rs`, `Extractor::frame` |
 | The clock is PAL, as a literal, in the extractor and in `midi_to_reg`.                        | `extract.rs`, `patch.rs`                      |
 | Window length and patch count are arguments. The 60 s and nine patches are the plugin's choice. | `Extractor::new`; `sid_params::tune` in the plugin repository |
@@ -149,8 +151,8 @@ relationships are kept. The check is deterministic and headless. The replay runs
 frames and stamps its writes on frame boundaries, whatever rate the tune's player is
 called at.
 
-Ground truth for note boundaries and instrument identity exists only for synthetic tunes,
-where the generator knows them. Real tunes give register and audio distances only.
+Ground truth for note boundaries and instrument identity exists only for synthetic tunes
+and the two original ones, where the generator knows them (`tests/score.rs`). Real tunes give register and audio distances only.
 
 ## Steps
 
@@ -190,8 +192,9 @@ Each step lands tested and leaves existing callers unchanged.
   ("After tied notes and register slides"); waveform steps and combined filter modes
   ("After waveform steps and filter modes"); the release ("After the gate"); glides and
   the tune's tuning; the envelope cut. Left: pulse width that runs on across notes,
-  cutoff, the tunes still poor after the gate, the instrument counts the release
-  added. The plugin side of the table
+  cutoff, the tunes still poor after the gate, the keys of notes that start on another
+  pitch, and the splitting of instruments ("Against the score, and what splits the
+  instruments"). The plugin side of the table
   is step 5's.
 - [x] 5. Plugin repository: the export package and action (2026-12-14). Its own plan.
 - [ ] 6. Multitimbral playback. Only after the user decides whether faithful single-chip
@@ -602,6 +605,165 @@ Found by reading, confirmed by printing the registers of the demo tune's snare.
   to 1.6, Sanxion 3.0 to 1.2; up by 0.1 to 0.8 on five (Last Ninja 3 the most). Sound:
   demo tune 2.75 to 2.65 dB, Myth 8.49 to 8.33, none up by more than 0.05.
 
+### Against the score, and what splits the instruments (2026-12-15)
+
+The register check rewards splitting: an instrument for every odd note raises the
+agreement. Two things now show it. `song_check` prints the number of instruments and how
+many of them play one or two notes. `crates/sid-player/tests/score.rs` compares the
+extracted song with the score of the two original tunes, which their examples hand over
+(`score()` in `compose.rs` and `kite_circuit.rs`). One pass of each tune:
+
+| Measure                                     | `clean_room.sid` | `kite_circuit.sid` |
+|---------------------------------------------|------------------|--------------------|
+| notes written, found, extra                 | 994, 994, 0      | 1008, 1008, 0      |
+| lengths right, within a frame               | 994              | 1008               |
+| keys right, of the notes that have one      | 742 of 885       | 828 of 853         |
+| instruments written                         | 8                | 16                 |
+| instruments extracted, for one or two notes | 11, 1            | 71, 14             |
+| notes whose instrument is the one written   | 994              | 1001               |
+
+- Wrong keys the register check cannot see, the patch making up for them. Clean Room's
+  saw lead starts every note with one frame an octave up and is exported an octave too
+  high, all 143 notes of it. Of Kite Circuit's 25, most are scooped notes exported 2
+  semitones low.
+  The root is the first pitched frame unless that frame is off the scale
+  (`pitch_program`), and these are on it.
+- An instrument is hardly ever given notes of two: the trouble is splitting alone.
+
+What splits them, on 48 tunes (46 under `.soasc/SID` and the two original ones, 60 s
+each): 1335 instruments, 614 of them for one or two notes, a median of 23 a tune. Taking
+the differences in pitch movement out one after another, in this order:
+
+| Difference in pitch movement                                         | Instruments fewer |
+|----------------------------------------------------------------------|-------------------|
+| the same movement, read from notes of different length               | 291               |
+| another chord or order of an arpeggio                                | 116               |
+| only in frames with the test bit set or no waveform, where nothing is heard | 106        |
+| only in the first four frames (a glide from the note before)         | 59                |
+| vibrato or drift within 1.5 semitones                                | 17                |
+| the rate or length of a register slide                               | 13                |
+| the note it is counted from                                          | 1                 |
+| none of these                                                        | 146               |
+| left, different in something else than pitch                         | 586               |
+
+- The order matters: a difference that fits two rows is counted in the first. The rows
+  are links between pairs within a tolerance of 0.5 semitones, so they are upper bounds
+  on what merging would give. They come from a program that was not kept.
+- Silent frames are 78 of Dazzler's 143 instruments, and otherwise Myth and RoboCop 3.
+- Of the 586, 69 more differ only in where the note's length puts the gate-off or the
+  envelope cut. With those and the pitch movement gone, Kite Circuit's 67 instruments in
+  60 s are 18.
+- Envelope is the largest difference left: without it the 586 are 431. Whether those are
+  instruments or one instrument at several loudnesses is open.
+- Keys, estimated on the same tunes: of 8014 notes that last six frames or more and are
+  not arpeggios, 476 spend most of their length on another pitch than their root. 152 are
+  Dazzler's, whose first frame is silent; then Clean Room 104, Nemesis the Warlock 62,
+  CiaTno 38, Digi Demo 19 31.
+
+### Keys and note length (2026-12-16)
+
+Two changes for the first two findings above, in `finish_song` only; `finish` gives the
+same bytes as before on all 50 files.
+
+- Keys. `settled`: a note most of whose frames lie on another pitch than its first is
+  named after that one, and its table counts from it. `pass_over_silence`: a gated frame
+  with the test bit or no waveform takes the pitch of the next frame that sounds.
+- Note length. `joined`: an instrument that plays the start of another one's pitch
+  movement, within `RUNS_ON`, for as long as any of its notes was read, is that other
+  one, if all else is the same and the pulse width starts within `PULSE_OFF`
+  (`PROVISIONAL`).
+- The joined instrument has the pulse program of the notes heard longest. Pooling the
+  medians was tried first and was wrong: a short note hears a pulse sweep only begin.
+  Supremacy went from 3.48 to 5.30 dB, with the sweep stopped after a frame.
+
+| Score, one pass                     | `clean_room.sid` | `kite_circuit.sid` |
+|-------------------------------------|------------------|--------------------|
+| keys right, before                  | 742 of 885       | 828 of 853         |
+| keys right, after                   | 885 of 885       | 853 of 853         |
+| instruments (written), before       | 11 (8)           | 71 (16)            |
+| instruments, after                  | 9                | 63                 |
+| notes whose instrument is the one written, before and after | 994 of 994 | 1001 of 1008 |
+
+| 48 tunes, 60 s                       | Before | After |
+|--------------------------------------|--------|-------|
+| instruments                          | 1335   | 1068  |
+| of them for one or two notes         | 614    | 444   |
+| tunes with more than 16              | 33     | 30    |
+| sum of the sound distances, dB       | 325.5  | 323.2 |
+
+- Dazzler has 66 instruments, from 143. Rambo 22 from 36, Kentilla 34 from 51.
+- Pitch after the gate went up where a short note's movement now runs on: Combat School
+  67.9 to 74.6 %, Crazy Comets 87.0 to 92.2, Kentilla 80.0 to 84.5. Gate, waveform and
+  pitch under the gate moved by less than 0.2 % everywhere.
+- Sound: Supremacy 3.48 to 2.23 dB, Crazy Comets 4.46 to 3.95, Kentilla 2.50 to 2.14;
+  the largest rise is 0.08 (William Wobbler, Turbo Outrun). Savage's pulse error rose
+  from 8.5 to 10.2 %.
+- Not touched: International Karate (59) and Nemesis the Warlock (48), split by chords
+  and by movement of their own, and the gate-off or cut that a note's length puts in
+  another frame, most of what is left of Kite Circuit's leads and drums.
+
+### Mega Apocalypse: three things the programs could not say (2026-12-16)
+
+Reported as a bad extraction. Measured over 180 s; every note is found, with its gate,
+and the pitch under the gate is right in 97.5 % of frames. The first two are fixed, below;
+the third is open.
+
+| Fault                        | What the tune does                                        | What the patch says                                                     |
+|------------------------------|-----------------------------------------------------------|-------------------------------------------------------------------------|
+| a repeating waveform is cut off | pulse with a frame of noise every sixth, for 90 frames | `WAVE_STEPS` is 8 and a program cannot loop: noise from frame 19 to the end |
+| a pulse sweep that wraps     | $D00 up by $28 a frame, past $FFF to $000 and on          | read as a swing between two ends (`Pwm`), from the wrong width, 2 to 3 times too fast |
+| a vibrato that grows         | a register step that widens, set by the note played       | a table of its own for nearly each note and length                      |
+
+- The first two are heard, from 30 to 60 s most: there a quarter of the gated frames have
+  the wrong waveform and the pulse is off by 20 to 28 % of full scale. Before 30 s there
+  is next to no error.
+- The third is the count: 58 of 90 instruments are two sounds (envelopes `00B9` and
+  `09B7`), and 55 of the 90 play one or two notes.
+- Sound, against the tune with its writes moved to the start of their frame: 4.40 dB; with
+  waveform and pulse put right, 3.34. Frequency errors of a few cents alone give 3.34, so
+  that is about the floor here. `song_check`'s figure for this tune (4.81) has 3.56 dB of
+  frame timing in it.
+
+The chip is not the cause. Distance from the recordings, stick v3, dB (ratio):
+
+| Window | Chip | The tune's registers | The extracted song |
+|--------|------|----------------------|--------------------|
+| 30 s   | 6581 | 4.365 (1.139)        | 4.495 (1.173)      |
+| 30 s   | 8580 | 4.368 (1.143)        | 4.876 (1.272)      |
+| 60 s   | 6581 | 3.729 (1.105)        | 5.433 (1.610)      |
+| 60 s   | 8580 | 3.748 (1.115)        | 5.644 (1.673)      |
+| 180 s  | 6581 | 3.544 (1.227)        | 4.849 (1.665)      |
+| 180 s  | 8580 | 3.637 (1.249)        | 4.744 (1.629)      |
+
+A ratio over 1 is still short of the acceptance scale, with the bands balanced within
+1.1 dB: open, and apart from the extraction.
+
+Fixed the same day, in `finish_song` only (`finish` gives the same patches as before on all
+50 files):
+
+- `Patch::wave_loop` and `Program::wave_loop`: the waveform step to go back to
+  (`41,81,41x5@1`). `looped_wave` takes one that the note has gone round twice.
+- `PulseProg::Wrap` and `PulseProgram::Wrap`: `wrap:D00:40`. `swept` reads a sweep by the
+  frame, so that a frame of noise in it no longer makes it look faster. A sweep and a wrap
+  are one kind of instrument: one note that went round decides for all.
+- The plugin's saved state needs a new format for both, handed over with a patch.
+
+| Mega Apocalypse                       | Before         | After          |
+|---------------------------------------|----------------|----------------|
+| waveform right, 60 s, 180 s           | 79.1, 92.3 %   | 100, 99.5 %    |
+| pulse width error, 60 s, 180 s        | 21.4, 9.4 %    | 0.0, 0.9 %     |
+| sound against the tune, 60 s, 180 s   | 5.71, 4.81 dB  | 3.89, 4.04 dB  |
+| instruments, 180 s                    | 90             | 77             |
+| against the recording, 60 s, 6581     | 5.433 (1.610)  | 4.029 (1.194)  |
+| against the recording, 60 s, 8580     | 5.644 (1.673)  | 4.200 (1.245)  |
+| against the recording, 180 s, 6581    | 4.849 (1.665)  | 4.302 (1.477)  |
+| against the recording, 180 s, 8580    | 4.744 (1.629)  | 4.126 (1.417)  |
+
+- Over 30 s, where neither fault is heard, the distance went up by 0.04 dB on both chips.
+- 48 tunes, 60 s: 1068 to 1063 instruments, summed sound distance 323.2 to 321.3 dB, no
+  figure worse on any tune. Nemesis the Warlock had the same waveform fault: 84.9 to 100 %.
+  The pulse is closer on Sanxion, Katakis and Cybernoid II.
+
 ## Known limits, stated up front
 
 - A vibrato that the player does not restart with the note is replayed from the
@@ -659,10 +821,10 @@ Found by reading, confirmed by printing the registers of the demo tune's snare.
   instruments: 20 of
   `kite_circuit.sid`'s 35 are chord variants of two arpeggio sounds. For an export the
   chord is composition, not instrument. Likewise one sound with and without detected
-  vibrato is two (`tone-7` and `lead-9` of `clean_room.sid`). Options: export an
-  arpeggio as its chord's notes on one patch, or keep the chord in the note and out of
-  the patch identity. Either changes what `extract` returns to the plugin, so it needs
-  the user.
+  vibrato is two (`tone-7` and `lead-9` of `clean_room.sid`). Two ways out are in
+  [design-arpeggio-chords.md](design-arpeggio-chords.md): an export option that writes the
+  chord's notes (built), and the chord kept in the note and out of the patch identity
+  (design only).
 - More than 16 patches wrap around the channels today. Whether that needs several files
   or ports depends on the item above.
 - Shared-filter automation: where it lives in the song, and whether it exports as MIDI

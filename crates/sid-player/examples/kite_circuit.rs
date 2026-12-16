@@ -12,7 +12,22 @@ use std::path::PathBuf;
 
 // Frequency, pulse width, AD, SR, control, filter cutoff (voice one only).
 type Frame = [u8; 8];
-type Track = Vec<Frame>;
+
+/// A voice as it is written: its frames, and the notes they came from.
+#[derive(Default)]
+struct Track {
+    frames: Vec<Frame>,
+    notes: Vec<Note>,
+}
+
+struct Note {
+    start: usize,
+    /// How many frames the gate is set.
+    gated: usize,
+    /// None for a drum, which plays fixed pitches.
+    key: Option<f64>,
+    instrument: String,
+}
 const FRAMES_PER_BEAT: usize = 24;
 const FRAMES_PER_BAR: usize = 4 * FRAMES_PER_BEAT;
 const BARS: usize = 48;
@@ -27,9 +42,9 @@ fn psid(tracks: &[Track; 3]) -> Vec<u8> {
     let mut beats = BTreeMap::new();
     let mut seq = vec![];
     for track in tracks {
-        assert_eq!(track.len(), BARS * FRAMES_PER_BAR);
+        assert_eq!(track.frames.len(), BARS * FRAMES_PER_BAR);
         let mut order = vec![];
-        for beat in track.chunks_exact(FRAMES_PER_BEAT) {
+        for beat in track.frames.chunks_exact(FRAMES_PER_BEAT) {
             let mut list = Vec::new();
             for frame in beat {
                 let ptr = frames.entry(frame).or_insert_with(|| {
@@ -117,9 +132,24 @@ fn sound(pitch: f64, pw: u16, wave: u8, ad: u8, sr: u8, fc: u8) -> Frame {
     ]
 }
 
-fn event(t: &mut Track, steps: usize, mut instrument: impl FnMut(usize, usize) -> Frame) {
+/// A note of `name` at `key`.
+fn event(
+    t: &mut Track,
+    steps: usize,
+    name: &str,
+    key: Option<f64>,
+    instrument: impl FnMut(usize, usize) -> Frame,
+) {
+    let start = t.frames.len();
+    expand(t, steps, instrument);
+    let gated = t.frames[start..].iter().take_while(|f| f[6] & 1 == 1).count();
+    let instrument = name.to_string();
+    t.notes.push(Note { start, gated, key, instrument });
+}
+
+fn expand(t: &mut Track, steps: usize, mut instrument: impl FnMut(usize, usize) -> Frame) {
     let n = steps / 2 * 12
-        + match (steps % 2, t.len() % 12) {
+        + match (steps % 2, t.frames.len() % 12) {
             (0, _) => 0,
             (1, 0) => 7,
             (1, 7) => 5,
@@ -132,12 +162,12 @@ fn event(t: &mut Track, steps: usize, mut instrument: impl FnMut(usize, usize) -
             f[5] &= 0xf0;
             f[6] &= 0xfe;
         }
-        t.push(f);
+        t.frames.push(f);
     }
 }
 
 fn rest(t: &mut Track, steps: usize) {
-    event(t, steps, |_, _| [0; 8]);
+    expand(t, steps, |_, _| [0; 8]);
 }
 
 fn note(s: &str) -> f64 {
@@ -157,7 +187,7 @@ fn note(s: &str) -> f64 {
 
 // A bar of note:length pairs. ~ scoops, + flicks the octave, . plays a quiet reply.
 fn sing(t: &mut Track, line: &str, voice: char) {
-    let start = t.len();
+    let start = t.frames.len();
     for token in line.split_whitespace() {
         let (key, d) = token.split_once(':').unwrap();
         let d = d.parse().unwrap();
@@ -167,7 +197,8 @@ fn sing(t: &mut Track, line: &str, voice: char) {
         }
         let fx = key.chars().next().unwrap();
         let p = note(key.trim_start_matches(['~', '+', '.']));
-        event(t, d, |i, left| {
+        let name = if fx == '.' { "reply".to_string() } else { format!("lead {voice}") };
+        event(t, d, &name, Some(p), |i, left| {
             let x = i as f64;
             let bend = match fx {
                 '~' => [-2., -0.8, -0.23].get(i).copied().unwrap_or(0.),
@@ -201,12 +232,12 @@ fn sing(t: &mut Track, line: &str, voice: char) {
             }
         });
     }
-    assert_eq!(t.len() - start, FRAMES_PER_BAR, "{line}");
+    assert_eq!(t.frames.len() - start, FRAMES_PER_BAR, "{line}");
 }
 
 // Bass. K drops from a hard pulse into the root, o answers up an octave.
 fn bass(t: &mut Track, root: f64, pattern: &str) {
-    let start = t.len();
+    let start = t.frames.len();
     for token in pattern.split_whitespace() {
         let d = token[1..].parse().unwrap();
         let what = token.as_bytes()[0] as char;
@@ -222,7 +253,13 @@ fn bass(t: &mut Track, root: f64, pattern: &str) {
                 'K' | 'r' | 'm' => 0.,
                 _ => panic!("unknown bass event {token}"),
             };
-        event(t, d, |i, left| {
+        let name = match what {
+            'K' => "bass kick",
+            'f' => "bass saw",
+            'm' => "bass soft",
+            _ => "bass pulse",
+        };
+        event(t, d, name, Some(p), |i, left| {
             if what == 'K' && i < 4 {
                 return sound(
                     [55., 42., 34., 30.][i],
@@ -258,12 +295,16 @@ fn bass(t: &mut Track, root: f64, pattern: &str) {
             )
         });
     }
-    assert_eq!(t.len() - start, FRAMES_PER_BAR, "{pattern}");
+    assert_eq!(t.frames.len() - start, FRAMES_PER_BAR, "{pattern}");
 }
+
+/// Which notes of the chord the picked figure ("p") plays, and for how long each.
+const PICKED: [usize; 8] = [0, 2, 1, 3, 2, 1, 0, 1];
+const PICKED_FRAMES: usize = 6;
 
 // Upper chord voicings are independent of the bass inversion.
 fn rhythm(t: &mut Track, notes: [f64; 4], pattern: &str) {
-    let start = t.len();
+    let start = t.frames.len();
     for token in pattern.split_whitespace() {
         let d = token[1..].parse().unwrap();
         let what = token.as_bytes()[0] as char;
@@ -271,7 +312,10 @@ fn rhythm(t: &mut Track, notes: [f64; 4], pattern: &str) {
             rest(t, d);
             continue;
         }
-        event(t, d, |i, left| {
+        // An arpeggio is its lowest note.
+        let key = (!matches!(what, 'S' | 's' | 'h')).then_some(notes[0]);
+        let first = t.frames.len();
+        event(t, d, &format!("rhythm {what}"), key, |i, left| {
             let g = (left > 2) as u8;
             match what {
                 'S' | 's' => match i {
@@ -281,7 +325,7 @@ fn rhythm(t: &mut Track, notes: [f64; 4], pattern: &str) {
                 },
                 'h' => sound(105., 0, 0x80 | g, 0x02, 0x03, 0),
                 'p' => sound(
-                    notes[[0, 2, 1, 3, 2, 1, 0, 1][i / 6 % 8]],
+                    notes[PICKED[i / PICKED_FRAMES % 8]],
                     0,
                     0x10 | g,
                     0x18,
@@ -306,8 +350,41 @@ fn rhythm(t: &mut Track, notes: [f64; 4], pattern: &str) {
                 _ => panic!("{what}"),
             }
         });
+        // The picked figure is a melody under one gate: a note for every pitch.
+        if what == 'p' {
+            let whole = t.notes.pop().unwrap();
+            for (k, at) in (0..whole.gated).step_by(PICKED_FRAMES).enumerate() {
+                t.notes.push(Note {
+                    start: first + at,
+                    gated: PICKED_FRAMES.min(whole.gated - at),
+                    key: Some(notes[PICKED[k % 8]]),
+                    instrument: whole.instrument.clone(),
+                });
+            }
+        }
     }
-    assert_eq!(t.len() - start, FRAMES_PER_BAR, "{pattern}");
+    assert_eq!(t.frames.len() - start, FRAMES_PER_BAR, "{pattern}");
+}
+
+/// One pass of the song as it was written, for `tests/score.rs`: per note the voice, the
+/// frame it starts on, how many frames its gate is set, its MIDI note and its
+/// instrument. And how many frames the pass lasts.
+#[allow(dead_code, clippy::type_complexity)]
+pub fn score() -> (Vec<(u8, u32, u32, Option<u8>, String)>, u32) {
+    let mut notes = vec![];
+    for (voice, track) in song().iter().enumerate() {
+        for n in &track.notes {
+            let key = n.key.map(|k| k.round() as u8);
+            notes.push((voice as u8, n.start as u32, n.gated as u32, key, n.instrument.clone()));
+        }
+    }
+    (notes, (BARS * FRAMES_PER_BAR) as u32)
+}
+
+/// The finished file.
+#[allow(dead_code)]
+pub fn tune() -> Vec<u8> {
+    psid(&song())
 }
 
 fn song() -> [Track; 3] {

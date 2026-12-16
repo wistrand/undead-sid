@@ -13,7 +13,7 @@ const voices = [...document.querySelectorAll('.voice')].map((v) => ({
 
 // Changed whenever player.js, sid-worklet.js or sid_web.wasm change together, so a browser
 // or a host that caches them never pairs a new script with an old worklet or wasm.
-const BUILD = '20261215b';
+const BUILD = '20261216a';
 const PAL_CLOCK = 985248;
 const FRAME_BYTES = 37;      // per-frame record from the wasm; layout in crates/sid-web/src/lib.rs
 const DIGI_MIN_CHANGES = 8;  // volume changes in one play call that count as sample playback
@@ -42,12 +42,26 @@ let now = 0;
 let clock = { seconds: 0, at: 0 };
 let raf = 0;   // the pending animation frame, 0 when none
 
+// How long rendered audio takes to the speakers, in seconds. Firefox is never asked: reading
+// outputLatency there can hang the page for good (Firefox 161, Linux), so a typical value
+// stands in. Other browsers are asked once a second, and for every frame in the first two
+// seconds: Chrome starts at 0 and takes most of a second to reach the real value.
+const ASSUMED_LATENCY = 0.04;
+const FIREFOX = CSS.supports('-moz-appearance', 'none');
+let latency = ASSUMED_LATENCY, latencyRead = -Infinity;
+function outputDelay() {
+  if (!FIREFOX && (ctx.currentTime < 2 || performance.now() - latencyRead > 1000)) {
+    latencyRead = performance.now();
+    latency = (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
+  }
+  return latency;
+}
+
 // Tune time being heard right now. Rendered audio reaches the speakers one output latency
 // later, so the display is held back by that much.
 function heardNow() {
-  const latency = (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
   const running = playing ? ctx.currentTime - clock.at : 0;
-  return Math.max(0, clock.seconds + running - latency);
+  return Math.max(0, clock.seconds + running - outputDelay());
 }
 
 function setStatus(text) { el.status.textContent = text || ''; el.status.title = text || ''; }

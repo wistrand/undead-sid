@@ -55,7 +55,10 @@ fn main() {
     let replayed = recon::replay(&song);
     let report = recon::compare(&song, &original, &replayed);
 
-    println!("{} instruments, {:.1} s", song.patches.len(), song.duration_cycles as f64 / song.clock_hz as f64);
+    // A part of the result that the agreement below does not show: an instrument for
+    // every odd note raises it.
+    let rare = song.note_counts().iter().filter(|&&notes| notes <= 2).count();
+    println!("{} instruments, {rare} of them for one or two notes, {:.1} s", song.patches.len(), song.duration_cycles as f64 / song.clock_hz as f64);
     println!("{report}");
 
     // The harness's framing, read only: the numbers below are on no harness scale.

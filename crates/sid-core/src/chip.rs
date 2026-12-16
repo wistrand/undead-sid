@@ -70,6 +70,8 @@ pub struct Sid {
     mode_vol: u8,  // $18 filter mode + 3OFF + master volume
     last_bus: u8,  // last value written to any register (write-only-register readback)
     out: f32,      // mixed output of the last clocked cycle
+    filtered: f64, // the filter's part of it, before the volume (for displays, not serialized)
+    muted: u8,     // voices left out of the mix, bit per voice (not serialized, like filter overrides)
     vol_dc: f64,   // mixer DC the volume register scales (model constant; see VOLUME_DC_*)
     ac: f64,       // output coupling capacitor state (the DC the high-pass has absorbed)
     hiss: f64,     // noise-floor peak per cycle; 0 = off (not serialized, like filter overrides)
@@ -101,6 +103,8 @@ impl Sid {
             mode_vol: 0,
             last_bus: 0,
             out: 0.0,
+            filtered: 0.0,
+            muted: 0,
             vol_dc: volume_dc(model),
             ac: 0.0,
             hiss: 0.0,
@@ -161,6 +165,35 @@ impl Sid {
         self.env.get(voice).map_or(0, |env| env.rate_counter())
     }
 
+    /// What voice `voice` (0..=2) gave in the last clocked cycle, waveform times envelope,
+    /// in [-1, 1]; 0 for any other index. Before the filter, the volume and
+    /// [Self::set_muted]. Not a chip register: for displays.
+    pub fn voice_output(&self, voice: usize) -> f32 {
+        if voice > 2 {
+            return 0.0;
+        }
+        (self.voice_level(voice) as f64 / (2048.0 * 255.0)) as f32
+    }
+
+    /// The filter's part of the mix in the last clocked cycle, before the volume, on the
+    /// scale of [Self::voice_output]: one voice through an open filter is within [-1, 1].
+    /// For displays.
+    pub fn filter_output(&self) -> f32 {
+        (self.filtered / (2048.0 * 255.0)) as f32
+    }
+
+    /// Leave voices out of the mix, bit 0 for voice 1 to bit 2 for voice 3. A muted voice
+    /// goes neither to the filter nor past it, and otherwise runs on: it still syncs and
+    /// ring-modulates the next voice, and OSC3 and ENV3 read as before. 0, the default, is
+    /// the chip. Not on the chip and not serialized, like the filter parameters.
+    pub fn set_muted(&mut self, voices: u8) {
+        self.muted = voices & 0x07;
+    }
+
+    fn voice_level(&self, voice: usize) -> i64 {
+        (self.osc[voice].output() as i64 - 0x800) * self.env[voice].value() as i64
+    }
+
     /// Advance one chip cycle.
     pub fn clock(&mut self) {
         for o in &mut self.osc {
@@ -191,7 +224,10 @@ impl Sid {
         let mut direct = 0i64;
         let mut routed = 0i64;
         for i in 0..3 {
-            let v = (self.osc[i].output() as i64 - 0x800) * self.env[i].value() as i64;
+            let v = self.voice_level(i);
+            if self.muted & (1 << i) != 0 {
+                continue;
+            }
             if self.res_filt & (1 << i) != 0 {
                 routed += v;
             } else if !(i == 2 && self.mode_vol & 0x80 != 0) {
@@ -199,6 +235,7 @@ impl Sid {
             }
         }
         let filtered = self.filter.clock(routed as f64, self.fc, self.res_filt >> 4, self.mode_vol);
+        self.filtered = filtered;
         let vol = (self.mode_vol & 0x0F) as f64 / 15.0;
         let raw = ((direct as f64 + filtered) / (3.0 * 2048.0 * 255.0) + self.vol_dc) * vol;
         self.ac += AC_W * (raw - self.ac);

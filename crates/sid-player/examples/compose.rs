@@ -142,6 +142,8 @@ struct Inst {
 }
 
 const ABS: u8 = 0x80;
+/// What [score] calls the instruments, in the order of [INSTRUMENTS].
+const NAMES: [&str; 8] = ["bass", "kick", "snare", "arp minor", "arp major", "arp inverted", "lead pulse", "lead saw"];
 const BASS: u8 = 0;
 const KICK: u8 = 1;
 const SNARE: u8 = 2;
@@ -170,6 +172,9 @@ const INSTRUMENTS: [Inst; 8] = [
 // ---- the song ----
 struct Voice {
     bytes: Vec<u8>,
+    /// Every note as written: the frame it starts on, its instrument, its note (C0 = 0)
+    /// and its length in frames.
+    notes: Vec<(u32, u8, u8, u32)>,
     inst: Option<u8>,
     frames: u32,
     loop_at: usize,
@@ -178,7 +183,7 @@ struct Voice {
 
 impl Voice {
     fn new() -> Self {
-        Voice { bytes: Vec::new(), inst: None, frames: 0, loop_at: 0, loop_frames: 0 }
+        Voice { bytes: Vec::new(), notes: Vec::new(), inst: None, frames: 0, loop_at: 0, loop_frames: 0 }
     }
     fn timed(&mut self, first: u8, steps: u32) {
         let mut frames = steps * STEP;
@@ -199,6 +204,7 @@ impl Voice {
             self.bytes.push(0x80 | inst);
             self.inst = Some(inst);
         }
+        self.notes.push((self.frames, inst, note, steps * STEP));
         self.timed(note, steps);
     }
     fn rest(&mut self, steps: u32) {
@@ -664,6 +670,31 @@ fn psid(code: &[u8]) -> Vec<u8> {
     h[0x76..0x78].copy_from_slice(&0x0024u16.to_be_bytes()); // PAL, 8580
     h.extend_from_slice(code);
     h
+}
+
+/// One pass of the song as it was written, for `tests/score.rs`: per note the voice, the
+/// frame it starts on, how many frames its gate is set, its MIDI note (None for a drum,
+/// which plays fixed pitches) and its instrument. And how many frames the pass lasts.
+#[allow(dead_code)]
+pub fn score() -> (Vec<(u8, u32, u32, Option<u8>, String)>, u32) {
+    let voices = song();
+    let mut notes = Vec::new();
+    for (voice, part) in voices.iter().enumerate() {
+        for &(start, inst, note, frames) in &part.notes {
+            let Inst { gate_off, program, .. } = INSTRUMENTS[inst as usize];
+            // A drum's program clears the gate itself, before the player does.
+            let cleared = program.iter().position(|step| step.0 & 1 == 0).map_or(u32::MAX, |at| at as u32);
+            let key = program.iter().any(|step| step.1 & ABS == 0).then_some(note + 12);
+            notes.push((voice as u8, start, (frames - gate_off as u32).min(cleared), key, NAMES[inst as usize].to_string()));
+        }
+    }
+    (notes, voices[0].frames)
+}
+
+/// The finished file.
+#[allow(dead_code)]
+pub fn tune() -> Vec<u8> {
+    psid(&player(&song()))
 }
 
 fn main() {
