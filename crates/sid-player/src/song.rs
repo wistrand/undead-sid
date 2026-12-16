@@ -43,6 +43,10 @@ pub struct SongNote {
     /// starts here. Its patch is often, not always, another than that of the note it
     /// is tied to. False for a note that is not tied.
     pub restarts: bool,
+    /// A tied note that restarts every program of its patch: the tune set the test bit
+    /// under the gate and played the waveform from the start. Only the envelope runs on.
+    /// [SongNote::tied] and [SongNote::restarts] are set too.
+    pub restruck: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,7 +134,7 @@ impl Song {
             let calls = (note.end_cycle.saturating_sub(began[voice]) + call / 2) / call;
             let chord = note.patch.and_then(|i| chords.get(i)?.as_ref()).filter(|chord| chord.runs_on || calls > chord.from as u64);
             if after_chord[voice] || chord.is_some() {
-                (single.tied, single.restarts) = (false, false);
+                (single.tied, single.restarts, single.restruck) = (false, false, false);
             }
             after_chord[voice] = chord.is_some();
             match (chord, note.root) {
@@ -237,7 +241,7 @@ mod tests {
 
     /// A note of `patch` from one player call to another.
     fn note(voice: u8, from: u64, to: u64, root: u8, patch: usize) -> SongNote {
-        SongNote { start_cycle: from * CALL, end_cycle: to * CALL, voice, root: Some(root), tuning_cents: 0, patch: Some(patch), tied: false, restarts: false }
+        SongNote { start_cycle: from * CALL, end_cycle: to * CALL, voice, root: Some(root), tuning_cents: 0, patch: Some(patch), tied: false, restarts: false, restruck: false }
     }
 
     /// Patches are given as what follows the name in a bank's line.

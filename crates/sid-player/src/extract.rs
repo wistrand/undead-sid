@@ -20,6 +20,7 @@ struct VState {
     freq: u16,
     /// Cycle of the last write to either frequency register.
     freq_cycle: u64,
+    ctrl_cycle: u64,
     pw: u16,
     ctrl: u8,
     adsr: u16,
@@ -44,6 +45,8 @@ struct Note {
     /// The first time the envelope registers were given a faster release after the gate
     /// was cleared: how many frames after, the value, and the cycle of the write.
     cut: Option<(usize, u16, u64)>,
+    /// Started under the gate of the note before it, with the test bit ([struck_again]).
+    restruck: bool,
     /// The frequency in the last call before the gate.
     before: u16,
     /// The frequency the voice's next note starts on. None for the last on a voice.
@@ -52,6 +55,8 @@ struct Note {
     freq: Vec<u16>,
     /// Per frame, the cycle of the last frequency write before its end.
     freq_at: Vec<u64>,
+    /// Per frame, the cycle of the last control write before its end, and the envelope.
+    struck_at: Vec<(u64, u16)>,
     pw: Vec<u16>,
     routed: bool,
     mode: u8,
@@ -250,7 +255,7 @@ impl Extractor {
                         4 => {
                             let gate_on = w.val & 1 == 1 && s.ctrl & 1 == 0;
                             let gate_off = w.val & 1 == 0 && s.ctrl & 1 == 1;
-                            s.ctrl = w.val;
+                            (s.ctrl, s.ctrl_cycle) = (w.val, w.cycle);
                             if gate_off {
                                 if let Some(n) = self.open[v].as_mut() {
                                     n.gate_off = Some(w.cycle);
@@ -268,11 +273,13 @@ impl Extractor {
                                     gate_off: None,
                                     adsr: s.adsr,
                                     cut: None,
+                                    restruck: false,
                                     before: s.seen,
                                     next_freq: None,
                                     ctrl: Vec::new(),
                                     freq: Vec::new(),
                                     freq_at: Vec::new(),
+                                    struck_at: Vec::new(),
                                     pw: Vec::new(),
                                     routed: false,
                                     mode: self.mode,
@@ -309,6 +316,7 @@ impl Extractor {
             n.ctrl.push(state.ctrl);
             n.freq.push(state.freq);
             n.freq_at.push(state.freq_cycle);
+            n.struck_at.push((state.ctrl_cycle, state.adsr));
             n.pw.push(state.pw);
             let released = state.ctrl & 1 == 0;
             // The filter is the note's while its gate is set: later it is another's.
@@ -386,7 +394,8 @@ impl Extractor {
     /// are joined where a shorter note is all that sets them apart ([joined]), and its
     /// notes are named after the pitch they settle on ([settled]).
     pub fn finish_song(self) -> Result<Song, String> {
-        let (mut notes, duration_cycles, frame_cycles) = self.close();
+        let (notes, duration_cycles, frame_cycles) = self.close();
+        let mut notes: Vec<Note> = notes.into_iter().flat_map(|n| struck_again(n, frame_cycles)).collect();
         notes.iter_mut().for_each(pass_over_silence);
         pass_over_late_pitch(&mut notes);
         let Clustered { ranked, parts_of, tuning } = cluster(&notes, true)?;
@@ -416,8 +425,9 @@ impl Extractor {
                     root: pitch.map(|(root, _)| root),
                     tuning_cents: pitch.map_or(0, |(_, cents)| cents),
                     patch: part.patch,
-                    tied: index > 0,
-                    restarts: part.restarts,
+                    tied: index > 0 || n.restruck,
+                    restarts: part.restarts || index == 0 && n.restruck,
+                    restruck: index == 0 && n.restruck,
                 });
             }
         }
@@ -446,6 +456,10 @@ fn middle_register(n: &Note) -> Option<u16> {
 const TABLE_FRAMES: usize = 64;
 /// How far into a note a frame at a fixed pitch is looked for.
 const FIXED_FRAMES: usize = 16;
+
+/// The fewest instruments that a fixed pitch of only some notes has to save
+/// ([fixed_apart]). PROVISIONAL: a choice, not a measurement.
+const FIXED_SAVES: usize = 2;
 
 /// How many of a note's observed frames have the gate set: the ones its pitch is read
 /// from. A note released within its first frame is read from that frame.
@@ -591,6 +605,94 @@ fn fixed_frames(notes: &[(&Note, usize)]) -> [bool; FIXED_FRAMES] {
     fixed
 }
 
+/// Adds to `fixed`, per note of `notes`, the frames at a pitch that only some of them
+/// share: two drums can have the same envelope and waveform and each its own fixed pitch
+/// (Reincarnation, Twoflower). The notes with one pitch on a frame are such a drum if they
+/// are at three pitches or more on another frame, and if taking the frame as fixed
+/// leaves fewer instruments: the distances between the two frames that no other note
+/// has, less one for each drum, have to come to [FIXED_SAVES]. An arpeggio or a melody
+/// has the same few distances from every pitch, and saves nothing.
+///
+/// That finds what may be a drum, from two frames. Each is then kept only if without it
+/// the notes would be [FIXED_SAVES] more instruments: `movement_of` gives what a note's
+/// whole pitch program is with the given frames fixed.
+fn fixed_apart(notes: &[(&Note, usize)], fixed: &mut [[bool; FIXED_FRAMES]], movement_of: impl Fn(usize, &[bool; FIXED_FRAMES]) -> String) {
+    let mut drums_at: Vec<(usize, Vec<usize>)> = Vec::new();
+    for frame in 0..FIXED_FRAMES {
+        let mut reaching: Vec<usize> = (0..notes.len()).filter(|&i| notes[i].1 > frame && !fixed[i][frame] && notes[i].0.freq[frame] > 0).collect();
+        if reaching.len() < 3 {
+            continue;
+        }
+        // Per note, its group: the pitches on this frame that are within 0.3 semitones.
+        reaching.sort_by_key(|&i| (notes[i].0.freq[frame], i));
+        let mut group_of: HashMap<usize, usize> = HashMap::new();
+        let (mut group, mut lowest) = (0, semitones(notes[reaching[0]].0.freq[frame]));
+        for &i in &reaching {
+            let pitch = semitones(notes[i].0.freq[frame]);
+            if pitch - lowest >= 0.3 {
+                (group, lowest) = (group + 1, pitch);
+            }
+            group_of.insert(i, group);
+        }
+        let mut best: (usize, BTreeSet<usize>) = (0, BTreeSet::new());
+        for other in (0..FIXED_FRAMES).filter(|&other| other != frame) {
+            // Per group, the pitches on the other frame; per distance, the groups with it.
+            let mut pitches: BTreeMap<usize, BTreeSet<i32>> = BTreeMap::new();
+            let mut groups_at: BTreeMap<i32, BTreeSet<usize>> = BTreeMap::new();
+            for &i in reaching.iter().filter(|&&i| notes[i].1 > other && !fixed[i][other] && notes[i].0.freq[other] > 0) {
+                let (here, there) = (semitones(notes[i].0.freq[frame]), semitones(notes[i].0.freq[other]));
+                pitches.entry(group_of[&i]).or_default().insert(there.round() as i32);
+                groups_at.entry((here - there).round() as i32).or_default().insert(group_of[&i]);
+            }
+            let mut drums: BTreeSet<usize> = pitches.iter().filter(|(_, pitches)| pitches.len() >= 3).map(|(&group, _)| group).collect();
+            let saved = |drums: &BTreeSet<usize>| groups_at.values().filter(|groups| groups.is_subset(drums)).count() as i32 - drums.len() as i32;
+            // Those that cost more than they save are left out, the costliest first.
+            while let Some((without, group)) = drums.iter().map(|&group| (saved(&drums.iter().copied().filter(|&kept| kept != group).collect()), group)).max() {
+                if without < saved(&drums) {
+                    break;
+                }
+                drums.remove(&group);
+            }
+            let saves = saved(&drums).max(0) as usize;
+            if saves >= FIXED_SAVES && saves > best.0 {
+                best = (saves, drums);
+            }
+        }
+        for &group in &best.1 {
+            let drum: Vec<usize> = reaching.iter().copied().filter(|i| group_of[i] == group).collect();
+            drum.iter().for_each(|&i| fixed[i][frame] = true);
+            drums_at.push((frame, drum));
+        }
+    }
+    if drums_at.is_empty() {
+        return;
+    }
+    let mut movements: Vec<String> = (0..notes.len()).map(|i| movement_of(i, &fixed[i])).collect();
+    let mut instruments = movements.iter().collect::<BTreeSet<_>>().len();
+    // Leaving one out can make another useless: until all that are left are of use.
+    loop {
+        let before = drums_at.len();
+        drums_at.retain(|(frame, drum)| {
+            let mut without = movements.clone();
+            for &i in drum {
+                fixed[i][*frame] = false;
+                without[i] = movement_of(i, &fixed[i]);
+            }
+            let count = without.iter().collect::<BTreeSet<_>>().len();
+            let of_use = count >= instruments + FIXED_SAVES;
+            if of_use {
+                drum.iter().for_each(|&i| fixed[i][*frame] = true);
+            } else {
+                (movements, instruments) = (without, count);
+            }
+            of_use
+        });
+        if drums_at.len() == before {
+            break;
+        }
+    }
+}
+
 /// A note of the song within an observed note.
 struct Part {
     /// The frame of the observed note it starts at.
@@ -612,17 +714,63 @@ fn slice(n: &Note, from: usize, until: usize) -> Note {
         gate_off: n.gate_off,
         adsr: n.adsr,
         cut: n.cut,
+        restruck: n.restruck,
         before: n.before,
         next_freq: n.next_freq,
         ctrl: n.ctrl[from..until].to_vec(),
         freq: n.freq[from..until].to_vec(),
         freq_at: n.freq_at[from..until].to_vec(),
+        struck_at: n.struck_at[from..until].to_vec(),
         pw: n.pw[from..until].to_vec(),
         routed: n.routed,
         mode: n.mode,
         fc: n.fc,
         res: n.res,
     }
+}
+
+/// The notes a player starts under one gate by setting the test bit: Sabbath Bloody
+/// Sabbath holds the gate and starts each note with a frame of it, as it starts those with
+/// a gate of their own. Read as one note, the rhythm of several became an instrument. Only
+/// where the note itself starts with the test bit, and where [TIED_FRAMES] or more sound
+/// on both sides: a shorter one is a step of the instrument's waveform program. They are
+/// PAL frames here, whatever `call`, the cycles between two calls of the player, is: Dr.
+/// Analban is called eight times a frame and sets the test bit in every fourth call.
+fn struck_again(n: Note, call: u32) -> Vec<Note> {
+    let least = TIED_FRAMES * (crate::PAL_FRAME_CYCLES as f64 / call.max(1) as f64).round().max(1.0) as usize;
+    let gated = n.ctrl.iter().take_while(|&&c| c & 1 == 1).count();
+    let silent = |i: usize| n.ctrl[i] & 0x08 != 0;
+    if gated == 0 || !silent(0) {
+        return vec![n];
+    }
+    let sounds = |from: usize| (from..gated).take_while(|&i| !silent(i) && n.ctrl[i] & 0xF0 != 0).count();
+    let mut starts = vec![0];
+    for at in 1..gated {
+        if !silent(at) || silent(at - 1) {
+            continue;
+        }
+        let after = (at..gated).find(|&i| !silent(i)).unwrap_or(gated);
+        if at >= least && (at - least..at).all(|i| !silent(i) && n.ctrl[i] & 0xF0 != 0) && sounds(after) >= least {
+            starts.push(at);
+        }
+    }
+    if starts.len() == 1 {
+        return vec![n];
+    }
+    let ends = starts[1..].iter().copied().chain([n.ctrl.len()]);
+    starts.iter().zip(ends).map(|(&from, until)| {
+        let mut note = slice(&n, from, until);
+        if from > 0 {
+            (note.start_cycle, note.adsr) = n.struck_at[from];
+            (note.restruck, note.before) = (true, n.freq[from - 1]);
+            // Found against the envelope of the first note: it may be this one's own.
+            note.cut = n.cut.filter(|&(_, value, _)| value != note.adsr && value & 0x0F < note.adsr & 0x0F);
+        }
+        if until < n.ctrl.len() {
+            (note.end_cycle, note.gate_off, note.next_freq) = (n.struck_at[until].0, None, Some(n.freq[until]));
+        }
+        note
+    }).collect()
 }
 
 /// How far a tied note may be from what the program before it, running on, would play
@@ -658,10 +806,15 @@ fn departs(freq: &[u16], start: usize, period: usize) -> Option<usize> {
 /// of the next one that does. What the frequency register holds there is often the note
 /// before: Dazzler starts every note with such a frame, and had an instrument for every
 /// interval and a wrong key for every note.
+///
+/// Where nothing sounds under the gate, the frame after it counts too: Robotpop gates many
+/// of its sounds for the silent frame alone and plays them after it.
 fn pass_over_silence(n: &mut Note) {
-    for i in (1..gated_frames(n)).rev() {
-        let control = n.ctrl[i - 1];
-        if control & 0x08 != 0 || control & 0xF0 == 0 {
+    let silent = |control: u8| control & 0x08 != 0 || control & 0xF0 == 0;
+    let gated = gated_frames(n);
+    let after = gated < n.ctrl.len().min(n.freq.len()) && n.ctrl[..gated].iter().all(|&c| silent(c)) && !silent(n.ctrl[gated]) && n.freq[gated] > 0;
+    for i in (1..gated + after as usize).rev() {
+        if silent(n.ctrl[i - 1]) {
             (n.freq[i - 1], n.freq_at[i - 1]) = (n.freq[i], n.freq_at[i]);
         }
     }
@@ -1044,13 +1197,28 @@ fn cluster(notes: &[Note], for_song: bool) -> Result<Clustered, String> {
     }
     let reads: Vec<usize> = (0..notes.len()).map(|i| if ending(i).and_then(|key| endings.get(&key)).is_some_and(|&(count, own)| count >= 2 && own) { spans[i].1 } else { spans[i].0 }).collect();
     let read = |i: usize| cuts_of[i].first().copied().unwrap_or(reads[i]);
-    let mut alike: HashMap<String, Vec<(&Note, usize)>> = HashMap::new();
-    for (i, (n, shape)) in notes.iter().zip(&shapes).enumerate() {
+    let mut alike: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, shape) in shapes.iter().enumerate() {
         if let Some(shape) = shape {
-            alike.entry(coarse_key(shape)).or_default().push((n, read(i)));
+            alike.entry(coarse_key(shape)).or_default().push(i);
         }
     }
-    let fixed: HashMap<String, [bool; FIXED_FRAMES]> = alike.into_iter().map(|(key, members)| (key, fixed_frames(&members))).collect();
+    // Per note, its frames at a fixed pitch.
+    let mut fixed = vec![[false; FIXED_FRAMES]; notes.len()];
+    for members in alike.into_values() {
+        let reading: Vec<(&Note, usize)> = members.iter().map(|&i| (&notes[i], read(i))).collect();
+        let mut of_members = vec![fixed_frames(&reading); members.len()];
+        if for_song {
+            fixed_apart(&reading, &mut of_members, |member, fixed| {
+                let (n, frames) = reading[member];
+                let pitch = pitch_program(n, fixed, frames, tuning, for_song).0;
+                coarse_key(&Patch { pitch, ..shapes[members[member]].clone().expect("only notes with a shape are compared") })
+            });
+        }
+        for (i, of_member) in members.into_iter().zip(of_members) {
+            fixed[i] = of_member;
+        }
+    }
 
     // Classify, then cluster on a COARSE key: program shapes and classes identify an
     // instrument; per-note quantities (pulse width, cutoff) are performance data and
@@ -1094,7 +1262,7 @@ fn cluster(notes: &[Note], for_song: bool) -> Result<Clustered, String> {
                     continue;
                 }
             }
-            let fixed = if at == 0 { &fixed[&coarse_key(&shape)] } else { &nowhere };
+            let fixed = if at == 0 { &fixed[i] } else { &nowhere };
             let mut part = slice(n, at, until);
             let (mut pitch, mut role, mut root) = pitch_program(&part, fixed, until - at, tuning, for_song);
             // A loop the note then leaves: the part ends there, and is read again
@@ -2077,6 +2245,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_test_bit_under_a_held_gate_starts_a_note() {
+        // A frame of test bit and ten of pulse, then the same again at another pitch,
+        // all under one gate. The register moves in the frame after the test bit.
+        let (mut freq_hi, mut control) = ([0x1C; 64], [0x40; 64]);
+        for call in 1..=22 {
+            freq_hi[call] = if call <= 12 { 0x1C } else { 0x23 };
+            control[call] = if call == 1 || call == 12 { 0x09 } else { 0x41 };
+        }
+        let tune = scripted(&freq_hi, &control);
+        let (song, report) = crate::recon::check(&tune, 0, 60.0 / 50.0).unwrap();
+        // Two notes of one instrument, and no rhythm in it.
+        assert_eq!((song.notes.len(), song.patches.len()), (2, 1));
+        assert_eq!((&song.patches[0].wave[..], song.patches[0].wave_loop), (&[(0x09, 1), (0x41, 1)][..], None));
+        assert_eq!(song.patches[0].pitch, PitchProg::Steady);
+        assert_eq!((song.notes[0].root, song.notes[1].root), (Some(68), Some(72)));
+        assert_eq!((song.notes[0].tied, song.notes[0].restruck), (false, false));
+        assert_eq!((song.notes[1].tied, song.notes[1].restarts, song.notes[1].restruck), (true, true, true));
+        assert_eq!(song.notes[0].end_cycle, song.notes[1].start_cycle);
+        assert!((song.notes[1].start_cycle - song.notes[0].start_cycle).abs_diff(11 * FRAME) < FRAME);
+        // The replay restarts the waveform without touching the gate.
+        assert_eq!((report.gate.fraction(), report.waveform.fraction(), report.pitch.fraction()), (1.0, 1.0, 1.0), "{report}");
+
+        // Two frames between test bits are a step of the instrument.
+        for call in 1..=22 {
+            control[call] = if call % 3 == 1 { 0x09 } else { 0x41 };
+        }
+        assert_eq!(song_of(&scripted(&[0x1C; 64], &control), 60).notes.len(), 1);
+    }
+
+    #[test]
+    fn a_gate_held_for_a_silent_frame_alone_does_not_keep_the_pitch_before_it() {
+        // The gate and the test bit for one call, the register still on the note before;
+        // the pulse and its pitch come with the gate already cleared.
+        let (mut freq_hi, mut control) = ([0x32; 64], [0x40; 64]);
+        for (note, hi) in [0x1Cu8, 0x25, 0x32].into_iter().enumerate() {
+            let call = 1 + note * 16;
+            control[call] = 0x09;
+            for after in call + 1..=call + 16 {
+                freq_hi[after] = hi;
+            }
+        }
+        let song = song_of(&scripted(&freq_hi, &control), 60);
+        assert_eq!((song.notes.len(), song.patches.len()), (3, 1));
+        assert_eq!(song.patches[0].pitch, PitchProg::Steady);
+        let named = |hi: u16| register_pitch(hi << 8, song.clock_hz).map(|pitch| pitch.0);
+        assert_eq!(song.notes.iter().map(|note| note.root).collect::<Vec<_>>(), [named(0x1C), named(0x25), named(0x32)]);
+    }
+
+    #[test]
     fn a_waveform_step_of_a_few_frames_is_kept_in_the_program() {
         // Saw for a call, pulse for four, then saw for the rest of the note.
         let (freq_hi, mut control) = ([0x1C; 64], [0x20; 64]);
@@ -2202,6 +2419,46 @@ pub(crate) mod tests {
         let roots: Vec<Option<u8>> = song.notes.iter().map(|note| note.root).collect();
         let named = |hi: u16| register_pitch(hi << 8, song.clock_hz).map(|pitch| pitch.0);
         assert_eq!(roots, [named(0x1C), named(0x25), named(0x32)]);
+    }
+
+    /// Notes of four calls each, ten calls apart: one call of noise at the first pitch,
+    /// then a pulse at the second. High bytes of the frequency register.
+    fn noise_then_note(notes: &[(u8, u8)]) -> Song {
+        let (mut freq_hi, mut control) = ([0x10; 64], [0x40; 64]);
+        for (index, &(noise, note)) in notes.iter().enumerate() {
+            let call = 1 + index * 10;
+            freq_hi[call] = noise;
+            control[call] = 0x81;
+            for held in 1..4 {
+                freq_hi[call + held] = note;
+                control[call + held] = 0x41;
+            }
+            freq_hi[call + 4] = note;
+        }
+        song_of(&scripted(&freq_hi, &control), 60)
+    }
+
+    #[test]
+    fn two_drums_alike_but_for_their_fixed_pitch_are_two_instruments() {
+        let song = noise_then_note(&[(0xC8, 0x1C), (0xA0, 0x1C), (0xC8, 0x25), (0xA0, 0x25), (0xC8, 0x32), (0xA0, 0x32)]);
+        let mut pitches: Vec<String> = song.patches.iter().map(|patch| format!("{:?}", patch.pitch)).collect();
+        pitches.sort();
+        let drum = |register: u16| format!("{:?}", PitchProg::Table { steps: vec![PitchStep::Abs(register), PitchStep::Rel(0)], end: TableEnd::Hold });
+        assert_eq!((song.notes.len(), pitches), (6, vec![drum(0xA000), drum(0xC800)]));
+        // Each note is played by the drum it was.
+        let played: Vec<Option<usize>> = song.notes.iter().map(|note| note.patch).collect();
+        assert_eq!((played[0], played[1]), (played[2], played[3]));
+        assert_eq!((played[0], played[1]), (played[4], played[5]));
+        assert_ne!(played[0], played[1]);
+    }
+
+    #[test]
+    fn a_pitch_three_notes_happen_to_share_is_not_a_fixed_one() {
+        // Three notes start at 0x32, but each from a distance that another note has too.
+        let song = noise_then_note(&[(0x32, 0x1C), (0x32, 0x25), (0x32, 0x32), (0x59, 0x32), (0x43, 0x32), (0x25, 0x25)]);
+        assert_eq!((song.notes.len(), song.patches.len()), (6, 3));
+        let is_fixed = |patch: &Patch| matches!(&patch.pitch, PitchProg::Table { steps, .. } if steps.iter().any(|step| matches!(step, PitchStep::Abs(_))));
+        assert!(!song.patches.iter().any(is_fixed));
     }
 
     #[test]

@@ -287,7 +287,7 @@ mod tests {
 
     fn note(start_ms: u64, end_ms: u64, voice: u8, root: Option<u8>, patch: Option<usize>) -> SongNote {
         let cycle = |ms: u64| ms * CLOCK as u64 / 1000;
-        SongNote { start_cycle: cycle(start_ms), end_cycle: cycle(end_ms), voice, root, tuning_cents: 0, patch, tied: false, restarts: false }
+        SongNote { start_cycle: cycle(start_ms), end_cycle: cycle(end_ms), voice, root, tuning_cents: 0, patch, tied: false, restarts: false, restruck: false }
     }
 
     fn song() -> Song {

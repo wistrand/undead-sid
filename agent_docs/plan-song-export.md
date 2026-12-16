@@ -814,9 +814,70 @@ The pitch figure falls by the one frame in each note, which is a quarter of a no
 Both changes over 902 tunes of HVSC, 40 s: 20338 to 19746 instruments, 38 tunes with fewer, 2 with more.
 
 Still open, with a tune to look at: a fixed pitch that `fixed_frames` misses (Robotpop,
-Vibe, Sommargubbe, Out and About, Type Mismatch), one chord with uneven steps (Levende Ord),
+Sommargubbe, Out and About, Type Mismatch), one chord with uneven steps (Levende Ord),
 another chord as another instrument (`design-arpeggio-chords.md`), and noise with a new
 pitch every frame (Heard It Through the Grapevine).
+
+### Notes started by the test bit, and gates that hold only silence (2026-12-16)
+
+Both found by a survey of 1,718 tunes made outside this repository.
+
+**Notes under one gate.** Sabbath Bloody Sabbath holds the gate and starts each note with a
+frame of the test bit: 229 times in 60 s, 143 of them at a new pitch. Read as one note, the
+rhythm of several became a waveform loop. `struck_again` splits such a note before anything
+else is read from it, where the note itself starts with the test bit and three PAL frames or
+more sound on both sides. The song marks the new note `SongNote::restruck` (with `tied` and
+`restarts`): waveform, pulse and pitch start again, the envelope runs on. The MIDI file has
+an ordinary note there.
+
+**Silent gates.** Robotpop, Flashbang and Falcon Patrol 2015 gate many sounds for one silent
+frame and play them after it. `pass_over_silence` looked only at gated frames, so the pitch
+of the note before stayed in the first step and every interval was an instrument. Where no
+gated frame sounds, the frame after the gate now counts.
+
+60 s each. "Rare" is instruments for one or two notes:
+
+| Tune                   | Instruments | Rare     | Pitch          | Sound             |
+|------------------------|-------------|----------|----------------|-------------------|
+| Sabbath Bloody Sabbath | 72 to 74    | 39 to 31 | 90.8 to 97.0 % | 18.49 to 5.74 dB  |
+| A New Beginning        | 62 to 42    | 34 to 19 | 99.1 to 100 %  | 17.44 to 8.41 dB  |
+| Quality                | 19 to 12    | 11 to 3  | 81.9 to 96.8 % | 3.67 to 2.18 dB   |
+| Mortal Kombat (Trugoy) | 9, same     | 3 to 1   | 21.0 to 100 %  | 10.91 to 11.37 dB |
+| Flashbang              | 73 to 32    | 34 to 5  | 100 %, same    | 8.66 to 8.65 dB   |
+| Robotpop               | 149 to 107  | 99 to 59 | 100 %, same    | 10.64 to 10.67 dB |
+| Falcon Patrol 2015     | 113 to 85   | 65 to 41 | 77.1 %, same   | 9.13 dB, same     |
+
+On every 60th tune of HVSC 85 (1,001 that could be read): 23,528 to 23,188 instruments, 30
+tunes with fewer and one with more (To New Intro, 15 to 19: it keeps pitch movements that
+were lost before). 53 tunes changed. Pitch 97.75 to 97.89 % on average. So the two are
+faults in a few tunes, not what keeps the count high.
+
+### Two drums that differ only in their fixed pitch (2026-12-16)
+
+Two drums of Reincarnation (Twoflower) share envelope and waveform, and each has its own
+fixed pitch in the second frame. `fixed_frames` wants one pitch there for every note that
+is otherwise alike, so every interval was an instrument. `fixed_apart` (song only) looks
+for groups of those notes that share a pitch on a frame, at three pitches or more elsewhere.
+A group counts only if without it the notes would be `FIXED_SAVES` more instruments,
+compared by their whole pitch programs. Comparing only two frames at a time took melodies
+for drums: Erics Wedding March went from 18 instruments to 40.
+
+60 s each. "Rare" is instruments for one or two notes:
+
+| Tune                      | Instruments | Rare     | Pitch          | Sound           |
+|---------------------------|-------------|----------|----------------|-----------------|
+| Reincarnation (Twoflower) | 88 to 64    | 41 to 25 | 99.9 %, same   | 3.33 to 3.36 dB |
+| Vibe (Kordiaukis)         | 92 to 70    | 12 to 7  | 80.2 %, same   | 7.43 dB, same   |
+| Not Worthy                | 72 to 43    | 29 to 16 | 99.7 to 99.8 % | 3.54 to 3.57 dB |
+| Esidon                    | 51 to 24    | 13 to 7  | 99.3 %, same   | 2.90 dB, same   |
+| Sidcompo III              | 58 to 43    | 19 to 18 | 100 %, same    | 2.59 to 2.46 dB |
+| Heart and Soul            | 67 to 64    | 31 to 29 | 95.8 to 96.3 % | 5.22 to 5.73 dB |
+
+On every 60th tune of HVSC 85 (994 that gave a song, 60 s): 23,018 to 22,770 instruments
+(1.1 %), 35 tunes with fewer, none with more, 36 changed. Pitch is the same on average.
+
+Still open: Out and About (115 instruments) and Robotpop (107) did not change, so theirs
+has another cause.
 
 ## Known limits, stated up front
 

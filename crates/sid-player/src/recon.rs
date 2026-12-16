@@ -106,7 +106,10 @@ pub fn replay(song: &Song) -> Vec<RegWrite> {
             let voice = note.voice as usize;
             if on == 1 {
                 let (Some(root), Some(patch)) = (note.root, note.patch) else { continue };
-                if note.tied && holding[voice].is_some() && note.restarts {
+                if note.restruck {
+                    // Over a held note this writes no gate edge: the envelope runs on.
+                    synth.note_on_voice(note.voice, root, patch, note.tuning_cents as f32 / 100.0);
+                } else if note.tied && holding[voice].is_some() && note.restarts {
                     synth.tie_voice(note.voice, root, patch, note.tuning_cents as f32 / 100.0);
                 } else if note.tied && holding[voice].is_some() {
                     synth.retune_voice(note.voice, root, note.tuning_cents as f32 / 100.0);
