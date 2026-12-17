@@ -20,7 +20,7 @@
 <meta property="og:image:height" content="935">
 <meta property="og:image:alt" content="The player with a tune loaded: oscilloscope, piano roll of the three voices, and the filter state">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="style.css?v=20261216a">
+<link rel="stylesheet" href="style.css?v=20261217a">
 </head>
 <body>
 
@@ -240,7 +240,7 @@
 
     <h3>Known gaps</h3>
     <ul>
-      <li>6581 filter distortion. The model's cutoff now moves with the signal, as on the real chip, but its strength is fitted on few tunes, and its resonance range is still the 8580's.</li>
+      <li>6581 filter distortion. The model's cutoff now moves with the signal, as on the real chip, but its strength is fitted on few tunes, and the distortion at the filter's input is still the 8580's.</li>
       <li>The unstable undocumented opcodes (ANE, LXA, SHA, SHX, SHY, TAS) stop the player. None of the 1,026 files used one.</li>
       <li>Tunes written in BASIC are not supported.</li>
       <li>NTSC timing is not implemented. All tunes run at PAL speed.</li>
@@ -385,6 +385,6 @@ node scripts/serve.mjs                      # http://127.0.0.1:8000/</code></pre
   </div>
 </footer>
 
-<script src="player.js?v=20261216a" type="module"></script>
+<script src="player.js?v=20261217a" type="module"></script>
 </body>
 </html>

@@ -59,13 +59,15 @@ Each phase landed green and headless-verifiable. Source comments cite these numb
   "6581 on RoboCop 3: diagnosis" and "Measuring stick v2"). No longer an open model issue.
 - The 6581 personality: the cutoff curve is measured and the low-pass leak is fitted (see
   their sections). The high-pass tap gain is measured (`hp_gain`). Still borrowed from the 8580:
-  resonance and the input distortion. The cutoff follows the signal (`fc_mod` 1000, the user's
+  the input distortion. The cutoff follows the signal (`fc_mod` 1000, the user's
   choice; see "6581 signal-dependent cutoff"). The leak was refitted with it (0.03) and
   no change to the table scored better (see "6581 leak and cutoff table refitted with
-  fc_mod"); open: resonance, and `input_a2`. The DAC ladders are unmodeled and
-  were measured to be unnecessary.
+  fc_mod"); open: resonance, and `input_a2`. The DAC ladders are unmodeled;
+  Commando alone says they are not needed. State of each part: "The 6581 model" in
+  [architecture-chip.md](architecture-chip.md).
 - William Wobbler (ratio 1.40 on the 6581, envelope r 0.59) and Parallax (ratio 1.77 on
-  the 6581) are the two worst ratios and neither is diagnosed.
+  the 6581) are the two worst ratios and neither is diagnosed. Parallax never uses the
+  filter, and neither does Kentilla (1.28 on the 6581), so look outside the filter first.
 - Combined-waveform fidelity without any emulator oracle: the two-pass pull-down passes the
   probe set, but the analytic model may under-constrain tunes that lean harder on combined
   tables. Fallback is measuring a real chip (also the fallback for filter fits).

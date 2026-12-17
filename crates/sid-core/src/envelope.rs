@@ -172,6 +172,27 @@ impl Envelope {
         }
     }
 
+    /// [Envelope::clock] `cycles` times over, from one rate-counter match to the next.
+    pub(crate) fn advance(&mut self, mut cycles: u64, test: bool) {
+        while cycles > 0 {
+            let nibble = match self.state {
+                State::Attack => self.attack,
+                State::DecaySustain => self.decay,
+                State::Release => self.release,
+            };
+            // Cycles to the match, 1 to a whole wrap.
+            let to_match = (RATE_PERIODS[nibble as usize].wrapping_sub(self.rate_counter + 1) & 0x7FFF) as u64 + 1;
+            // With the test bit set nothing steps: the last cycle alone does it all.
+            let skipped = if test { cycles - 1 } else { cycles.min(to_match - 1) };
+            self.rate_counter = ((self.rate_counter as u64 + skipped) & 0x7FFF) as u16;
+            cycles -= skipped;
+            if cycles > 0 {
+                self.clock(test);
+                cycles -= 1;
+            }
+        }
+    }
+
     /// Fixed-layout state serialization (little-endian), for the runner snapshot.
     pub(crate) fn save(&self, out: &mut Vec<u8>) {
         out.push(self.gate as u8);

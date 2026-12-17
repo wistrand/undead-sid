@@ -16,8 +16,9 @@
 //!
 //! 8580 first (near-linear cutoff DAC, little unit variance). The 6581 personality is
 //! one chip, the SOASC MOS6581R4 capture: a measured cutoff table, a low-pass leak, a
-//! weak high-pass tap and a signal-dependent cutoff. Its resonance range and input
-//! distortion are still the 8580's.
+//! weak high-pass tap, a signal-dependent cutoff and a resonance range of its own. Its
+//! input distortion and notch residue are still the 8580's. What is measured, borrowed and
+//! open on the 6581 is listed in agent_docs/architecture-chip.md, "The 6581 model".
 
 use crate::chip::PAL_CLOCK_HZ;
 
@@ -121,6 +122,8 @@ impl FilterParams {
             base_hz: 30.0,
             step_hz: 4.0,
             q_min: 0.707,
+            // Not the 8580's 2.4. WEAKLY HELD: the transfer fits read 1.5 to 2.4 at
+            // resonance 15, but no value from 0.9 to 1.7 moves the mean distance one way.
             q_max: 1.2,
             notch_leak: 0.04,
             input_a2: 0.2,

@@ -33,7 +33,7 @@
 use crate::psid::Psid;
 use mos6502::{Bus, Cpu, I};
 use sid_core::trace::RegWrite;
-use sid_core::{ChipModel, Sid};
+use sid_core::Readback;
 
 const LINE_CYCLES: u64 = 63;
 const FRAME_LINES: u64 = 312;
@@ -183,7 +183,7 @@ pub struct RsidBus {
     pub now: u64,
     /// Recorded SID writes, drained by the player.
     pub writes: Vec<RegWrite>,
-    sid: Sid,
+    sid: Readback,
     sid_cycle: u64,
 }
 
@@ -200,7 +200,7 @@ impl RsidBus {
             vic_flag: false,
             now: 0,
             writes: Vec::new(),
-            sid: Sid::new(ChipModel::Mos8580),
+            sid: Readback::new(),
             sid_cycle: 0,
         };
         // The machine as a tune finds it after the KERNAL has booted: the processor
@@ -230,10 +230,8 @@ impl RsidBus {
     }
 
     fn advance_sid_to(&mut self, t: u64) {
-        while self.sid_cycle < t {
-            self.sid.clock();
-            self.sid_cycle += 1;
-        }
+        self.sid.advance(t.saturating_sub(self.sid_cycle));
+        self.sid_cycle = self.sid_cycle.max(t);
     }
 
     /// Advance the timers and the raster by `n` cycles ending at `self.now + n`.

@@ -26,6 +26,7 @@ envelope behavior).
 |------------------------|----------------------------------|-------------------------------------------------------------------------|
 | register file, `Sid`   | `chip.rs`                        | the 29 registers, routing, voice 3 off, OSC3/ENV3 readback, DC and AC coupling |
 | oscillators            | `oscillator.rs`                  | accumulator, waveforms, combined waveforms, LFSR, sync, ring mod         |
+| `Readback`             | `readback.rs`                    | OSC3, ENV3 and the bus without the sound, for the player hosts           |
 | envelope               | `envelope.rs`                    | ADSR with the rate counter, the delay bug, the test-bit drain            |
 | filter                 | `filter.rs`                      | two-integrator loop at the chip clock, per-revision `FilterParams`       |
 | C64 output path        | `analog.rs`                      | the board's output stage, used when comparing against recordings         |
@@ -64,7 +65,7 @@ For displays and for muting a voice, none of it on the chip, in the snapshot or 
 | Noise LFSR             | bit-exact                              | published LFSR analysis                            | period + tap assertions                              |
 | ADSR envelope          | bit-exact incl. documented quirks (rate counter, delay bug) | published envelope internals analyses | state-machine unit tests from the literature         |
 | Combined waveforms     | within published analytic models       | published combined-waveform studies                | spectral distance vs SOASC tunes that use them       |
-| DAC nonlinearity       | modeled (non-monotonic ladder)         | published measurements                             | level-curve assertions                               |
+| DAC nonlinearity       | linear; the 6581 ladder is not modeled | published measurements                             | none on its own: "The 6581 model"                    |
 | Filter                 | inside real-chip variance, per revision| die-derived circuit topology + fits from SOASC     | response curves + SOASC spectral metric              |
 | C64 output path        | modeled (board op-amp + RC)            | schematics                                         | included in the SOASC comparison chain               |
 
@@ -94,7 +95,7 @@ recorded so nobody re-litigates them. PROVISIONAL marks what is still a stand-in
 | CIA default rate        | 60 Hz (latch 16421) when a CIA tune never programs it       | forcing 50 Hz made Wizball measurably worse                                 |
 | CIA rate tracking       | LIVE: the player re-samples the latch after every play call | Galway programs the timer from the play routine; load-time-only was 3x slow |
 | 6581 cutoff             | measured table (`cutoff_knots`), flat near 290 Hz to fc ~770 then 3.5x per 256 steps; moved by the signal (`fc_mod`) | `--tf` per-setting fits on ten R4 recordings; see "6581 cutoff curve" and "6581 signal-dependent cutoff" |
-| 6581 personality        | `lp_leak` 0.03, `hp_gain` 0.58, `fc_mod` 1000, q_max 1.2    | one chip, the MOS6581R4 capture; resonance and `input_a2` are still the 8580's; the DAC is NOT a follow-up (measured faithful on filterless 6581) |
+| 6581 personality        | `lp_leak` 0.03, `hp_gain` 0.58, `fc_mod` 1000, q_max 1.2    | one chip, the MOS6581R4 capture; see "The 6581 model" below                |
 
 Hard restart in full: while the test bit is held the envelope is forced to zero; stepping
 resumes at the first FREE-RUNNING rate-counter match after release (matches never latch
@@ -113,3 +114,29 @@ base 150 (an artifact of pre-fine-alignment fitting on Delta; Delta is indiffere
 Vindicated under suspicion: hard-sync semantics, the player's write timing (a unison lead
 pair matches the recording nearly cycle-for-cycle), bass-pulse harmonic ratios, and the
 LFSR taps/output mapping.
+
+## The 6581 model
+
+It is not the 8580 with another cutoff: the two share the digital core and the filter's
+structure, and differ in the parameters below. It is one chip, the SOASC MOS6581R4; another
+6581 can sound quite different (the R3 recordings read a 5 to 30 times higher cutoff).
+
+| Part                               | State on the 6581                | Basis                                                                    |
+|------------------------------------|----------------------------------|--------------------------------------------------------------------------|
+| Oscillators, noise, sync, envelope | same code as the 8580, by design | the digital core is taken as the same on both chips                      |
+| Cutoff curve                       | own, measured                    | ten tunes; extrapolated above fc 1408                                    |
+| Signal-dependent cutoff (`fc_mod`) | own, fitted                      | 23 tunes; the strength is mostly set by the tunes that filter everything |
+| Low-pass leak, high-pass gain      | own, fitted and measured         | 21 tunes; three tunes                                                    |
+| Volume-register DC, noise floor    | own, measured                    | the step at volume-on; the recordings' lead-in                           |
+| Resonance (`q_max` 1.2)            | own, weakly held                 | the fits read 1.5 to 2.4 at resonance 15, the metric has no preference   |
+| Input distortion (`input_a2`)      | borrowed from the 8580           | never refitted, and fitted without `fc_mod`                              |
+| Notch residue (`notch_leak`)       | borrowed from the 8580           | not measured on the 6581                                                 |
+| Combined waveforms                 | shared, PROVISIONAL              | depth set on Kentilla; no check of the 6581 on its own                   |
+| Waveform select 0                  | shared, PROVISIONAL              | decays in about 1 ms; the 6581's takes seconds                           |
+| DAC ladders                        | not modeled                      | filterless Commando matches without (ratio 1.06); see below              |
+
+Open: that the DAC ladders are unnecessary rests on Commando alone. Two other tunes that
+never use the filter score badly on the 6581: Kentilla 1.28 (1.01 on the 8580), with 5 dB
+too much bass, and Parallax 1.77 (stick v3). Neither is diagnosed. Their cause is not the
+filter, so it can be the waveforms, the DACs or the player. Diagnose those before adding
+6581 circuitry or refitting the filter.

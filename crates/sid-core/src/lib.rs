@@ -8,18 +8,20 @@
 //!
 //! Scope after phase 2: the digital core (oscillators, 23-bit noise LFSR, hard sync,
 //! ring modulation, ADSR with its documented rate-counter quirks, register file) plus
-//! the shared multimode filter (filter.rs: two-integrator loop, 8580-first parameter
-//! set fitted via the SOASC harness), a combined-waveform analytic model, and the C64
+//! the shared multimode filter (filter.rs: two-integrator loop, a parameter set per
+//! revision fitted via the SOASC harness), a combined-waveform analytic model, and the C64
 //! board output path (analog.rs, harness-side comparison chain).
 //!
 //! Deliberately provisional, revisited against die docs and SOASC recordings (each site
 //! is marked `PROVISIONAL` in the source):
 //! - Combined waveforms: AND + two-pass neighbor pull-down (analytic stand-in, depth
-//!   set by SOASC measurement); LFSR corruption when noise is combined is not modeled.
-//! - The 6581 filter S-curve, distortion, and DAC ladders (first linear personality is
-//!   fitted; 8580 DACs are near-ideal, so linear is faithful there).
+//!   set by SOASC measurement, the same on both chips); LFSR corruption when noise is
+//!   combined is not modeled.
+//! - The 6581's input distortion (still the 8580's value) and its DAC ladders (linear
+//!   here). Its cutoff curve, low-pass leak, high-pass gain and signal-dependent cutoff
+//!   are fitted to one chip's recordings: agent_docs/architecture-chip.md, "The 6581 model".
 //! - Test-bit noise behavior modeled as an instant LFSR reseed (the die fills gradually).
-//! - Waveform-select 0 holds the last DAC value forever (the real bus decays over ms..s).
+//! - Waveform-select 0 decays in about 1 ms on both chips (the 6581's takes seconds).
 //!
 //! SETTLED by measurement (2026-07-13, no longer provisional): the pulse comparator
 //! polarity (high while acc >= pw; pinned by Kentilla's combined-wave arps at pw=0,
@@ -33,6 +35,7 @@ pub mod chip;
 pub mod envelope;
 pub mod filter;
 pub mod oscillator;
+pub mod readback;
 mod resample_tables;
 pub mod runner;
 mod snap;
@@ -41,5 +44,6 @@ pub mod trace;
 pub mod wasm_abi;
 
 pub use chip::{ChipModel, Sid, PAL_CLOCK_HZ};
+pub use readback::Readback;
 pub use runner::SidRunner;
 pub use trace::{RegWrite, PAL_FRAME_CYCLES};

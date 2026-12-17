@@ -1,15 +1,15 @@
 //! The PSID machine model: flat 64 KB RAM with two traps.
 //!
 //! - SID ($D400-$D7FF, mirrored every 32 bytes): writes are recorded as timestamped
-//!   events (the product) AND applied to an embedded native sid-core chip advanced
-//!   along machine time, so reads of OSC3/ENV3 ($1B/$1C) return live values (players
+//!   events (the product) AND applied to a [sid_core::Readback] advanced along machine
+//!   time (the chip without its sound), so reads of OSC3/ENV3 ($1B/$1C) return live values (players
 //!   use the noise oscillator as an RNG and poll envelopes).
 //! - CIA 1 timer A ($DC04/$DC05): the latch is captured for CIA-speed scheduling. The
 //!   rest of the CIA/VIC space behaves as plain RAM (PSID subset; RSID needs more).
 
 use mos6502::Bus;
 use sid_core::trace::RegWrite;
-use sid_core::{ChipModel, Sid};
+use sid_core::Readback;
 
 /// CIA 1 timer A's latch as the KERNAL leaves it on a PAL machine (about 60 Hz): what the
 /// half of it that a tune does not write still holds.
@@ -26,7 +26,7 @@ pub struct C64Bus {
     /// Last value written to CIA 1 timer A ($DC04 lo / $DC05 hi).
     pub cia_latch: Option<u16>,
     /// Local chip for register reads, advanced lazily along machine time.
-    sid: Sid,
+    sid: Readback,
     sid_cycle: u64,
 }
 
@@ -38,7 +38,7 @@ impl C64Bus {
             now: 0,
             time_offset: 0,
             cia_latch: None,
-            sid: Sid::new(ChipModel::Mos8580),
+            sid: Readback::new(),
             sid_cycle: 0,
         }
     }
@@ -62,12 +62,10 @@ impl C64Bus {
         self.sid_cycle = 0;
     }
 
-    /// Clock the local chip up to machine time `t` (lazy; cheap between frames).
+    /// Advance the local chip to machine time `t`.
     pub fn advance_sid_to(&mut self, t: u64) {
-        while self.sid_cycle < t {
-            self.sid.clock();
-            self.sid_cycle += 1;
-        }
+        self.sid.advance(t.saturating_sub(self.sid_cycle));
+        self.sid_cycle = self.sid_cycle.max(t);
     }
 }
 

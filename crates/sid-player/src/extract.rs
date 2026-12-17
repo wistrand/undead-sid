@@ -1,8 +1,8 @@
 //! Patch extraction: run a tune on the player, segment each voice's register timeline
 //! at gate-on, classify the per-note programs (wave / pulse / pitch / filter, per
 //! research-sid-instruments.md), cluster identical programs, and return the top ones as
-//! playable [Patch]es. Fast enough to run at startup (about a second for a minute of
-//! tune, measured 2026-12-13), so callers can take a .sid directly and extract on the fly;
+//! playable [Patch]es. Fast enough to run at startup (10 to 80 ms for a minute of
+//! tune, measured 2026-12-17), so callers can take a .sid directly and extract on the fly;
 //! the `extract_patches` example is a thin wrapper for writing curated .sidpatch files.
 //!
 //! [extract] does it in one call. [Extractor] does it in steps, for a caller that draws

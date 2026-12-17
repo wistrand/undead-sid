@@ -45,8 +45,10 @@ implementation from scratch, never an existing player. Timing traps are in
 - Flat 64 KB RAM: load, call init(subsong), call play at the frame rate or the CIA-timer
   rate. No VIC, no banking. This covers the large majority of HVSC.
 - A SID trap bus records writes as machine-time events with REAL sub-frame timestamps
-  (frame start + CPU cycles inside the call). An embedded native chip serves live
-  OSC3/ENV3 reads, which players use as a random-number source. Machine time and that
+  (frame start + CPU cycles inside the call). An embedded `sid_core::Readback`
+  serves live OSC3/ENV3 reads, which players use as a random-number source. Never put a
+  whole `Sid` there: until 2026-12-17 its filter and mix, which nobody heard, took 95 to
+  99 % of an extraction's time. Machine time and that
   chip's clock both restart at 0 after init (`C64Bus::restart_time`): until 2026-12-15 only
   machine time did, and the reads stood still for as long as init had run. Of 1040 tunes
   it changes the trace of one, A Riddle 1K Intro.

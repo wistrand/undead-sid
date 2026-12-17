@@ -5,6 +5,8 @@
 //! of the waveform logic (accumulator width, noise clocking off accumulator bit 19, LFSR
 //! taps and output-bit mapping, triangle MSB fold). See lib.rs ground rules.
 
+use crate::chip::SYNC_SRC;
+
 pub(crate) const ACC_MASK: u32 = 0xFF_FFFF;
 pub(crate) const BIT19: u32 = 1 << 19;
 pub(crate) const BIT23: u32 = 1 << 23;
@@ -46,7 +48,82 @@ impl Oscillator {
         self.ctrl = v;
     }
 
-    fn test(&self) -> bool {
+    /// Write one of the voice's first five registers.
+    #[inline]
+    pub(crate) fn write(&mut self, reg: u8, val: u8) {
+        match reg {
+            0 => self.freq = (self.freq & 0xFF00) | val as u16,
+            1 => self.freq = (self.freq & 0x00FF) | ((val as u16) << 8),
+            2 => self.pw = (self.pw & 0x0F00) | val as u16,
+            3 => self.pw = (self.pw & 0x00FF) | (((val & 0x0F) as u16) << 8),
+            _ => self.set_ctrl(val),
+        }
+    }
+
+    /// One cycle of the three accumulators and noise registers, hard sync included.
+    #[inline]
+    pub(crate) fn tick_all(osc: &mut [Oscillator; 3]) {
+        for o in osc.iter_mut() {
+            o.tick();
+        }
+        // Hard sync: edges are evaluated on the post-add values, before any resets are
+        // applied (a same-cycle chain of syncs is a die corner not modeled in phase 0).
+        let rose = [osc[0].msb_rose(), osc[1].msb_rose(), osc[2].msb_rose()];
+        for i in 0..3 {
+            if osc[i].sync_enabled() && rose[SYNC_SRC[i]] {
+                osc[i].sync_reset();
+            }
+        }
+        for o in osc.iter_mut() {
+            o.tick_noise();
+        }
+    }
+
+    /// Cycles until the accumulator's MSB next rises, at least 1. None if it never does.
+    pub(crate) fn cycles_to_msb_rise(&self) -> Option<u64> {
+        if self.test() || self.freq == 0 {
+            return None;
+        }
+        let to = if self.acc & BIT23 == 0 { BIT23 } else { BIT23 + ACC_MASK + 1 };
+        Some(((to - self.acc) as u64).div_ceil(self.freq as u64))
+    }
+
+    /// [Oscillator::tick] and, with `noise`, [Oscillator::tick_noise], `cycles` times over.
+    /// Only for cycles without a hard-sync reset.
+    pub(crate) fn advance(&mut self, cycles: u64, noise: bool) {
+        if cycles == 0 {
+            return;
+        }
+        if self.test() {
+            self.acc = 0;
+            self.lfsr = LFSR_SEED;
+            return;
+        }
+        let to = self.acc as u64 + self.freq as u64 * cycles;
+        if noise {
+            // Bit 19 rises once in every 2^20 counts, and no step is long enough to pass it.
+            let rises = |count: u64| (count + BIT19 as u64) >> 20;
+            for _ in rises(self.acc as u64)..rises(to) {
+                self.lfsr = lfsr_step(self.lfsr);
+            }
+        }
+        self.acc = (to & ACC_MASK as u64) as u32;
+    }
+
+    /// The waveform output after `cycles` cycles that end in the present state.
+    pub(crate) fn output_after(&mut self, cycles: u64, ring_msb: bool) {
+        // Only with no waveform selected does the output depend on the one before it, and
+        // then until it has decayed to zero.
+        let times = if self.ctrl & 0xF0 == 0 { cycles } else { 1 };
+        for _ in 0..times {
+            self.update_output(ring_msb);
+            if self.wave_out == 0 {
+                break;
+            }
+        }
+    }
+
+    pub(crate) fn test(&self) -> bool {
         self.ctrl & CTRL_TEST != 0
     }
 

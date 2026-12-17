@@ -1,7 +1,7 @@
 //! The chip: register file, three voices, per-cycle clocking, the shared multimode
-//! filter (phase 2, see filter.rs), and output mixing. Remaining analog gaps: the 6581
-//! DAC ladders (phase-3 personality work; the 8580's DACs are near-ideal, so linear IS
-//! faithful for the first target) and the 6581 filter curve.
+//! filter (see filter.rs), and output mixing. The DACs are linear on both chips: the
+//! 8580's are near-ideal, the 6581's ladders are not modeled. What is measured, borrowed
+//! and open on the 6581 is in agent_docs/architecture-chip.md, "The 6581 model".
 
 use crate::envelope::Envelope;
 use crate::filter::{Filter, FilterParams};
@@ -10,8 +10,8 @@ use crate::oscillator::Oscillator;
 /// PAL C64 phi-2 clock. All trace cycle timestamps are in this clock domain.
 pub const PAL_CLOCK_HZ: u32 = 985_248;
 
-/// Chip revision. The phase-0 digital core is identical for both; the enum exists now so
-/// the register/analog differences (phase 2) land as data, not as API churn.
+/// Chip revision. The digital core is the same for both; they differ in the filter
+/// parameters, the level of the volume register's DC and the optional noise floor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChipModel {
     Mos6581,
@@ -20,7 +20,7 @@ pub enum ChipModel {
 
 /// Voice i is hard-synced and ring-modulated by voice SYNC_SRC[i] (datasheet: osc1 by
 /// osc3, osc2 by osc1, osc3 by osc2; 0-indexed here).
-const SYNC_SRC: [usize; 3] = [2, 0, 1];
+pub(crate) const SYNC_SRC: [usize; 3] = [2, 0, 1];
 
 /// DC level at the mixer, in units of the three-voice full-scale sum, that the master
 /// volume ($18 low nibble) scales along with the music. It is what makes volume-register
@@ -120,12 +120,9 @@ impl Sid {
             0x00..=0x14 => {
                 let v = (addr / 7) as usize;
                 match addr % 7 {
-                    0 => self.osc[v].freq = (self.osc[v].freq & 0xFF00) | val as u16,
-                    1 => self.osc[v].freq = (self.osc[v].freq & 0x00FF) | ((val as u16) << 8),
-                    2 => self.osc[v].pw = (self.osc[v].pw & 0x0F00) | val as u16,
-                    3 => self.osc[v].pw = (self.osc[v].pw & 0x00FF) | (((val & 0x0F) as u16) << 8),
+                    reg @ 0..=3 => self.osc[v].write(reg, val),
                     4 => {
-                        self.osc[v].set_ctrl(val);
+                        self.osc[v].write(4, val);
                         self.env[v].set_gate(val & 0x01 != 0);
                     }
                     5 => self.env[v].set_ad(val),
@@ -196,20 +193,7 @@ impl Sid {
 
     /// Advance one chip cycle.
     pub fn clock(&mut self) {
-        for o in &mut self.osc {
-            o.tick();
-        }
-        // Hard sync: edges are evaluated on the post-add values, before any resets are
-        // applied (a same-cycle chain of syncs is a die corner not modeled in phase 0).
-        let rose = [self.osc[0].msb_rose(), self.osc[1].msb_rose(), self.osc[2].msb_rose()];
-        for i in 0..3 {
-            if self.osc[i].sync_enabled() && rose[SYNC_SRC[i]] {
-                self.osc[i].sync_reset();
-            }
-        }
-        for o in &mut self.osc {
-            o.tick_noise();
-        }
+        Oscillator::tick_all(&mut self.osc);
         let msb = [self.osc[0].msb(), self.osc[1].msb(), self.osc[2].msb()];
         for i in 0..3 {
             self.osc[i].update_output(msb[SYNC_SRC[i]]);
