@@ -72,7 +72,14 @@ fn main() {
     if chords {
         bank.push_str("# chords are written as notes: the instruments that played them have no arpeggio here\n");
     }
-    if song.frame_cycles as u64 != sid_player::PAL_FRAME_CYCLES {
+    let ntsc = song.clock_hz == sid_core::NTSC_CLOCK_HZ;
+    if ntsc {
+        // A patch line has no field for the clock: whoever plays these on a PAL chip
+        // must scale the register values by PAL clock / this clock.
+        bank.push_str(&format!("# clock {} Hz (NTSC): the register values below (=HHHH pitch steps, slide and swell steps) are for this clock, and a frame is {} cycles of it\n", song.clock_hz, sid_player::Video::Ntsc.frame_cycles()));
+    }
+    let video_frame = if ntsc { sid_player::Video::Ntsc.frame_cycles() } else { sid_player::PAL_FRAME_CYCLES };
+    if song.frame_cycles as u64 != video_frame {
         bank.push_str(&format!("# the tune's player is called every {} cycles, not once a frame: the programs below step at that rate\n", song.frame_cycles));
     }
     for (index, patch) in song.patches.iter().enumerate() {
@@ -110,7 +117,7 @@ fn main() {
             return;
         }
         // Chip, then the C64's output path, as the tune itself is rendered.
-        let mut sound = sid_core::trace::render(model, &found.writes, song.duration_cycles, RATE);
+        let mut sound = sid_core::trace::render_clocked(model, &found.writes, song.duration_cycles, RATE, false, song.clock_hz);
         let mut path = sid_core::analog::OutputPath::c64(RATE as f64);
         for sample in &mut sound {
             *sample = path.process(*sample as f64) as f32;

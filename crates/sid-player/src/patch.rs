@@ -52,8 +52,13 @@ use std::fmt::Write as _;
 
 /// PAL frequency register for a MIDI note.
 pub fn midi_to_reg(midi: u8) -> u16 {
+    midi_to_reg_at(midi, sid_core::PAL_CLOCK_HZ)
+}
+
+/// The frequency register for a MIDI note on a chip clocked at `clock_hz`.
+pub fn midi_to_reg_at(midi: u8, clock_hz: u32) -> u16 {
     let hz = 440.0 * ((midi as f32 - 69.0) / 12.0).exp2();
-    (hz * 16_777_216.0 / 985_248.0).round().min(65_535.0) as u16
+    (hz * 16_777_216.0 / clock_hz as f32).round().min(65_535.0) as u16
 }
 
 fn st_to_reg(base_reg: u16, st: f32) -> u16 {
@@ -559,6 +564,7 @@ pub struct PatchSynth {
     pedal: bool,
     last_fc: Option<u16>, // last emitted cutoff (the filter is shared; last writer wins)
     pending: Vec<(u8, u8)>, // register writes queued for the next frame() call
+    clock_hz: u32, // the chip clock the notes' registers are for (PAL unless set)
 }
 
 impl PatchSynth {
@@ -591,7 +597,15 @@ impl PatchSynth {
             pedal: false,
             last_fc: None,
             pending: vec![(0x18, 0x0F)], // master volume on
+            clock_hz: sid_core::PAL_CLOCK_HZ,
         }
+    }
+
+    /// Play on a chip clocked at `clock_hz`: a note's register is then the one for that
+    /// clock ([midi_to_reg_at]). What a patch holds as register values (a fixed pitch, a
+    /// slide's step) is used as written, so it must come from a tune of the same clock.
+    pub fn set_clock(&mut self, clock_hz: u32) {
+        self.clock_hz = clock_hz.max(1);
     }
 
     pub fn patches(&self) -> &[Patch] {
@@ -661,7 +675,7 @@ impl PatchSynth {
             let slot = &mut self.slots[v];
             slot.slide_over |= sliding;
             slot.midi = Some(midi);
-            slot.base_reg = midi_to_reg(midi);
+            slot.base_reg = midi_to_reg_at(midi, self.clock_hz);
             slot.bend_st = bend_st;
         }
     }
@@ -691,7 +705,7 @@ impl PatchSynth {
     fn start(&mut self, v: usize, midi: u8, patch: usize) {
         self.counter += 1;
         let p = &self.patches[patch];
-        let base_reg = midi_to_reg(midi);
+        let base_reg = midi_to_reg_at(midi, self.clock_hz);
         let s = &mut self.slots[v];
         *s = Slot {
             midi: Some(midi),

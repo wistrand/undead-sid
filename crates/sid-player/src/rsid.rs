@@ -35,9 +35,7 @@ use mos6502::{Bus, Cpu, I};
 use sid_core::trace::RegWrite;
 use sid_core::Readback;
 
-const LINE_CYCLES: u64 = 63;
-const FRAME_LINES: u64 = 312;
-const FRAME_CYCLES: u64 = LINE_CYCLES * FRAME_LINES;
+use crate::psid::Video;
 
 /// Where the CPU "is" while nothing runs: the init routine returns here and every
 /// interrupt handler returns here. The host never executes this address.
@@ -185,18 +183,28 @@ pub struct RsidBus {
     pub writes: Vec<RegWrite>,
     sid: Readback,
     sid_cycle: u64,
+    /// The raster's shape: PAL 312 lines of 63 cycles, NTSC 263 of 65.
+    line_cycles: u64,
+    frame_lines: u64,
+    frame_cycles: u64,
+    video: Video,
 }
 
 impl RsidBus {
-    fn new() -> Self {
+    fn new(video: Video) -> Self {
         let mut bus = RsidBus {
+            line_cycles: video.line_cycles(),
+            frame_lines: video.lines(),
+            frame_cycles: video.frame_cycles(),
+            video,
             ram: vec![0u8; 65536].into_boxed_slice().try_into().unwrap(),
             kernal: kernal_stand_in(),
             port: 0x37,
             cia1: Cia::default(),
             cia2: Cia::default(),
             vic: [0; 64],
-            raster_cmp: 0x137,
+            // The last line of the frame (PAL: $137).
+            raster_cmp: (video.lines() - 1) as u16,
             vic_flag: false,
             now: 0,
             writes: Vec::new(),
@@ -211,8 +219,8 @@ impl RsidBus {
             bus.ram[addr as usize] = target as u8;
             bus.ram[addr as usize + 1] = (target >> 8) as u8;
         }
-        bus.cia1.latch[0] = 0x4025;
-        bus.cia1.counter[0] = 0x4025;
+        bus.cia1.latch[0] = video.cia_default_latch();
+        bus.cia1.counter[0] = video.cia_default_latch();
         bus.cia1.ctrl[0] = 0x01;
         bus.cia1.mask = 0x01;
         bus.cia2.latch = [0xFFFF; 2];
@@ -226,7 +234,7 @@ impl RsidBus {
     }
 
     fn raster_line(&self) -> u16 {
-        ((self.now / LINE_CYCLES) % FRAME_LINES) as u16
+        ((self.now / self.line_cycles) % self.frame_lines) as u16
     }
 
     fn advance_sid_to(&mut self, t: u64) {
@@ -239,8 +247,8 @@ impl RsidBus {
         self.cia1.tick(n);
         self.cia2.tick(n);
         // Did the start of the compare line fall inside (now, now + n]?
-        let at = self.raster_cmp as u64 * LINE_CYCLES;
-        if self.raster_cmp < FRAME_LINES as u16 && (self.now + n + FRAME_CYCLES - at) / FRAME_CYCLES > (self.now + FRAME_CYCLES - at) / FRAME_CYCLES {
+        let at = self.raster_cmp as u64 * self.line_cycles;
+        if self.raster_cmp < self.frame_lines as u16 && (self.now + n + self.frame_cycles - at) / self.frame_cycles > (self.now + self.frame_cycles - at) / self.frame_cycles {
             self.vic_flag = true;
         }
         self.now += n;
@@ -256,14 +264,14 @@ impl RsidBus {
 
     /// Cycles until the next thing that could raise an interrupt (idle skipping).
     fn next_event(&self) -> u64 {
-        let mut best = FRAME_CYCLES;
+        let mut best = self.frame_cycles;
         for c in [self.cia1.next_event(), self.cia2.next_event()].into_iter().flatten() {
             best = best.min(c);
         }
-        if self.raster_cmp < FRAME_LINES as u16 {
-            let at = self.raster_cmp as u64 * LINE_CYCLES;
-            let pos = self.now % FRAME_CYCLES;
-            best = best.min(if at > pos { at - pos } else { at + FRAME_CYCLES - pos });
+        if self.raster_cmp < self.frame_lines as u16 {
+            let at = self.raster_cmp as u64 * self.line_cycles;
+            let pos = self.now % self.frame_cycles;
+            best = best.min(if at > pos { at - pos } else { at + self.frame_cycles - pos });
         }
         best.max(1)
     }
@@ -409,6 +417,11 @@ impl RsidPlayer {
     /// NOT run to completion here: it executes in machine time like everything else
     /// (many digi tunes never return from it), so the first frames carry its writes.
     pub fn load(bytes: &[u8], subsong: u32) -> Result<Self, String> {
+        Self::load_as(bytes, subsong, Video::Pal)
+    }
+
+    /// [RsidPlayer::load] on the machine `video` names.
+    pub fn load_as(bytes: &[u8], subsong: u32, video: Video) -> Result<Self, String> {
         let header = Psid::parse_any(bytes)?;
         if subsong >= header.songs {
             return Err(format!("subsong {subsong} out of range (tune has {})", header.songs));
@@ -416,7 +429,7 @@ impl RsidPlayer {
         if header.basic {
             return Err("RSID with the BASIC flag: the tune is a BASIC program, and there is no BASIC here".into());
         }
-        let mut bus = RsidBus::new();
+        let mut bus = RsidBus::new(video);
         let start = header.load_address as usize;
         let data = &bytes[header.data_offset..];
         let n = data.len().min(65536 - start);
@@ -438,7 +451,12 @@ impl RsidPlayer {
     }
 
     pub fn frame_cycles(&self) -> u64 {
-        FRAME_CYCLES
+        self.bus.frame_cycles
+    }
+
+    /// The machine this tune was loaded on.
+    pub fn video(&self) -> Video {
+        self.bus.video
     }
 
     pub fn machine_time(&self) -> u64 {
@@ -451,9 +469,9 @@ impl RsidPlayer {
         std::mem::take(&mut self.irqs)
     }
 
-    /// Run the machine for one PAL frame and return the SID writes it made.
+    /// Run the machine for one video frame and return the SID writes it made.
     pub fn play_frame(&mut self) -> Result<Vec<RegWrite>, String> {
-        let target = self.bus.now + FRAME_CYCLES;
+        let target = self.bus.now + self.bus.frame_cycles;
         self.run_until(target)?;
         Ok(std::mem::take(&mut self.bus.writes))
     }
@@ -576,7 +594,7 @@ mod tests {
         }
         let vol: Vec<&RegWrite> = writes.iter().filter(|w| w.addr == 0x18).collect();
         // 5 frames at one sample per 123 cycles.
-        let expect = 5 * FRAME_CYCLES / 123;
+        let expect = 5 * Video::Pal.frame_cycles() / 123;
         assert!((vol.len() as i64 - expect as i64).abs() <= 2, "{} samples, expected ~{expect}", vol.len());
         let gaps: Vec<u64> = vol.windows(2).map(|w| w[1].cycle - w[0].cycle).collect();
         assert!(gaps.iter().all(|g| (116..=130).contains(g)), "sample spacing {:?}", &gaps[..8]);

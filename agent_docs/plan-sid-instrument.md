@@ -16,8 +16,8 @@ This file holds what is planned and what is open. What is built is described els
 
 ## Status
 
-Phases 0 through 4 are done; phase 5 is partly done (RSID hosting and digi playback landed,
-NTSC has not). The probe-set standing was RE-BASED 2026-12-11 when three harness defects
+Phases 0 through 4 are done; phase 5 is partly done (RSID hosting and digi playback landed;
+NTSC landed 2026-12-18 for playback only). The probe-set standing was RE-BASED 2026-12-11 when three harness defects
 were fixed ("Measuring stick v2" in the findings): on the corrected scale only Delta and
 Bionic Commando sit well below 1.0 on the 8580, the rest are between 0.8 and 1.1. The
 dated sections of the findings take precedence over any summary here.
@@ -47,7 +47,33 @@ Each phase landed green and headless-verifiable. Source comments cite these numb
   bend, pressure and pedal; see
   [research-sid-instruments.md](research-sid-instruments.md).
 - [ ] Phase 5, the tail. Done: RSID hosting and digi playback, and two coverage sweeps
-  (findings, 2026-12-11 and 2026-12-12). Open: NTSC clock.
+  (findings, 2026-12-11 and 2026-12-12). NTSC clock and frame rate for playback
+  (2026-12-18; see "PAL and NTSC" in [architecture-player.md](architecture-player.md)).
+  The extraction and the song export follow the header too (2026-12-18).
+  Open: a check against a recording of an NTSC machine (none in the SOASC set), and
+  `recon::samples`, which still counts volume changes per PAL frame.
+
+## Proposed: chip character controls
+
+Proposed 2026-12-18, not built. Every real chip differs, so an application should be able
+to adjust the chip's character. Defaults stay exactly as now; the controls are named and
+few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
+`hp_gain`, `input_a2`) are fit residues and stay internal.
+
+| Control            | Acts on                 | Why                                                                              |
+|--------------------|-------------------------|----------------------------------------------------------------------------------|
+| Cutoff shift       | scales the cutoff curve | the dominant difference: the SOASC 6581R3 reads 5 to 30 times higher than the R4 |
+| Resonance strength | `q_max`                 | weakly held on the 6581 already (1.2 chosen, transfer fits read 1.5 to 2.4)      |
+| Filter drive       | `fc_mod`, 6581 only     | already a choice by ear (1000 over 500)                                          |
+
+- Build order: the cutoff shift alone first, in `sid-core`, with the plugin as first user.
+- Always mark the controls and their ranges PROVISIONAL: one 6581 and one 8580 are
+  measured, so a range is taste plus the single R3 data point, not a measured population.
+- Gap to close first: a snapshot drops a filter override. `Sid::load` resets the filter
+  to the model's defaults, and `SidRunner::restore` re-applies the noise floor and the
+  muting but not filter parameters.
+- Gap: no path from wasm. Neither the `ev_*` ABI nor the site's `web_*` ABI can set
+  them. An added `ev_*` call is compatible but is a contract change: the user decides.
 
 ## Open questions / risks
 

@@ -72,14 +72,18 @@ enum Host {
 }
 
 impl Host {
-    fn load(bytes: &[u8], subsong: u32) -> Result<Host, String> {
-        // As [crate::Tune::load] chooses: a PSID with no play address installs its own
+    /// On the machine the file's header names: an NTSC tune's registers are for the NTSC
+    /// clock and its player is called 60 times a second.
+    fn load(bytes: &[u8], subsong: u32) -> Result<(Host, crate::Video), String> {
+        // As [crate::Tune::load_as] chooses: a PSID with no play address installs its own
         // interrupt handler too.
-        if crate::psid::Psid::parse_any(bytes)?.rsid || crate::psid::Psid::parse_any(bytes)?.play_address == 0 {
-            crate::rsid::RsidPlayer::load(bytes, subsong).map(Host::Rsid)
+        let head = crate::psid::Psid::parse_any(bytes)?;
+        let host = if head.rsid || head.play_address == 0 {
+            crate::rsid::RsidPlayer::load_as(bytes, subsong, head.video).map(Host::Rsid)
         } else {
-            PsidPlayer::load(bytes, subsong).map(Host::Psid)
-        }
+            PsidPlayer::load_as(bytes, subsong, head.video).map(Host::Psid)
+        };
+        Ok((host?, head.video))
     }
 
     fn machine_time(&self) -> u64 {
@@ -122,6 +126,8 @@ const MAX_CALLS_A_FRAME: usize = 16;
 /// [Extractor::step] until it returns 1, then [Extractor::finish]. Same result.
 pub struct Extractor {
     player: Host,
+    /// The machine the tune runs on: its clock is what the cycles and registers are in.
+    video: crate::Video,
     target_cycles: u64,
     max_patches: usize,
     /// The tune errored or the window is played through: nothing left to step.
@@ -149,9 +155,11 @@ pub struct Extractor {
 
 impl Extractor {
     pub fn new(sid_bytes: &[u8], subsong: u32, secs: f64, max_patches: usize) -> Result<Extractor, String> {
-        let target_cycles = (secs * 985_248.0) as u64;
+        let (player, video) = Host::load(sid_bytes, subsong)?;
+        let target_cycles = (secs * video.clock_hz() as f64) as u64;
         Ok(Extractor {
-            player: Host::load(sid_bytes, subsong)?,
+            player,
+            video,
             target_cycles,
             max_patches,
             played: false,
@@ -350,7 +358,7 @@ impl Extractor {
     /// Every note of what was played so far, in the order the notes stopped being
     /// observed. A note still sounding ends where the run ended.
     fn close(self) -> (Vec<Note>, u64, u32) {
-        let Extractor { player, mut notes, open, mut frame_lengths, .. } = self;
+        let Extractor { player, video, mut notes, open, mut frame_lengths, .. } = self;
         let now = player.machine_time();
         for mut n in open.into_iter().flatten() {
             if n.ctrl.last().is_none_or(|&c| c & 1 == 1) {
@@ -373,15 +381,16 @@ impl Extractor {
         let (low, middle, high) = (at(1) as u64, at(5) as u64, at(9) as u64);
         let even = low * 100 >= middle * 98 && high * 100 <= middle * 102;
         let mean = (frame_lengths.iter().map(|&length| length as u64).sum::<u64>() / frame_lengths.len().max(1) as u64) as u32;
-        let frame_cycles = Some(if even { middle as u32 } else { mean }).filter(|&length| length > 0).unwrap_or(crate::PAL_FRAME_CYCLES as u32);
+        let frame_cycles = Some(if even { middle as u32 } else { mean }).filter(|&length| length > 0).unwrap_or(video.frame_cycles() as u32);
         (notes, now, frame_cycles)
     }
 
     /// The instruments of what was played so far.
     pub fn finish(self) -> Result<Vec<(Patch, usize)>, String> {
         let max_patches = self.max_patches;
+        let clock_hz = self.video.clock_hz();
         let (notes, _, _) = self.close();
-        let mut ranked = cluster(&notes, false)?.ranked;
+        let mut ranked = cluster(&notes, false, clock_hz)?.ranked;
         ranked.truncate(max_patches);
         Ok(ranked)
     }
@@ -394,12 +403,14 @@ impl Extractor {
     /// are joined where a shorter note is all that sets them apart ([joined]), and its
     /// notes are named after the pitch they settle on ([settled]).
     pub fn finish_song(self) -> Result<Song, String> {
+        let video = self.video;
         let (notes, duration_cycles, frame_cycles) = self.close();
-        let mut notes: Vec<Note> = notes.into_iter().flat_map(|n| struck_again(n, frame_cycles)).collect();
+        let mut notes: Vec<Note> = notes.into_iter().flat_map(|n| struck_again(n, frame_cycles, video.frame_cycles())).collect();
         notes.iter_mut().for_each(pass_over_silence);
         pass_over_late_pitch(&mut notes);
-        let Clustered { ranked, parts_of, tuning } = cluster(&notes, true)?;
-        let clock_hz = sid_core::PAL_CLOCK_HZ as u32;
+        // The clock the tune's registers are for: an NTSC tune's are 65 cents higher.
+        let clock_hz = video.clock_hz();
+        let Clustered { ranked, parts_of, tuning } = cluster(&notes, true, clock_hz)?;
         let mut song_notes: Vec<SongNote> = Vec::with_capacity(notes.len());
         for (n, parts) in notes.iter().zip(&parts_of) {
             // A note gated briefly and cut later lasts until the cut ([ends_at_cut]).
@@ -478,10 +489,10 @@ const ROOT_OFF: u16 = 25;
 /// Where the tune's scale lies: the offset from equal temperament at A = 440 Hz that
 /// most of its notes start at, in cents, -50 to 49. Tunes are tuned as their frequency
 /// table is: Comic Bakery's is 25 cents flat throughout.
-fn scale_tuning(notes: &[Note]) -> i16 {
+fn scale_tuning(notes: &[Note], clock_hz: u32) -> i16 {
     let mut seen = [0u32; 100];
     for n in notes {
-        if let Some((_, cents)) = n.freq.first().and_then(|&freq| register_pitch(freq, sid_core::PAL_CLOCK_HZ as u32)) {
+        if let Some((_, cents)) = n.freq.first().and_then(|&freq| register_pitch(freq, clock_hz)) {
             seen[(cents + 50).rem_euclid(100) as usize] += 1;
         }
     }
@@ -734,10 +745,10 @@ fn slice(n: &Note, from: usize, until: usize) -> Note {
 /// a gate of their own. Read as one note, the rhythm of several became an instrument. Only
 /// where the note itself starts with the test bit, and where [TIED_FRAMES] or more sound
 /// on both sides: a shorter one is a step of the instrument's waveform program. They are
-/// PAL frames here, whatever `call`, the cycles between two calls of the player, is: Dr.
+/// video frames (`frame` cycles) here, whatever `call`, the cycles between two calls of the player, is: Dr.
 /// Analban is called eight times a frame and sets the test bit in every fourth call.
-fn struck_again(n: Note, call: u32) -> Vec<Note> {
-    let least = TIED_FRAMES * (crate::PAL_FRAME_CYCLES as f64 / call.max(1) as f64).round().max(1.0) as usize;
+fn struck_again(n: Note, call: u32, frame: u64) -> Vec<Note> {
+    let least = TIED_FRAMES * (frame as f64 / call.max(1) as f64).round().max(1.0) as usize;
     let gated = n.ctrl.iter().take_while(|&&c| c & 1 == 1).count();
     let silent = |i: usize| n.ctrl[i] & 0x08 != 0;
     if gated == 0 || !silent(0) {
@@ -1168,8 +1179,8 @@ struct Clustered {
 /// with its note count; and for every note its parts and their instruments (None for a
 /// note with no observed frame or no waveform program). `for_song`: as a song has them,
 /// see [Extractor::finish_song].
-fn cluster(notes: &[Note], for_song: bool) -> Result<Clustered, String> {
-    let tuning = scale_tuning(notes);
+fn cluster(notes: &[Note], for_song: bool, clock_hz: u32) -> Result<Clustered, String> {
+    let tuning = scale_tuning(notes, clock_hz);
     // A note is read up to where it becomes another under the same gate.
     let cuts_of: Vec<Vec<usize>> = notes.iter().map(|n| if n.ctrl.is_empty() { Vec::new() } else { cuts(n) }).collect();
     // First what each note is apart from its pitch, so that notes of one instrument can
@@ -1211,7 +1222,7 @@ fn cluster(notes: &[Note], for_song: bool) -> Result<Clustered, String> {
         if for_song {
             fixed_apart(&reading, &mut of_members, |member, fixed| {
                 let (n, frames) = reading[member];
-                let pitch = pitch_program(n, fixed, frames, tuning, for_song).0;
+                let pitch = pitch_program(n, fixed, frames, tuning, for_song, clock_hz).0;
                 coarse_key(&Patch { pitch, ..shapes[members[member]].clone().expect("only notes with a shape are compared") })
             });
         }
@@ -1264,7 +1275,7 @@ fn cluster(notes: &[Note], for_song: bool) -> Result<Clustered, String> {
             }
             let fixed = if at == 0 { &fixed[i] } else { &nowhere };
             let mut part = slice(n, at, until);
-            let (mut pitch, mut role, mut root) = pitch_program(&part, fixed, until - at, tuning, for_song);
+            let (mut pitch, mut role, mut root) = pitch_program(&part, fixed, until - at, tuning, for_song, clock_hz);
             // A loop the note then leaves: the part ends there, and is read again
             // without what follows.
             if let PitchProg::Table { steps, end: TableEnd::Loop(start) } = &pitch {
@@ -1272,7 +1283,7 @@ fn cluster(notes: &[Note], for_song: bool) -> Result<Clustered, String> {
                 if let Some(left) = departs(&part.freq, *start, steps.len() - start).filter(|left| at + left < gated_frames(n)) {
                     until = at + left;
                     part = slice(n, at, until);
-                    (pitch, role, root) = pitch_program(&part, fixed, until - at, tuning, for_song);
+                    (pitch, role, root) = pitch_program(&part, fixed, until - at, tuning, for_song, clock_hz);
                 }
             }
             let mut p = shape.clone();
@@ -1435,7 +1446,7 @@ fn merge(members: &[Patch]) -> Patch {
 /// vibrato, either of them after a start that is played once); where it ends by moving
 /// the register the same amount every frame the table ends in that slide; otherwise it
 /// holds its last step.
-fn pitch_program(n: &Note, fixed: &[bool; FIXED_FRAMES], gated: usize, tuning: i16, settle: bool) -> (PitchProg, &'static str, Option<u16>) {
+fn pitch_program(n: &Note, fixed: &[bool; FIXED_FRAMES], gated: usize, tuning: i16, settle: bool, clock_hz: u32) -> (PitchProg, &'static str, Option<u16>) {
     let is_fixed = |i: usize| i < FIXED_FRAMES && fixed[i];
     let any_fixed = (0..gated).any(is_fixed);
     let noise = n.ctrl.iter().take(6).any(|c| c & 0x80 != 0);
@@ -1474,7 +1485,7 @@ fn pitch_program(n: &Note, fixed: &[bool; FIXED_FRAMES], gated: usize, tuning: i
     // A note that starts off the scale glides in from the note before it (Comic Bakery:
     // 42 cents). The note is then the pitch it comes back to most, and of those the
     // one nearest the scale: a MIDI file has the note's number and not its tuning.
-    let off = |freq: u16| register_pitch(freq, sid_core::PAL_CLOCK_HZ as u32).map_or(u16::MAX, |(_, cents)| off_scale(cents, tuning));
+    let off = |freq: u16| register_pitch(freq, clock_hz).map_or(u16::MAX, |(_, cents)| off_scale(cents, tuning));
     if !cyclic && off(root) > ROOT_OFF {
         let count = |freq: u16| candidates.iter().filter(|&&i| n.freq[i] == freq).count();
         let rest = candidates.iter().map(|&i| n.freq[i]).filter(|&freq| count(freq) >= 2).max_by_key(|&freq| (count(freq), std::cmp::Reverse(off(freq))));
@@ -1882,6 +1893,26 @@ pub(crate) mod tests {
     }
 
     const FRAME: u64 = crate::PAL_FRAME_CYCLES;
+
+    #[test]
+    fn an_ntsc_tune_is_extracted_on_the_ntsc_machine() {
+        let mut bytes = psid();
+        bytes[0x77] = 0x02 << 2; // the header says NTSC
+        let (pal, ntsc) = (extract_song(&psid(), 0, 4.0).unwrap(), extract_song(&bytes, 0, 4.0).unwrap());
+        assert_eq!((ntsc.clock_hz, ntsc.frame_cycles as u64), (sid_core::NTSC_CLOCK_HZ, crate::Video::Ntsc.frame_cycles()));
+        // Four seconds are four seconds of that clock, and hold a fifth more calls.
+        assert!(ntsc.duration_cycles >= 4 * ntsc.clock_hz as u64 && ntsc.duration_cycles < 4 * ntsc.clock_hz as u64 + ntsc.frame_cycles as u64);
+        assert!(ntsc.notes.len() > pal.notes.len());
+        // The same registers are 65 cents higher on the faster clock.
+        for (low, high) in pal.notes.iter().zip(&ntsc.notes) {
+            let cents = |note: &SongNote| note.root.unwrap() as i32 * 100 + note.tuning_cents as i32;
+            assert!((cents(high) - cents(low) - 65).abs() <= 1, "{} then {}", cents(low), cents(high));
+        }
+        // Replayed on that clock it is the tune again.
+        let original = crate::recon::original(&bytes, 0, ntsc.duration_cycles).unwrap();
+        let report = crate::recon::compare(&ntsc, &original, &crate::recon::replay(&ntsc));
+        assert!(report.pitch.fraction() > 0.99 && report.gate.fraction() > 0.99, "{report}");
+    }
 
     #[test]
     fn a_song_has_every_note_with_its_time_voice_pitch_and_instrument() {

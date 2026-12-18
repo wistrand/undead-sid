@@ -95,6 +95,7 @@ const SNAP_VERSION: u8 = 4;
 pub struct SidRunner {
     sid: Sid,
     sample_rate: u32,
+    clock: u64,  // chip cycles per second (construction-time, like the sample rate)
     cycle: u64,  // chip cycles clocked so far
     sample: u64, // samples emitted so far
     // Position of the NEXT output sample in intermediate samples, as an exact fraction:
@@ -112,10 +113,22 @@ pub struct SidRunner {
 }
 
 impl SidRunner {
+    /// A runner for a chip on the PAL clock.
     pub fn new(model: ChipModel, sample_rate: u32) -> Self {
+        Self::with_clock(model, sample_rate, PAL_CLOCK_HZ)
+    }
+
+    /// A runner for a chip clocked at `clock_hz` ([Sid::with_clock]). Event cycles and
+    /// [Self::cycle] are then in that clock. A snapshot does not carry it: both ends of a
+    /// restore must be built with the same clock. The resampler's tables are designed for
+    /// the PAL clock; on the NTSC one their corners sit 3.8 % higher (PROVISIONAL: not
+    /// redesigned, the stopband then starts about 1 kHz late).
+    pub fn with_clock(model: ChipModel, sample_rate: u32, clock_hz: u32) -> Self {
+        let clock_hz = clock_hz.max(1);
         let mut r = SidRunner {
-            sid: Sid::new(model),
+            sid: Sid::with_clock(model, clock_hz),
             sample_rate: sample_rate.max(1),
+            clock: clock_hz as u64,
             cycle: 0,
             sample: 0,
             pos_i: 0,
@@ -133,7 +146,7 @@ impl SidRunner {
 
     /// Recompute the next sample's position from `self.sample` (construction, restore).
     fn realign(&mut self) {
-        let num = (self.sample + 1) * PAL_CLOCK_HZ as u64;
+        let num = (self.sample + 1) * self.clock;
         let den = self.sample_rate as u64 * D;
         self.pos_i = num / den;
         self.pos_rem = num % den;
@@ -149,6 +162,11 @@ impl SidRunner {
 
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// Chip cycles per second.
+    pub fn clock_hz(&self) -> u32 {
+        self.clock as u32
     }
 
     /// Override the chip's filter parameters (harness fitting).
@@ -220,7 +238,7 @@ impl SidRunner {
     /// bookkeeping in callers still holds. Only the audio is later, by the filters'
     /// constant group delay (module docs).
     pub fn process(&mut self, out: &mut [f32]) {
-        let (clk, sr) = (PAL_CLOCK_HZ as u64, self.sample_rate as u64);
+        let (clk, sr) = (self.clock, self.sample_rate as u64);
         let den = sr * D;
         let (step_i, step_rem) = (clk / den, clk % den);
         let inv_sr = 1.0 / sr as f32;
@@ -315,14 +333,14 @@ impl SidRunner {
         let cycle = r.u64().ok_or("short snapshot")?;
         // Past this the sample clock below overflows, and [Self::process] may never catch
         // up with it. At 48 kHz it is over ten years of chip time: a corrupt blob.
-        let samples_by_clock = cycle.checked_mul(self.sample_rate as u64).filter(|n| n.checked_add(PAL_CLOCK_HZ as u64).is_some()).ok_or("invalid snapshot (cycle count)")?;
-        let mut sid = Sid::new(self.sid.model);
+        let samples_by_clock = cycle.checked_mul(self.sample_rate as u64).filter(|n| n.checked_add(self.clock).is_some()).ok_or("invalid snapshot (cycle count)")?;
+        let mut sid = Sid::with_clock(self.sid.model, self.clock as u32);
         sid.load(&mut r).ok_or("short or invalid snapshot (chip state)")?;
         self.sid = sid;
         self.set_noise_floor(self.hiss);
         self.set_muted(self.muted);
         self.cycle = cycle;
-        self.sample = samples_by_clock / PAL_CLOCK_HZ as u64;
+        self.sample = samples_by_clock / self.clock;
         self.realign();
         self.queue.clear();
         Ok(())
@@ -450,6 +468,35 @@ mod tests {
         // 44_100 samples correspond to one second of chip time.
         let mut out = vec![0.0f32; 10];
         b.process(&mut out); // must not panic or stall
+    }
+
+    #[test]
+    fn the_ntsc_clock_raises_the_pitch_and_keeps_the_sample_count() {
+        // The same frequency register on both clocks: positive-going zero crossings in
+        // one second of a saw count its frequency, register * clock / 2^24.
+        let reg: u16 = 7493; // 440 Hz on the PAL clock
+        for clock in [PAL_CLOCK_HZ, crate::NTSC_CLOCK_HZ] {
+            let mut r = SidRunner::with_clock(ChipModel::Mos8580, 48_000, clock);
+            assert_eq!(r.clock_hz(), clock);
+            for (addr, val) in [(0x18, 0x0F), (0x05, 0x00), (0x06, 0xF0), (0x00, reg as u8), (0x01, (reg >> 8) as u8), (0x04, 0x21)] {
+                r.enqueue(0, addr, val);
+            }
+            let mut out = vec![0.0f32; 2 * 48_000];
+            r.process(&mut out);
+            // Two seconds of samples are two seconds of that clock.
+            assert!((r.cycle() as i64 - 2 * clock as i64).abs() <= clock as i64 / 48_000 + 1);
+            let x = &out[48_000..];
+            let (mut high, mut rises) = (false, 0.0f64);
+            for &s in x {
+                if !high && s > 0.05 {
+                    (high, rises) = (true, rises + 1.0);
+                } else if high && s < -0.05 {
+                    high = false;
+                }
+            }
+            let expect = reg as f64 * clock as f64 / 16_777_216.0;
+            assert!((rises - expect).abs() <= 1.5, "clock {clock}: {rises} Hz, expected {expect:.1}");
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! Usage: sidterm <tune.sid> [options]
 //!   --subsong N         song to play, 0-based (default: the tune's own start song)
 //!   --model 6581|8580   chip revision (default 6581)
+//!   --clock pal|ntsc    the machine (default: what the file's header names)
 //!   --rate HZ           sample rate (default 48000)
 //!   --audio CMD         shell command that plays raw mono signed 16-bit little-endian
 //!                       PCM from stdin; "{rate}" is replaced by the sample rate
@@ -26,7 +27,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: sidterm <tune.sid> [--subsong N] [--model 6581|8580] [--rate HZ] [--audio CMD]";
+const USAGE: &str = "usage: sidterm <tune.sid> [--subsong N] [--model 6581|8580] [--clock pal|ntsc] [--rate HZ] [--audio CMD]";
 
 /// How far ahead of the wall clock audio is generated. Small, so pause and song changes
 /// respond at once; the audio program's own buffer absorbs scheduling jitter.
@@ -56,6 +57,7 @@ struct Args {
     tune: String,
     subsong: Option<u32>,
     model: ChipModel,
+    video: Option<sid_player::Video>,
     rate: u32,
     audio: Option<String>,
 }
@@ -66,7 +68,7 @@ fn parse_args() -> Result<Args, String> {
         println!("{USAGE}");
         exit(0);
     }
-    let mut a = Args { tune: String::new(), subsong: None, model: ChipModel::Mos6581, rate: 48_000, audio: None };
+    let mut a = Args { tune: String::new(), subsong: None, model: ChipModel::Mos6581, video: None, rate: 48_000, audio: None };
     let mut it = argv.iter();
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} needs a value"));
@@ -80,6 +82,13 @@ fn parse_args() -> Result<Args, String> {
                     "8580" => ChipModel::Mos8580,
                     other => return Err(format!("unknown --model {other} (6581|8580)")),
                 }
+            }
+            "--clock" => {
+                a.video = Some(match val("--clock")?.as_str() {
+                    "pal" => sid_player::Video::Pal,
+                    "ntsc" => sid_player::Video::Ntsc,
+                    other => return Err(format!("unknown --clock {other} (pal|ntsc)")),
+                })
             }
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             _ if a.tune.is_empty() => a.tune = arg.clone(),
@@ -287,9 +296,10 @@ fn draw(v: &View, paint: Paint, cols: usize, rows: usize) -> Vec<String> {
         &mut s,
         &fit(
             &format!(
-                "{} host  {} Hz  {}  song {}/{}  volume {:.0}%  {}:{:02}{}",
+                "{} host  {} Hz  {}  {}  song {}/{}  volume {:.0}%  {}:{:02}{}",
                 i.host.to_uppercase(),
                 i.play_hz,
+                i.video.name(),
                 model_name(v.model),
                 i.subsong + 1,
                 i.songs,
@@ -348,7 +358,7 @@ fn draw(v: &View, paint: Paint, cols: usize, rows: usize) -> Vec<String> {
             samples[x / 2] = samples[x / 2].max(frame.volume_max - frame.volume_min);
         }
         for vi in 0..3 {
-            let voice = view::voice(regs, vi);
+            let voice = view::voice_at(regs, vi, v.info.video.clock_hz());
             let Some(midi) = voice.midi.filter(|_| voice.sounding) else { continue };
             let pos = ((midi - LOW) / (HIGH - LOW)).clamp(0.0, 0.9999);
             let y = dots_y - 1 - (pos * dots_y as f32) as usize;
@@ -395,7 +405,7 @@ fn draw(v: &View, paint: Paint, cols: usize, rows: usize) -> Vec<String> {
 
     let latest = v.history.iter().rev().find(|(time, _)| *time <= v.seconds).map(|(_, f)| f.regs).unwrap_or([0; 25]);
     for vi in 0..3 {
-        let voice = view::voice(&latest, vi);
+        let voice = view::voice_at(&latest, vi, v.info.video.clock_hz());
         let note = voice.midi.map(view::note_name).unwrap_or_else(|| "---".into());
         let dim = if voice.sounding { "" } else { "\x1b[2m" };
         // Colour first: without colour it resets intensity, which would undo the dim.
@@ -513,14 +523,14 @@ fn take_panic() -> String {
 
 /// Load a tune. What a tune can do wrong comes back as an error; a panic would be a bug
 /// of ours, and is shown in the status line too, the terminal being in full-screen mode.
-fn load(bytes: &[u8], song: Option<u32>, model: ChipModel, rate: u32) -> Result<TuneStream, String> {
-    std::panic::catch_unwind(|| TuneStream::new(bytes, song, model, rate)).unwrap_or_else(|_| Err(take_panic()))
+fn load(bytes: &[u8], song: Option<u32>, model: ChipModel, rate: u32, video: Option<sid_player::Video>) -> Result<TuneStream, String> {
+    std::panic::catch_unwind(|| TuneStream::with_video(bytes, song, model, rate, video)).unwrap_or_else(|_| Err(take_panic()))
 }
 
 fn run(a: &Args) -> Result<(), String> {
     let bytes = std::fs::read(&a.tune).map_err(|e| format!("read {}: {e}", a.tune))?;
     let mut model = a.model;
-    let mut stream = load(&bytes, a.subsong, model, a.rate)?;
+    let mut stream = load(&bytes, a.subsong, model, a.rate, a.video)?;
     let (mut child, mut pcm) = start_audio(a.rate, &a.audio)?;
     let screen = Screen::enter();
     let screen = match screen {
@@ -580,7 +590,7 @@ fn run(a: &Args) -> Result<(), String> {
             }
         }
         if let Some(song) = reload {
-            match load(&bytes, Some(song), model, a.rate) {
+            match load(&bytes, Some(song), model, a.rate, a.video) {
                 Ok(s) => {
                     stream = s;
                     history.clear();
@@ -619,7 +629,7 @@ fn run(a: &Args) -> Result<(), String> {
                 }
             }
             for f in &frames {
-                history.push_back((f.cycle as f64 / sid_core::PAL_CLOCK_HZ as f64, *f));
+                history.push_back((f.cycle as f64 / stream.info().video.clock_hz() as f64, *f));
             }
             out.clear();
             if ring.len() + block.len() > RING {

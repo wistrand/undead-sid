@@ -31,6 +31,7 @@ pub mod view;
 use machine::C64Bus;
 use mos6502::Cpu;
 use psid::Psid;
+pub use psid::Video;
 pub use sid_core::trace::RegWrite;
 
 /// PAL frame period in chip cycles (312 lines x 63 cycles).
@@ -39,7 +40,11 @@ pub const PAL_FRAME_CYCLES: u64 = 312 * 63;
 /// power-on value produces ~60 Hz (the PSID spec's default rate). CONFIRMED against
 /// SOASC (2026-07-13): forcing 50 Hz made Wizball's main theme measurably worse
 /// (19.3 -> 24.8 dB), so the recordings' rig runs the spec default.
-const CIA_DEFAULT_PERIOD: u64 = machine::CIA_DEFAULT_LATCH as u64;
+/// On an NTSC machine the KERNAL's latch is its own ([Video::cia_default_latch]).
+fn cia_default_period(video: Video) -> u64 {
+    video.cia_default_latch() as u64
+}
+const _: () = assert!(Video::Pal.cia_default_latch() == machine::CIA_DEFAULT_LATCH);
 /// `$D418` as the PSID environment leaves it before init: volume 15, no filter mode.
 pub const PSID_DEFAULT_VOLUME: u8 = 0x0F;
 /// Cycle cap for one init call (unpackers can be slow, runaways must still stop).
@@ -47,7 +52,7 @@ const INIT_CAP: u64 = 40_000_000;
 /// Cycle cap for one play call, as a multiple of the frame period.
 const PLAY_CAP_FRAMES: u64 = 8;
 /// The shortest frame either host produces: the fastest rate a CIA-timed
-/// PSID may set (about 1 kHz). The RSID host's frames are always a PAL frame.
+/// PSID may set (about 1 kHz). The RSID host's frames are always a video frame.
 pub(crate) const MIN_FRAME_CYCLES: u64 = 985;
 /// The longest frame, the slowest such rate (about 25 Hz).
 const MAX_FRAME_CYCLES: u64 = 40_000;
@@ -67,12 +72,29 @@ pub enum Tune {
 }
 
 impl Tune {
+    /// Load on a PAL machine, whatever the header says: what the harness (PAL
+    /// recordings) and the extraction use. Playback front ends pass the header's
+    /// [Psid::video] to [Tune::load_as].
     pub fn load(bytes: &[u8], subsong: u32) -> Result<Self, String> {
+        Self::load_as(bytes, subsong, Video::Pal)
+    }
+
+    /// Load on the machine `video` names. Cycles are then in that machine's clock
+    /// ([Video::clock_hz]), and so must the chip that renders them be.
+    pub fn load_as(bytes: &[u8], subsong: u32, video: Video) -> Result<Self, String> {
         let h = Psid::parse_any(bytes)?;
         if h.rsid || h.play_address == 0 {
-            Ok(Tune::Rsid(rsid::RsidPlayer::load(bytes, subsong)?))
+            Ok(Tune::Rsid(rsid::RsidPlayer::load_as(bytes, subsong, video)?))
         } else {
-            Ok(Tune::Psid(PsidPlayer::load(bytes, subsong)?))
+            Ok(Tune::Psid(PsidPlayer::load_as(bytes, subsong, video)?))
+        }
+    }
+
+    /// The machine this tune was loaded on.
+    pub fn video(&self) -> Video {
+        match self {
+            Tune::Psid(p) => p.video,
+            Tune::Rsid(p) => p.video(),
         }
     }
 
@@ -112,8 +134,10 @@ pub struct PsidPlayer {
     /// Whether this song is CIA-timed (header speed bit): the play rate then FOLLOWS
     /// the timer latch, which players reprogram during play (multispeed, tempo ramps).
     cia: bool,
-    /// Machine cycles between play calls (PAL frame, or the CIA period).
+    /// Machine cycles between play calls (a video frame, or the CIA period).
     frame_cycles: u64,
+    /// The machine the tune runs on.
+    video: Video,
     /// Machine time (absolute chip cycles) of the next frame boundary.
     frame_start: u64,
     /// Header metadata for callers (subsong count, name fields).
@@ -125,11 +149,17 @@ impl PsidPlayer {
     /// register writes are captured (compressed to machine time 0) and delivered as
     /// part of the FIRST [PsidPlayer::play_frame] result.
     pub fn load(bytes: &[u8], subsong: u32) -> Result<Self, String> {
+        Self::load_as(bytes, subsong, Video::Pal)
+    }
+
+    /// [PsidPlayer::load] on the machine `video` names: its frame length, raster and
+    /// default timer latch.
+    pub fn load_as(bytes: &[u8], subsong: u32, video: Video) -> Result<Self, String> {
         let header = Psid::parse(bytes)?;
         if subsong >= header.songs {
             return Err(format!("subsong {subsong} out of range (tune has {})", header.songs));
         }
-        let mut bus = C64Bus::new();
+        let mut bus = C64Bus::with_video(video);
         bus.load(header.load_address, &bytes[header.data_offset..]);
         let init = header.init_address;
         let cia = header.cia_speed(subsong);
@@ -138,7 +168,8 @@ impl PsidPlayer {
             bus,
             play_addr: header.play_address,
             cia,
-            frame_cycles: PAL_FRAME_CYCLES,
+            frame_cycles: video.frame_cycles(),
+            video,
             frame_start: 0,
             header,
         };
@@ -156,7 +187,7 @@ impl PsidPlayer {
         // Speed: the header bit picks VBI (PAL frame) or CIA timer A; a CIA-speed tune
         // normally programs the latch during init.
         if cia {
-            player.frame_cycles = player.bus.cia_latch.map_or(CIA_DEFAULT_PERIOD, cia_frame_cycles);
+            player.frame_cycles = player.bus.cia_latch.map_or(cia_default_period(video), cia_frame_cycles);
         }
         Ok(player)
     }

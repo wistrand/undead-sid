@@ -178,9 +178,9 @@ impl FilterParams {
     /// units: w(fc) = line.0 + line.1 * fc for fc inside interval i. This is what the
     /// signal-dependent path evaluates every cycle, so it is built once per parameter
     /// set and costs a multiply, a truncation and a multiply-add to read.
-    fn w_lines(&self) -> [(f64, f64); CUTOFF_KNOTS - 1] {
+    fn w_lines(&self, clock: f64) -> [(f64, f64); CUTOFF_KNOTS - 1] {
         const SEG: usize = 2048 / (CUTOFF_KNOTS - 1);
-        let scale = core::f64::consts::TAU / PAL_CLOCK_HZ as f64;
+        let scale = core::f64::consts::TAU / clock;
         let mut lines = [(0.0, 0.0); CUTOFF_KNOTS - 1];
         for (i, line) in lines.iter_mut().enumerate() {
             let a = self.cutoff_hz((i * SEG) as u16);
@@ -264,17 +264,24 @@ pub struct Filter {
     // Derived from params alone (see FilterParams::w_lines); used when fc_mod is set.
     w_lines: [(f64, f64); CUTOFF_KNOTS - 1],
     fc_mod_norm: f64,
+    // Chip cycles per second: what turns a cutoff in Hz into a coefficient per cycle.
+    clock: f64,
 }
 
 impl Filter {
     pub fn new(params: FilterParams) -> Self {
-        let mut f = Filter { params, lp: 0.0, bp: 0.0, coef_valid: false, coef_fc: 0, coef_res: 0, w: 0.0, damp: 0.0, w_lines: [(0.0, 0.0); CUTOFF_KNOTS - 1], fc_mod_norm: 0.0 };
+        Self::with_clock(params, PAL_CLOCK_HZ)
+    }
+
+    /// A filter on a chip clocked at `clock_hz`: the cutoff is in Hz whatever the clock.
+    pub fn with_clock(params: FilterParams, clock_hz: u32) -> Self {
+        let mut f = Filter { params, lp: 0.0, bp: 0.0, coef_valid: false, coef_fc: 0, coef_res: 0, w: 0.0, damp: 0.0, w_lines: [(0.0, 0.0); CUTOFF_KNOTS - 1], fc_mod_norm: 0.0, clock: clock_hz.max(1) as f64 };
         f.derive();
         f
     }
 
     fn derive(&mut self) {
-        self.w_lines = self.params.w_lines();
+        self.w_lines = self.params.w_lines(self.clock);
         // fc_mod is per unit of the three-voice full scale (3 * 2048 * 255).
         self.fc_mod_norm = self.params.fc_mod * (1.0 / 1_566_720.0);
     }
@@ -307,7 +314,7 @@ impl Filter {
         let input = (xn + a2 * xn * xn - 0.5 * a2 * xn * xn * xn) * 1_566_720.0;
         // Integrator coefficient and loop damping, refreshed only when their inputs move.
         if !self.coef_valid || fc != self.coef_fc || res != self.coef_res {
-            self.w = core::f64::consts::TAU * self.params.cutoff_hz(fc) / PAL_CLOCK_HZ as f64;
+            self.w = core::f64::consts::TAU * self.params.cutoff_hz(fc) / self.clock;
             self.damp = self.params.damping(res);
             self.coef_fc = fc;
             self.coef_res = res;

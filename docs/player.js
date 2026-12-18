@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 const el = {
   player: $('player'), file: $('file'), title: $('title'), by: $('by'), tags: $('tags'),
   play: $('playBtn'), prev: $('prevBtn'), next: $('nextBtn'), song: $('song'),
-  model: $('model'), vol: $('vol'), time: $('time'), scope: $('scope'), roll: $('roll'),
+  model: $('model'), clock: $('clock'), vol: $('vol'), time: $('time'), scope: $('scope'), roll: $('roll'),
   filter: $('filterline'), status: $('status'), viz: $('viz'), fs: $('fsBtn'), fsTitle: $('fsTitle'),
 };
 const voices = [...document.querySelectorAll('.voice')].map((v) => ({
@@ -13,8 +13,9 @@ const voices = [...document.querySelectorAll('.voice')].map((v) => ({
 
 // Changed whenever player.js, sid-worklet.js or sid_web.wasm change together, so a browser
 // or a host that caches them never pairs a new script with an old worklet or wasm.
-const BUILD = '20261218a';
+const BUILD = '20261218b';
 const PAL_CLOCK = 985248;
+let chipClock = PAL_CLOCK;   // chip cycles per second of the loaded tune's machine (the wasm reports it)
 const FRAME_BYTES = 37;      // per-frame record from the wasm; layout in crates/sid-web/src/lib.rs
 const DIGI_MIN_CHANGES = 8;  // volume changes in one play call that count as sample playback
 const digiUi = { row: document.querySelector('.voice[data-v="d"]'), rate: document.querySelector('.voice[data-v="d"] .wave') };
@@ -109,7 +110,7 @@ async function load(subsong) {
   } catch { return; }
   setStatus('');
   // The worklet gets its own copy; the original stays here for song and chip changes.
-  node.port.postMessage({ type: 'load', bytes: sid.slice(0), subsong, model: Number(el.model.value), play: true });
+  node.port.postMessage({ type: 'load', bytes: sid.slice(0), subsong, model: Number(el.model.value), clock: Number(el.clock.value), play: true });
 }
 
 function onWorklet(m) {
@@ -124,13 +125,14 @@ function onWorklet(m) {
       updateButtons();
       return;
     }
-    const [name, author, released, count, sel, host, hz] = m.text.split('\n');
+    const [name, author, released, count, sel, host, hz, clockHz] = m.text.split('\n');
     songs = Number(count); song = Number(sel);
+    chipClock = Number(clockHz) || PAL_CLOCK;
     el.title.textContent = name || fileName;
     el.title.title = el.title.textContent;
     el.fsTitle.textContent = [el.title.textContent, author].filter(Boolean).join(' · ');
     el.by.textContent = [author, released].filter(Boolean).join(' · ');
-    el.tags.replaceChildren(...[host.toUpperCase() + ' host', hz + ' Hz play rate', el.model.selectedOptions[0].textContent]
+    el.tags.replaceChildren(...[host.toUpperCase() + ' host', hz + ' Hz play rate', chipClock === PAL_CLOCK ? 'PAL' : 'NTSC', el.model.selectedOptions[0].textContent]
       .map((t) => Object.assign(document.createElement('span'), { className: 'tag', textContent: t })));
     el.song.textContent = (song + 1) + '/' + songs;
     el.time.textContent = '0:00';
@@ -148,7 +150,7 @@ function onWorklet(m) {
       const at = i * FRAME_BYTES;
       const cycle = view.getUint32(at, true) + view.getUint32(at + 4, true) * 4294967296;
       const digi = { changes: view.getUint16(at + 33, true), min: m.frames[at + 35], max: m.frames[at + 36] };
-      showState(m.frames.subarray(at + 8, at + 33), cycle / PAL_CLOCK, digi);
+      showState(m.frames.subarray(at + 8, at + 33), cycle / chipClock, digi);
     }
     const s = Math.floor(m.seconds);
     el.time.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
@@ -193,7 +195,7 @@ function showState(r, seconds, digi) {
     ? (digi.changes / (seconds - prev.t) / 1000).toFixed(1) + ' kHz' : '';
   for (let v = 0; v < 3; v++) {
     const b = v * 7;
-    const hz = (r[b] | (r[b + 1] << 8)) * PAL_CLOCK / 16777216;
+    const hz = (r[b] | (r[b + 1] << 8)) * chipClock / 16777216;
     const ctl = r[b + 4];
     const ui = voices[v];
     const sounding = (ctl & 1) === 1 && (ctl & 0xf0) !== 0;
@@ -393,6 +395,7 @@ el.play.addEventListener('click', toggle);
 el.prev.addEventListener('click', () => load(song - 1));
 el.next.addEventListener('click', () => load(song + 1));
 el.model.addEventListener('change', () => { if (sid) load(song); });
+el.clock.addEventListener('change', () => { if (sid) load(song); });
 el.vol.addEventListener('input', () => { if (gain) gain.gain.value = el.vol.value / 100; });
 
 for (const type of ['dragenter', 'dragover']) {

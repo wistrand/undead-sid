@@ -9,6 +9,7 @@
 
 use mos6502::Bus;
 use sid_core::trace::RegWrite;
+use crate::psid::Video;
 use sid_core::Readback;
 
 /// CIA 1 timer A's latch as the KERNAL leaves it on a PAL machine (about 60 Hz): what the
@@ -28,11 +29,19 @@ pub struct C64Bus {
     /// Local chip for register reads, advanced lazily along machine time.
     sid: Readback,
     sid_cycle: u64,
+    /// The machine: the raster's shape and the timer latch the KERNAL left.
+    video: Video,
 }
 
 impl C64Bus {
+    /// A PAL machine.
     pub fn new() -> Self {
+        Self::with_video(Video::Pal)
+    }
+
+    pub fn with_video(video: Video) -> Self {
         C64Bus {
+            video,
             ram: vec![0u8; 65536].into_boxed_slice().try_into().unwrap(),
             writes: Vec::new(),
             now: 0,
@@ -89,10 +98,10 @@ impl Bus for C64Bus {
             // LFO/randomness source (Galway's engines especially). A flat-RAM zero here
             // FREEZES those modulations: Wizball's drone lost all its movement (found
             // by ear + a 931-write cutoff divergence vs siddump). Counts down from the
-            // latch at the machine clock; default latch is the PAL KERNAL's ~60 Hz
+            // latch at the machine clock; default latch is the KERNAL's ~60 Hz
             // jiffy value when the tune never programs it.
             0xDC04 | 0xDC05 => {
-                let latch = self.cia_latch.unwrap_or(CIA_DEFAULT_LATCH) as u64;
+                let latch = self.cia_latch.unwrap_or(self.video.cia_default_latch()) as u64;
                 let t = (latch - self.now % (latch + 1)) as u16;
                 if addr == 0xDC04 {
                     t as u8
@@ -101,8 +110,8 @@ impl Bus for C64Bus {
                 }
             }
             // VIC raster line, LIVE (low 8 bits): the other classic mod/random source.
-            // PAL: 312 lines of 63 cycles.
-            0xD012 => ((self.now / 63) % 312) as u8,
+            // PAL: 312 lines of 63 cycles. NTSC: 263 of 65.
+            0xD012 => ((self.now / self.video.line_cycles()) % self.video.lines()) as u8,
             _ => self.ram[addr as usize],
         }
     }
@@ -117,11 +126,11 @@ impl Bus for C64Bus {
                 self.sid.write(reg, val);
             }
             0xDC04 => {
-                let hi = self.cia_latch.unwrap_or(CIA_DEFAULT_LATCH) & 0xFF00;
+                let hi = self.cia_latch.unwrap_or(self.video.cia_default_latch()) & 0xFF00;
                 self.cia_latch = Some(hi | val as u16);
             }
             0xDC05 => {
-                let lo = self.cia_latch.unwrap_or(CIA_DEFAULT_LATCH) & 0x00FF;
+                let lo = self.cia_latch.unwrap_or(self.video.cia_default_latch()) & 0x00FF;
                 self.cia_latch = Some((val as u16) << 8 | lo);
             }
             _ => self.ram[addr as usize] = val,

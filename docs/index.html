@@ -20,7 +20,7 @@
 <meta property="og:image:height" content="935">
 <meta property="og:image:alt" content="The player with a tune loaded: oscilloscope, piano roll of the three voices, and the filter state">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="style.css?v=20261218a">
+<link rel="stylesheet" href="style.css?v=20261218b">
 </head>
 <body>
 
@@ -88,6 +88,14 @@
             <option value="0">MOS 8580</option>
           </select>
         </div>
+        <div class="group">
+          <label for="clock">machine</label>
+          <select id="clock">
+            <option value="0">as the file says</option>
+            <option value="1">PAL</option>
+            <option value="2">NTSC</option>
+          </select>
+        </div>
         <div class="group vol">
           <label for="vol">volume</label>
           <input type="range" id="vol" min="0" max="100" value="70">
@@ -117,11 +125,11 @@
       The two demos were written for this project: Clean Room by Claude Code with Claude
       Fable 5.2, Kite Circuit by Codex with GPT-6. No other tunes are included. The
       <a href="https://www.hvsc.c64.org/">High Voltage SID Collection</a> has over 50,000.
-      Space toggles playback and F toggles full screen. Changing the chip restarts the song.
+      Space toggles playback and F toggles full screen. Changing the chip or the machine restarts the song.
     </p>
     <p class="hint">
       This is the command-line player compiled to WebAssembly, running on the audio thread.
-      The chip model is clocked once per chip cycle (985,248 Hz).
+      The chip model is clocked once per chip cycle (985,248 Hz on a PAL machine, 1,022,727 Hz on an NTSC one).
     </p>
   </div>
 </section>
@@ -243,7 +251,7 @@
       <li>6581 filter distortion. The model's cutoff now moves with the signal, as on the real chip, but its strength is fitted on few tunes, and the distortion at the filter's input is still the 8580's.</li>
       <li>The unstable undocumented opcodes (ANE, LXA, SHA, SHX, SHY, TAS) stop the player. None of the 1,026 files used one.</li>
       <li>Tunes written in BASIC are not supported.</li>
-      <li>NTSC timing is not implemented. All tunes run at PAL speed.</li>
+      <li>NTSC tunes run on the NTSC clock and frame rate, but this has not been checked against a recording of an NTSC machine.</li>
     </ul>
   </div>
 </section>
@@ -271,7 +279,8 @@ new Uint8Array(sid.memory.buffer, sid.web_in_ptr(), file.length).set(file);
 const rate = 48000;
 const song = -1;      // 0-based; -1 picks the tune's own start song
 const model = 1;      // 1 = MOS 6581, 0 = MOS 8580
-if (!sid.web_load(file.length, song, model, rate)) throw new Error(text());
+const clock = 0;      // 0 = the machine the file names, 1 = PAL, 2 = NTSC
+if (!sid.web_load(file.length, song, model, rate, clock)) throw new Error(text());
 const [name, author, released, songs, selected, host, playHz] = text().split('\n');
 console.log(name, '/', author, '/', released, '- song', +selected + 1, 'of', songs);
 
@@ -296,7 +305,7 @@ writeFileSync('out.f32', new Uint8Array(pcm.buffer));</code></pre>
         <tbody>
           <tr><td><code>memory</code></td><td>the module's memory; all pointers below are offsets into it</td></tr>
           <tr><td><code>web_in_ptr()</code></td><td>input buffer for the .sid file, 131,072 bytes</td></tr>
-          <tr><td><code>web_load(len, song, model, rate)</code></td><td>load the file; returns 1 on success, 0 on failure</td></tr>
+          <tr><td><code>web_load(len, song, model, rate, clock)</code></td><td>load the file; returns 1 on success, 0 on failure</td></tr>
           <tr><td><code>web_render(n)</code></td><td>render <code>n</code> samples (at most 8,192); returns <code>n</code>, or 0 if the tune has stopped</td></tr>
           <tr><td><code>web_out_ptr()</code></td><td>the rendered samples, 32-bit float, mono</td></tr>
           <tr><td><code>web_text_ptr()</code>, <code>web_text_len()</code></td><td>UTF-8 text: tune details after a successful load, otherwise the error</td></tr>
@@ -305,10 +314,10 @@ writeFileSync('out.f32', new Uint8Array(pcm.buffer));</code></pre>
       </table>
     </div>
     <ul>
-      <li>After a successful <code>web_load</code> the text is seven lines: name, author, released, number of songs, selected song (0-based), host (<code>psid</code> or <code>rsid</code>), play rate in Hz.</li>
+      <li>After a successful <code>web_load</code> the text is eight lines: name, author, released, number of songs, selected song (0-based), host (<code>psid</code> or <code>rsid</code>), play rate in Hz, chip clock in Hz (985248 on PAL, 1022727 on NTSC).</li>
       <li>Sample rates from 8,000 to 192,000 Hz are accepted.</li>
       <li>Samples can exceed the range -1 to 1, because the chip's resonant filter can. Scale them down or clamp them before converting to integers.</li>
-      <li>To change song or chip model, call <code>web_load</code> again with the file still in the input buffer.</li>
+      <li>To change song, chip model or machine, call <code>web_load</code> again with the file still in the input buffer.</li>
       <li>A tune that uses an unsupported opcode makes <code>web_load</code> or <code>web_render</code> throw a <code>WebAssembly.RuntimeError</code>. Create a new instance before loading another tune.</li>
     </ul>
 
@@ -385,6 +394,6 @@ node scripts/serve.mjs                      # http://127.0.0.1:8000/</code></pre
   </div>
 </footer>
 
-<script src="player.js?v=20261218a" type="module"></script>
+<script src="player.js?v=20261218b" type="module"></script>
 </body>
 </html>

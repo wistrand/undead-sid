@@ -38,7 +38,7 @@ class SidProcessor extends AudioWorkletProcessor {
         this.x = new WebAssembly.Instance(this.module, {}).exports;
         const sid = new Uint8Array(m.bytes);
         new Uint8Array(this.x.memory.buffer, this.x.web_in_ptr(), sid.length).set(sid);
-        const ok = this.x.web_load(sid.length, m.subsong, m.model, sampleRate);
+        const ok = this.x.web_load(sid.length, m.subsong, m.model, sampleRate, m.clock | 0);
         this.port.postMessage({ type: 'loaded', ok: !!ok, text: this.text() });
         this.playing = !!ok && m.play;
       } catch (err) {

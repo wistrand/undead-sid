@@ -66,13 +66,18 @@ pub fn render(model: crate::ChipModel, writes: &[RegWrite], total_cycles: u64, s
 
 /// [render] with the chip's optional noise floor on or off (chip.rs `NOISE_FLOOR_*`).
 pub fn render_with_noise(model: crate::ChipModel, writes: &[RegWrite], total_cycles: u64, sample_rate: u32, hiss: bool) -> Vec<f32> {
+    render_clocked(model, writes, total_cycles, sample_rate, hiss, PAL_CLOCK_HZ)
+}
+
+/// [render_with_noise] for a chip clocked at `clock_hz`; the cycles are in that clock.
+pub fn render_clocked(model: crate::ChipModel, writes: &[RegWrite], total_cycles: u64, sample_rate: u32, hiss: bool, clock_hz: u32) -> Vec<f32> {
     debug_assert!(writes.windows(2).all(|p| p[0].cycle <= p[1].cycle));
-    let mut runner = crate::runner::SidRunner::new(model, sample_rate);
+    let mut runner = crate::runner::SidRunner::with_clock(model, sample_rate, clock_hz);
     runner.set_noise_floor(hiss);
     for w in writes {
         runner.enqueue(w.cycle, w.addr, w.val);
     }
-    let n = (total_cycles * sample_rate as u64 / PAL_CLOCK_HZ as u64) as usize;
+    let n = (total_cycles * sample_rate as u64 / clock_hz.max(1) as u64) as usize;
     let mut out = vec![0.0f32; n];
     runner.process(&mut out);
     out

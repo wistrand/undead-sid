@@ -43,7 +43,7 @@ pub mod trace;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm_abi;
 
-pub use chip::{ChipModel, Sid, PAL_CLOCK_HZ};
+pub use chip::{ChipModel, Sid, NTSC_CLOCK_HZ, PAL_CLOCK_HZ};
 pub use readback::Readback;
 pub use runner::SidRunner;
 pub use trace::{RegWrite, PAL_FRAME_CYCLES};

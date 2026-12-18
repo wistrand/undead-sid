@@ -2,6 +2,60 @@
 //! [Psid::parse_any] reads either; [Psid::parse] rejects what the PSID subset cannot host
 //! (RSID, play address 0: those go to rsid.rs).
 
+/// The machine a tune was written for: it sets the chip's clock and the frame length.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Video {
+    #[default]
+    Pal,
+    Ntsc,
+}
+
+impl Video {
+    /// Chip cycles per second.
+    pub const fn clock_hz(self) -> u32 {
+        match self {
+            Video::Pal => sid_core::PAL_CLOCK_HZ,
+            Video::Ntsc => sid_core::NTSC_CLOCK_HZ,
+        }
+    }
+
+    /// Cycles in a raster line.
+    pub const fn line_cycles(self) -> u64 {
+        match self {
+            Video::Pal => 63,
+            Video::Ntsc => 65,
+        }
+    }
+
+    /// Raster lines in a frame.
+    pub const fn lines(self) -> u64 {
+        match self {
+            Video::Pal => 312,
+            Video::Ntsc => 263,
+        }
+    }
+
+    /// Cycles in a frame: 50.12 frames a second on PAL, 59.83 on NTSC.
+    pub const fn frame_cycles(self) -> u64 {
+        self.line_cycles() * self.lines()
+    }
+
+    /// CIA 1 timer A's latch as the KERNAL leaves it (about 60 Hz on either machine).
+    pub const fn cia_default_latch(self) -> u16 {
+        match self {
+            Video::Pal => 0x4025,
+            Video::Ntsc => 0x4295,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Video::Pal => "PAL",
+            Video::Ntsc => "NTSC",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Psid {
     pub version: u16,
@@ -20,6 +74,9 @@ pub struct Psid {
     pub rsid: bool,
     /// RSID only: the tune is a BASIC program (header flag bit 1). Not hostable here.
     pub basic: bool,
+    /// The machine the header names (v2 and later, flag bits 2 and 3). NTSC only when the
+    /// header says NTSC alone: unknown and "either" are PAL, as are v1 files.
+    pub video: Video,
 }
 
 impl Psid {
@@ -61,6 +118,8 @@ impl Psid {
         let (name, author, released) = (text(22), text(54), text(86));
 
         let basic = rsid && bytes.len() >= 0x78 && u16be(0x76) & 0x02 != 0;
+        let ntsc_only = version >= 2 && bytes.len() >= 0x78 && (u16be(0x76) >> 2) & 0x03 == 0x02;
+        let video = if ntsc_only { Video::Ntsc } else { Video::Pal };
         let mut data_offset = header_data_offset;
         if data_offset >= bytes.len() {
             return Err("data offset beyond end of file".into());
@@ -95,6 +154,7 @@ impl Psid {
             released,
             rsid,
             basic,
+            video,
         })
     }
 
@@ -133,6 +193,22 @@ mod tests {
         assert_eq!(h.songs, 3);
         assert!(h.cia_speed(0) && !h.cia_speed(1) && h.cia_speed(2));
         assert_eq!(h.data_offset, 0x7C);
+    }
+
+    #[test]
+    fn the_header_names_the_machine() {
+        // Flag bits 2 and 3: 0 unknown, 1 PAL, 2 NTSC, 3 either. Only NTSC alone is NTSC.
+        for (bits, video) in [(0u16, Video::Pal), (1, Video::Pal), (2, Video::Ntsc), (3, Video::Pal)] {
+            let mut b = header(b"PSID", 0x1000, 0x1000, 0x1003, 1, 0, &[0xEA]);
+            b[0x76..0x78].copy_from_slice(&(bits << 2).to_be_bytes());
+            assert_eq!(Psid::parse(&b).unwrap().video, video, "flag bits {bits}");
+        }
+        assert_eq!((Video::Pal.frame_cycles(), Video::Ntsc.frame_cycles()), (19_656, 17_095));
+        // About 60 calls a second from the KERNAL's timer on either machine.
+        for video in [Video::Pal, Video::Ntsc] {
+            let hz = video.clock_hz() as f64 / (video.cia_default_latch() as f64 + 1.0);
+            assert!((hz - 60.0).abs() < 0.01, "{} {hz}", video.name());
+        }
     }
 
     #[test]

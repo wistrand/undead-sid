@@ -10,6 +10,11 @@ use crate::oscillator::Oscillator;
 /// PAL C64 phi-2 clock. All trace cycle timestamps are in this clock domain.
 pub const PAL_CLOCK_HZ: u32 = 985_248;
 
+/// NTSC C64 phi-2 clock. A chip built with [Sid::with_clock] runs on it: the same
+/// registers then sound about 65 cents higher and the envelopes run 3.8 % faster, as on
+/// the machine. NOT validated against a recording (the SOASC captures are PAL machines).
+pub const NTSC_CLOCK_HZ: u32 = 1_022_727;
+
 /// Chip revision. The digital core is the same for both; they differ in the filter
 /// parameters, the level of the volume register's DC and the optional noise floor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,7 +63,9 @@ pub const NOISE_FLOOR_8580: f64 = 0.0022;
 /// term above must never reach a consumer uncoupled, and because chip state rides the
 /// snapshot (a restore stays exact). `2*pi*f/clock`: the one-pole coefficient
 /// to first order, exact enough at 4e-5 and free of libm.
-const AC_W: f64 = core::f64::consts::TAU * 6.5 / PAL_CLOCK_HZ as f64;
+fn ac_w(clock_hz: u32) -> f64 {
+    core::f64::consts::TAU * 6.5 / clock_hz as f64
+}
 
 /// Where the coupling state stops decaying at volume 0: far under the smallest f32.
 const AC_FLOOR: f64 = 1e-60;
@@ -77,6 +84,7 @@ pub struct Sid {
     muted: u8,     // voices left out of the mix, bit per voice (not serialized, like filter overrides)
     vol_dc: f64,   // mixer DC the volume register scales (model constant; see VOLUME_DC_*)
     ac: f64,       // output coupling capacitor state (the DC the high-pass has absorbed)
+    ac_w: f64,     // its coefficient per cycle, from the clock (construction-time, not serialized)
     hiss: f64,     // noise-floor peak per cycle; 0 = off (not serialized, like filter overrides)
     hiss_rng: u32, // xorshift32 state, stepped only while the floor is on (serialized)
 }
@@ -91,7 +99,15 @@ fn volume_dc(model: ChipModel) -> f64 {
 }
 
 impl Sid {
+    /// A chip on the PAL clock.
     pub fn new(model: ChipModel) -> Self {
+        Self::with_clock(model, PAL_CLOCK_HZ)
+    }
+
+    /// A chip clocked at `clock_hz` ([PAL_CLOCK_HZ] or [NTSC_CLOCK_HZ]). The clock is a
+    /// construction-time choice like the sample rate: it sets what one cycle is worth to
+    /// the analog parts and is not carried in the snapshot.
+    pub fn with_clock(model: ChipModel, clock_hz: u32) -> Self {
         let params = match model {
             ChipModel::Mos6581 => FilterParams::mos6581(),
             ChipModel::Mos8580 => FilterParams::mos8580(),
@@ -100,7 +116,7 @@ impl Sid {
             model,
             osc: [Oscillator::new(), Oscillator::new(), Oscillator::new()],
             env: [Envelope::new(), Envelope::new(), Envelope::new()],
-            filter: Filter::new(params),
+            filter: Filter::with_clock(params, clock_hz),
             fc: 0,
             res_filt: 0,
             mode_vol: 0,
@@ -110,6 +126,7 @@ impl Sid {
             muted: 0,
             vol_dc: volume_dc(model),
             ac: 0.0,
+            ac_w: ac_w(clock_hz.max(1)),
             hiss: 0.0,
             hiss_rng: HISS_SEED,
         }
@@ -235,7 +252,7 @@ impl Sid {
         // where it is: the output is then zero in f32 either way, and any later signal
         // is over a hundred orders of magnitude above it, so the samples are unchanged.
         if raw != 0.0 || self.ac.abs() >= AC_FLOOR {
-            self.ac += AC_W * (raw - self.ac);
+            self.ac += self.ac_w * (raw - self.ac);
         }
         let mut out = raw - self.ac;
         if self.hiss != 0.0 {

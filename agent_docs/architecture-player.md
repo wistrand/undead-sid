@@ -69,6 +69,41 @@ Design, what is modeled and what is not, and the measured results are in
 [findings-measurements.md](findings-measurements.md), "RSID host and digi playback, stage
 1" and the two sweep sections after it.
 
+## PAL and NTSC
+
+`psid::Video` names the machine: clock, raster shape, frame length and the timer latch the
+KERNAL leaves. `Psid::video` is NTSC only when the header's flag says NTSC alone; unknown,
+"either" and v1 files are PAL.
+
+- `Tune::load`, `PsidPlayer::load` and `RsidPlayer::load` always run a PAL machine. The
+  harness (`psid_trace`) compares against PAL recordings, so never make them follow the
+  header.
+- The extraction follows the header (`Extractor`, `extract`, `extract_song`,
+  `recon::original`): a `Song` of an NTSC tune has the NTSC `clock_hz`, a 17,095-cycle
+  frame, and note names from that clock. Register values inside its patches (`=HHHH`
+  pitch steps, slide and swell steps) are the tune's own, so they are for that clock too.
+  `PatchSynth::set_clock` and `recon::replay` play such a song on its clock; a consumer
+  that plays it on a PAL chip must scale them (clock ratio) and convert times by
+  `clock_hz`. A `.sidpatch` line has no field for the clock: `export_song` writes it as
+  a comment.
+- Playback follows the header: `TuneStream::new`, and so `sidterm` and the site, and
+  `sid2wav`. Each takes an override (`TuneStream::with_video`, `--clock pal|ntsc`, the
+  site's machine selector, `web_load`'s fifth argument).
+- Always render a tune's writes on a chip built for the same clock
+  (`SidRunner::with_clock`, `trace::render_clocked`): the cycles are in the machine's
+  clock, and a PAL chip plays NTSC writes 65 cents flat and 3.8 % slow.
+- The chip's clock is a construction-time choice like the sample rate. It is not in the
+  snapshot and the `ev_*` ABI has no call for it: both stay PAL-only contracts.
+- Measured 2026-12-18 on 1,029 HVSC tunes, 10 s each: the 997 not flagged NTSC give
+  bit-identical writes and samples to the code before; the 32 flagged NTSC move from 50
+  to 59 calls a second (VBI) or follow their timer on the faster clock. Extraction, same
+  tunes, 30 s each: patches, songs, MIDI files and replay reports of the 997 are
+  identical; of the 32, 31 changed (one has no notes) and their replay still matches
+  the tune (median 100 % of pitched voice-frames within 50 cents, as before).
+- Not validated against a recording: the SOASC captures are PAL machines. PROVISIONAL:
+  the resampler's tables are designed for the PAL clock, so on NTSC their corners sit
+  3.8 % higher (see `SidRunner::with_clock`).
+
 ## Verification record
 
 - Cross-check against siddump (2026-07-13, per-frame end-state of all 25 registers, 30 s

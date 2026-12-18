@@ -1,11 +1,14 @@
 //! The browser ABI: one tune at a time, pulled as samples.
 //!
 //! - `web_in_ptr()`: buffer the host copies the .sid file into (`IN_CAP` bytes).
-//! - `web_load(len, subsong, model, sample_rate) -> ok`: load the file. `subsong` is
+//! - `web_load(len, subsong, model, sample_rate, clock) -> ok`: load the file. `subsong` is
 //!   0-based, negative selects the tune's own start song. `model` 1 = 6581, else 8580.
-//!   On success the text buffer holds seven newline-separated fields: name, author,
-//!   released, song count, selected song (0-based), host (psid|rsid), play rate in Hz.
-//!   On failure it holds the error.
+//!   `clock` 1 = PAL machine, 2 = NTSC, anything else (a caller that leaves it out
+//!   passes 0) = what the file's header names.
+//!   On success the text buffer holds eight newline-separated fields: name, author,
+//!   released, song count, selected song (0-based), host (psid|rsid), play rate in Hz,
+//!   chip clock in Hz (985248 on PAL, 1022727 on NTSC: what a frame's cycle count and a
+//!   frequency register are measured in). On failure it holds the error.
 //! - `web_render(n) -> produced`: run the tune's 6502 code far enough to cover `n` more
 //!   samples, render them through the chip and the C64 output path into `web_out_ptr()`.
 //!   Returns fewer than `n` (possibly 0) once the tune's code has stopped; the reason is
@@ -25,6 +28,7 @@
 use core::ptr::addr_of_mut;
 use sid_core::ChipModel;
 use sid_player::stream::{Frame, TuneStream};
+use sid_player::Video;
 
 const IN_CAP: usize = 1 << 17;
 const OUT_CAP: usize = 8192;
@@ -125,16 +129,21 @@ pub extern "C" fn web_text_len() -> u32 {
 }
 
 #[no_mangle]
-pub extern "C" fn web_load(len: u32, subsong: i32, model: u32, sample_rate: u32) -> u32 {
+pub extern "C" fn web_load(len: u32, subsong: i32, model: u32, sample_rate: u32, clock: u32) -> u32 {
     *state() = None;
     unsafe { FRAME_COUNT = 0 };
     let len = (len as usize).min(IN_CAP);
     let model = if model == 1 { ChipModel::Mos6581 } else { ChipModel::Mos8580 };
     let subsong = (subsong >= 0).then_some(subsong as u32);
-    match TuneStream::new(&in_buf()[..len], subsong, model, sample_rate) {
+    let video = match clock {
+        1 => Some(Video::Pal),
+        2 => Some(Video::Ntsc),
+        _ => None,
+    };
+    match TuneStream::with_video(&in_buf()[..len], subsong, model, sample_rate, video) {
         Ok(stream) => {
             let i = stream.info();
-            let info = format!("{}\n{}\n{}\n{}\n{}\n{}\n{}", i.name, i.author, i.released, i.songs, i.subsong, i.host, i.play_hz);
+            let info = format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}", i.name, i.author, i.released, i.songs, i.subsong, i.host, i.play_hz, i.video.clock_hz());
             set_text(&info);
             *state() = Some(State { stream, frames: Vec::with_capacity(FRAME_CAP) });
             1

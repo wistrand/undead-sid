@@ -3,7 +3,7 @@
 //! high-pass + one-pole low-pass. The harness renderer runs it because the recordings
 //! include the real one; sid-player's `TuneStream` and sid-instrument run it to sound like
 //! the board. [crate::SidRunner] and the `ev_*` kernel do not: their output is the chip's.
-//! Since 2026-12-11 the AC coupling itself lives in the chip (chip.rs `AC_W`), so
+//! Since 2026-12-11 the AC coupling itself lives in the chip (chip.rs `ac_w`), so
 //! [OutputPath::c64] is the treble rolloff alone; the high-pass stage here remains for
 //! callers that pass their own corner.
 //!
@@ -26,7 +26,7 @@ impl OutputPath {
     }
 
     /// Schematic-ballpark C64 path at `sample_rate`: the treble rolloff only. The AC
-    /// coupling moved INTO the chip (chip.rs `AC_W`, corner measured at 6.5 Hz) when the
+    /// coupling moved INTO the chip (chip.rs `ac_w`, corner measured at 6.5 Hz) when the
     /// volume-register DC term was added; a second high-pass here would count it twice.
     /// `hp_hz` 0 makes the high-pass stage a pass-through.
     pub fn c64(sample_rate: f64) -> Self {

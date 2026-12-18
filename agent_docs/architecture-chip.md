@@ -30,7 +30,7 @@ envelope behavior).
 | envelope               | `envelope.rs`                    | ADSR with the rate counter, the delay bug, the test-bit drain            |
 | filter                 | `filter.rs`                      | two-integrator loop at the chip clock, per-revision `FilterParams`       |
 | C64 output path        | `analog.rs`                      | the board's output stage, used when comparing against recordings         |
-| `SidRunner`            | `runner.rs`                      | the one clock, event queue and resampler behind every consumer           |
+| `SidRunner`            | `runner.rs`                      | the one clock, event queue and resampler behind every consumer; PAL unless built `with_clock` |
 | traces                 | `trace.rs`                       | the `.regstream` text format                                             |
 | snapshot               | `snap.rs`, `SidRunner::snapshot` | chip state + absolute cycle, versioned (`SNAP_VERSION`)                  |
 | wasm ABI               | `wasm_abi.rs`                    | the `ev_*` exports, wasm32 only                                          |

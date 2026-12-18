@@ -12,7 +12,7 @@
 //! --wav writes original.wav and replay.wav (8580) into DIR. They are derived from the
 //! tune: never write them into this repository.
 
-use sid_core::trace::render;
+use sid_core::trace::render_clocked;
 use sid_core::ChipModel;
 use sid_player::recon;
 
@@ -63,7 +63,8 @@ fn main() {
 
     // The harness's framing, read only: the numbers below are on no harness scale.
     let cfg = specmetric::Cfg::soasc();
-    let sound = |model, writes: &[sid_core::trace::RegWrite]| render(model, writes, song.duration_cycles, cfg.rate);
+    // On a chip of the song's own clock: an NTSC tune's registers are for the NTSC one.
+    let sound = |model, writes: &[sid_core::trace::RegWrite]| render_clocked(model, writes, song.duration_cycles, cfg.rate, false, song.clock_hz);
     let (tune_8580, tune_6581, replay_8580) = (sound(ChipModel::Mos8580, &original), sound(ChipModel::Mos6581, &original), sound(ChipModel::Mos8580, &replayed));
     let distance = cfg.band_log_distance(&replay_8580, &tune_8580);
     let scale = cfg.band_log_distance(&tune_6581, &tune_8580);

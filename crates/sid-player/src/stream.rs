@@ -2,10 +2,10 @@
 //! output path behind one `render` call. The front ends that play in real time (the
 //! terminal player, the browser build) use this; offline tools render a whole trace.
 
-use crate::psid::Psid;
+use crate::psid::{Psid, Video};
 use crate::Tune;
 use sid_core::analog::OutputPath;
-use sid_core::{ChipModel, SidRunner, PAL_CLOCK_HZ};
+use sid_core::{ChipModel, SidRunner};
 
 /// How far ahead of the rendered audio the tune's code is run, in chip cycles. Writes
 /// must be queued before the runner reaches their cycle.
@@ -46,6 +46,9 @@ pub struct Info {
     pub host: &'static str,
     /// Play-routine calls per second at load time (CIA-timed tunes may change it).
     pub play_hz: u64,
+    /// The machine the tune plays on: its clock is what [Frame::cycle] counts and what
+    /// turns a frequency register into Hz.
+    pub video: Video,
 }
 
 pub struct TuneStream {
@@ -53,6 +56,7 @@ pub struct TuneStream {
     runner: SidRunner,
     path: OutputPath,
     rate: u64,
+    clock: u64,
     samples: u64,
     regs: [u8; 25],
     stopped: Option<String>,
@@ -61,14 +65,20 @@ pub struct TuneStream {
 
 impl TuneStream {
     /// Load `bytes` (a .sid file). `subsong` is 0-based; `None` selects the tune's own
-    /// start song.
+    /// start song. The machine is the one the file's header names ([Psid::video]).
     pub fn new(bytes: &[u8], subsong: Option<u32>, model: ChipModel, rate: u32) -> Result<Self, String> {
+        Self::with_video(bytes, subsong, model, rate, None)
+    }
+
+    /// [TuneStream::new] on a machine of the caller's choice; `None` is the header's.
+    pub fn with_video(bytes: &[u8], subsong: Option<u32>, model: ChipModel, rate: u32, video: Option<Video>) -> Result<Self, String> {
         if !(8000..=192_000).contains(&rate) {
             return Err(format!("unsupported sample rate {rate}"));
         }
         let head = Psid::parse_any(bytes)?;
         let sub = subsong.unwrap_or(head.start_song.saturating_sub(1));
-        let tune = Tune::load(bytes, sub)?;
+        let video = video.unwrap_or(head.video);
+        let tune = Tune::load_as(bytes, sub, video)?;
         // The header's text fields are Latin-1 (the SID file format says so); decode them
         // from the raw bytes, since the parsed header went through a lossy UTF-8 read.
         let field = |o: usize| -> String {
@@ -84,13 +94,15 @@ impl TuneStream {
                 Tune::Psid(_) => "psid",
                 Tune::Rsid(_) => "rsid",
             },
-            play_hz: PAL_CLOCK_HZ as u64 / tune.frame_cycles().max(1),
+            play_hz: video.clock_hz() as u64 / tune.frame_cycles().max(1),
+            video,
         };
         Ok(TuneStream {
             tune,
-            runner: SidRunner::new(model, rate),
+            runner: SidRunner::with_clock(model, rate, video.clock_hz()),
             path: OutputPath::c64(rate as f64),
             rate: rate as u64,
+            clock: video.clock_hz() as u64,
             samples: 0,
             regs: [0; 25],
             stopped: None,
@@ -126,7 +138,7 @@ impl TuneStream {
         }
         // Loop on machine time, never a frame count: CIA-timed songs retune their rate
         // while playing.
-        let target = (self.samples + out.len() as u64) * PAL_CLOCK_HZ as u64 / self.rate + LOOKAHEAD;
+        let target = (self.samples + out.len() as u64) * self.clock / self.rate + LOOKAHEAD;
         while self.tune.machine_time() < target {
             let cycle = self.tune.machine_time();
             match self.tune.play_frame() {

@@ -77,8 +77,13 @@ impl Filter {
 
 /// Voice `v` (0..3) from the 25 writable registers.
 pub fn voice(regs: &[u8; 25], v: usize) -> Voice {
+    voice_at(regs, v, PAL_CLOCK_HZ)
+}
+
+/// [voice] on a chip clocked at `clock_hz`: the same register is a higher note on NTSC.
+pub fn voice_at(regs: &[u8; 25], v: usize, clock_hz: u32) -> Voice {
     let b = v * 7;
-    let hz = (regs[b] as u32 | (regs[b + 1] as u32) << 8) as f32 * PAL_CLOCK_HZ as f32 / 16_777_216.0;
+    let hz = (regs[b] as u32 | (regs[b + 1] as u32) << 8) as f32 * clock_hz as f32 / 16_777_216.0;
     let ctl = regs[b + 4];
     Voice {
         hz,

@@ -7,6 +7,7 @@
 //!   --subsong N     song to play, 0-based (default 0, or the tune's preferred song)
 //!   --rate HZ       sample rate, 8000 to 192000 (default 48000)
 //!   --model 6581|8580   chip revision (default 8580)
+//!   --clock pal|ntsc    the machine (default: what the file's header names)
 //!   --tail FRAMES   extra frames rendered after the last write, for release tails (default 50)
 //!   --raw           skip the C64 board output path (AC coupling + treble rolloff),
 //!                   which is ON by default here because the goal is something to listen to
@@ -21,7 +22,7 @@ use std::path::Path;
 use std::process::exit;
 
 const USAGE: &str = "usage: sid2wav <tune.sid> <out.wav> [--secs N] [--subsong N] [--rate HZ] \
-                     [--model 6581|8580] [--tail FRAMES] [--raw] [--gain X] [--hiss]";
+                     [--model 6581|8580] [--clock pal|ntsc] [--tail FRAMES] [--raw] [--gain X] [--hiss]";
 
 struct Args {
     tune: String,
@@ -30,6 +31,7 @@ struct Args {
     subsong: Option<u32>,
     rate: u32,
     model: ChipModel,
+    video: Option<sid_player::Video>,
     tail: u64,
     c64: bool,
     gain: f32,
@@ -50,6 +52,7 @@ fn parse_args() -> Result<Args, String> {
         subsong: None,
         rate: 48_000,
         model: ChipModel::Mos8580,
+        video: None,
         tail: 50,
         c64: true,
         gain: 1.0,
@@ -72,6 +75,13 @@ fn parse_args() -> Result<Args, String> {
                     "8580" => ChipModel::Mos8580,
                     other => return Err(format!("unknown --model {other} (6581|8580)")),
                 }
+            }
+            "--clock" => {
+                a.video = Some(match val("--clock")?.as_str() {
+                    "pal" => sid_player::Video::Pal,
+                    "ntsc" => sid_player::Video::Ntsc,
+                    other => return Err(format!("unknown --clock {other} (pal|ntsc)")),
+                })
             }
             "--raw" => a.c64 = false,
             // The chip model's optional noise floor, at the level measured from the real captures.
@@ -117,22 +127,23 @@ fn run(a: &Args) -> Result<(), String> {
     let bytes = std::fs::read(&a.tune).map_err(|e| format!("read {}: {e}", a.tune))?;
     // Default to the tune's own preferred song (the header is 1-based there), so a
     // multi-song file plays what its author picked rather than always song 0.
-    let subsong = match a.subsong {
-        Some(n) => n,
-        None => sid_player::psid::Psid::parse_any(&bytes)?.start_song.saturating_sub(1),
-    };
-    let mut player = Tune::load(&bytes, subsong)?;
+    let head = sid_player::psid::Psid::parse_any(&bytes)?;
+    let subsong = a.subsong.unwrap_or(head.start_song.saturating_sub(1));
+    let video = a.video.unwrap_or(head.video);
+    let clock = video.clock_hz();
+    let mut player = Tune::load_as(&bytes, subsong, video)?;
     eprintln!(
-        "{} / {} / {} -- song {} of {}, {} Hz play rate",
+        "{} / {} / {} -- song {} of {}, {} Hz play rate, {}",
         player.header().name,
         player.header().author,
         player.header().released,
         subsong,
         player.header().songs,
-        sid_core::PAL_CLOCK_HZ as u64 / player.frame_cycles().max(1)
+        clock as u64 / player.frame_cycles().max(1),
+        video.name()
     );
 
-    let target = (a.secs * sid_core::PAL_CLOCK_HZ as f64).round() as u64;
+    let target = (a.secs * clock as f64).round() as u64;
     let mut writes = Vec::new();
     let mut frames = 0u64;
     let mut faulted = false;
@@ -157,11 +168,12 @@ fn run(a: &Args) -> Result<(), String> {
 
     // At least the requested length, unless the player faulted: a tune may set a sustained
     // sound once and never write again, and it is still sounding.
-    let mut cycles = trace::trace_cycles(&writes, a.tail);
+    let frame = video.frame_cycles();
+    let mut cycles = (writes.last().map_or(0, |w| w.cycle) / frame + 1 + a.tail) * frame;
     if !faulted {
         cycles = cycles.max(target);
     }
-    let mut samples = trace::render_with_noise(a.model, &writes, cycles, a.rate, a.hiss);
+    let mut samples = trace::render_clocked(a.model, &writes, cycles, a.rate, a.hiss, clock);
     if a.c64 {
         OutputPath::c64(a.rate as f64).process_buf(&mut samples);
     }

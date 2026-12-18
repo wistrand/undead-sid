@@ -78,6 +78,26 @@ fn frames_advance_machine_time_monotonically() {
 }
 
 #[test]
+fn an_ntsc_tune_plays_sixty_frames_a_second_on_the_ntsc_clock() {
+    use sid_player::{Tune, Video};
+    let mut bytes = tune(0, None);
+    bytes[0x77] = 0x02 << 2; // the header says NTSC
+    // The harness and extraction path stays on a PAL machine.
+    assert_eq!(Tune::load(&bytes, 0).unwrap().frame_cycles(), PAL_FRAME_CYCLES);
+    assert_eq!(PsidPlayer::load_as(&bytes, 0, Video::Ntsc).unwrap().frame_cycles(), 263 * 65);
+    // A CIA-timed tune that never sets the timer gets the NTSC KERNAL's latch.
+    assert_eq!(PsidPlayer::load_as(&tune(1, None), 0, Video::Ntsc).unwrap().frame_cycles(), 0x4295);
+    // Playback follows the header, and can be told otherwise.
+    let mut stream = TuneStream::new(&bytes, None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+    assert_eq!((stream.info().video, stream.info().play_hz), (Video::Ntsc, 59));
+    let mut frames: Vec<Frame> = Vec::new();
+    stream.render(&mut vec![0.0; STREAM_RATE as usize], &mut frames).unwrap();
+    assert!((60..=62).contains(&frames.len()), "{} play calls in a second", frames.len());
+    let pal = TuneStream::with_video(&bytes, None, ChipModel::Mos8580, STREAM_RATE, Some(Video::Pal)).unwrap();
+    assert_eq!((pal.info().video, pal.info().play_hz), (Video::Pal, 50));
+}
+
+#[test]
 fn cia_speed_uses_the_latch_from_init() {
     let mut p = PsidPlayer::load(&tune(1, Some(9851)), 0).unwrap(); // ~100 Hz
     assert_eq!(p.frame_cycles(), 9852);

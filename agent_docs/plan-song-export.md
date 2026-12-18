@@ -109,9 +109,11 @@ Decisions:
 - A note that cannot be classified is kept with no patch, not dropped. In the file it is
   on the `midi::UNCLASSIFIED` track.
 - No chip index. A second chip is not modeled anywhere; add the field when it is.
-- The clock is a field, set from the constant the extractor uses. NTSC support is the
-  plan's open item in [plan-sid-instrument.md](plan-sid-instrument.md) and is not part of
-  this work.
+- The clock is a field. Since 2026-12-18 the extractor runs a tune on the machine its
+  header names, so an NTSC tune's song has the NTSC clock, 60 frames a second and note
+  names from that clock (before, they came out about 65 cents flat and 17 % slow). What
+  that asks of a consumer is in "PAL and NTSC" in
+  [architecture-player.md](architecture-player.md).
 - Automation (filter cutoff and routing over time, pitch residuals) is not in the first
   version. See "Open questions".
 

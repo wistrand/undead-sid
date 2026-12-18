@@ -3,8 +3,9 @@
 //! It measures how much of the tune the notes and patches hold; it is not a harness
 //! ratio (agent_docs/plan-song-export.md, "Reconstruction check").
 //!
-//! The replay runs on PAL frames from cycle 0, whatever rate the tune called its player
-//! at, and starts and ends notes on the frame they fall in.
+//! The replay runs on video frames from cycle 0 (PAL ones, or NTSC ones for a song on the
+//! NTSC clock), whatever rate the tune called its player at, and starts and ends notes on
+//! the frame they fall in.
 
 use crate::patch::PatchSynth;
 use crate::song::Song;
@@ -14,7 +15,9 @@ use std::fmt;
 /// The tune's own register writes over the first `duration_cycles`: what a [Song] of
 /// that duration was extracted from.
 pub fn original(sid_bytes: &[u8], subsong: u32, duration_cycles: u64) -> Result<Vec<RegWrite>, String> {
-    let mut tune = Tune::load(sid_bytes, subsong)?;
+    // On the machine the header names, as the extractor runs it.
+    let video = crate::psid::Psid::parse_any(sid_bytes)?.video;
+    let mut tune = Tune::load_as(sid_bytes, subsong, video)?;
     let mut writes = Vec::new();
     while tune.machine_time() < duration_cycles {
         match tune.play_frame() {
@@ -62,6 +65,15 @@ pub fn samples(original: &[RegWrite]) -> Samples {
     Samples { writes, frames }
 }
 
+/// The video frame of the machine a song's clock belongs to.
+fn video_frame(song: &Song) -> u64 {
+    if song.clock_hz == sid_core::NTSC_CLOCK_HZ {
+        crate::Video::Ntsc.frame_cycles()
+    } else {
+        PAL_FRAME_CYCLES
+    }
+}
+
 /// The song played back: every note that has a pitch and a patch, on its own voice, with
 /// its own tuning. Writes are stamped with the start of the frame they belong to.
 pub fn replay(song: &Song) -> Vec<RegWrite> {
@@ -69,7 +81,8 @@ pub fn replay(song: &Song) -> Vec<RegWrite> {
     if song.patches.is_empty() {
         return writes;
     }
-    let frame_of = |cycle: u64| cycle / PAL_FRAME_CYCLES;
+    let frame_cycles = video_frame(song);
+    let frame_of = |cycle: u64| cycle / frame_cycles;
     // (frame, 0 = off / 1 = on, note index); offs first within a frame.
     let mut events: Vec<(u64, u8, usize)> = Vec::new();
     let playable = |note: &crate::song::SongNote| note.root.is_some() && note.patch.is_some() && note.voice <= 2;
@@ -89,15 +102,16 @@ pub fn replay(song: &Song) -> Vec<RegWrite> {
     events.sort_unstable();
 
     let mut synth = PatchSynth::new(song.patches.clone());
+    synth.set_clock(song.clock_hz);
     let mut holding: [Option<usize>; 3] = [None; 3];
     let mut next = 0;
-    // Notes start and end on PAL frames, which is what [compare] looks at. The programs
+    // Notes start and end on video frames, which is what [compare] looks at. The programs
     // step once for every call of the tune's player: once a frame for most tunes, more
     // often for a tune that calls its player several times a frame. `owed` is the time
     // not yet stepped through, in cycles.
     let step_cycles = (song.frame_cycles as i64).max(1);
     let mut owed = 0i64;
-    for frame in 0..song.duration_cycles.div_ceil(PAL_FRAME_CYCLES) {
+    for frame in 0..song.duration_cycles.div_ceil(frame_cycles) {
         let mut changed = false;
         while next < events.len() && events[next].0 <= frame {
             let (_, on, index) = events[next];
@@ -125,27 +139,27 @@ pub fn replay(song: &Song) -> Vec<RegWrite> {
                 changed = true;
             }
         }
-        owed += PAL_FRAME_CYCLES as i64;
-        let mut cycle = frame * PAL_FRAME_CYCLES;
+        owed += frame_cycles as i64;
+        let mut cycle = frame * frame_cycles;
         // A frame in which a note starts or ends is stepped even if no step is due yet,
         // so that the gate is written in it; the step is taken off what comes after.
         while owed >= step_cycles || changed {
             changed = false;
             owed -= step_cycles;
             writes.extend(synth.frame().into_iter().map(|(addr, val)| RegWrite { cycle, addr, val }));
-            cycle = (cycle + step_cycles as u64).min((frame + 1) * PAL_FRAME_CYCLES - 1);
+            cycle = (cycle + step_cycles as u64).min((frame + 1) * frame_cycles - 1);
         }
     }
     writes
 }
 
-/// The 25 writable registers at the end of every PAL frame.
-fn frames(writes: &[RegWrite], duration_cycles: u64) -> Vec<[u8; 25]> {
-    let count = duration_cycles.div_ceil(PAL_FRAME_CYCLES) as usize;
+/// The 25 writable registers at the end of every video frame of `frame_cycles`.
+fn frames(writes: &[RegWrite], duration_cycles: u64, frame_cycles: u64) -> Vec<[u8; 25]> {
+    let count = duration_cycles.div_ceil(frame_cycles) as usize;
     let mut out = Vec::with_capacity(count);
     let (mut regs, mut next) = ([0u8; 25], 0);
     for frame in 0..count as u64 {
-        let end = (frame + 1) * PAL_FRAME_CYCLES;
+        let end = (frame + 1) * frame_cycles;
         while next < writes.len() && writes[next].cycle < end {
             if let Some(reg) = regs.get_mut(writes[next].addr as usize) {
                 *reg = writes[next].val;
@@ -239,8 +253,8 @@ const AFTER_GATE: usize = 8;
 
 /// Compares two register streams of the same song over its duration.
 pub fn compare(song: &Song, original: &[RegWrite], replayed: &[RegWrite]) -> Report {
-    let ours = frames(replayed, song.duration_cycles);
-    let theirs = frames(original, song.duration_cycles);
+    let ours = frames(replayed, song.duration_cycles, video_frame(song));
+    let theirs = frames(original, song.duration_cycles, video_frame(song));
     let mut report = Report {
         frames: theirs.len(),
         notes: song.notes.len(),
