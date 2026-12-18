@@ -148,8 +148,11 @@ impl FilterParams {
             hp_gain: 0.58,
             // 1000 is the user's choice (2026-12-12, 23 tunes, stick v3), over 500, the
             // largest value that raised no tune's distance: at 1000 Delta, CiaTno and
-            // Wizball (tunes that route nearly everything through the filter) improve
-            // further, and Noisy Pillars gets 0.16 dB worse. See the findings record.
+            // Wizball improve further, and Noisy Pillars gets 0.16 dB worse. In those
+            // three nearly all of the signal power goes through the filter while a voice
+            // is routed (the findings give Delta 85-100 %, CiaTno 92 %). That is not all
+            // of the time: CiaTno routes one voice for a third of its first two minutes
+            // and nothing for the rest (measured 2026-12-18). See the findings record.
             fc_mod: 1000.0,
             cutoff_knots: [
                 280.0, 280.0, 285.0, 290.0, 290.0, 300.0, 340.0, 560.0, 670.0, 944.0, 2200.0, 3300.0, 5000.0, 7000.0, 9000.0, 10500.0,
