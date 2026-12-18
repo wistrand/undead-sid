@@ -76,3 +76,10 @@
 049	MUSICIANS/S/SounDemoN/CiaTno.sid	1	=	general	ok	PSID host, CIA-timed multispeed
 049	MUSICIANS/M/Mitch_and_Dane/Dazzler.sid	1	=	general	ok	PSID host
 049	DEMOS/A-F/Byterapers_Introsound.sid	1	=	general	ok	one-shot sustained drone; harness cannot score it yet
+# Added 2026-12-18 as a measurement source, not a probe tune: the game's speech as a
+# one-bit stream made by switching a silent voice (test bit set, envelope at zero) between
+# the filter and the direct path, about 2.8 s a clip. The step at each switch on the
+# recordings is that voice's DC level (findings-measurements.md, 2026-12-18). This release's
+# file never writes $18: the recordings were made with the volume the rig left, which is
+# why the RSID host starts at volume 15. Too short for the harness to score.
+049	MUSICIANS/W/Warner_Silas/Beyond_Castle_Wolfenstein.sid	1	=	digi	ok	RSID host; speech through voice 1's filter routing bit; 7 subsongs; not scoreable (under 3 s)

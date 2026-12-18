@@ -105,8 +105,9 @@ gate write could produce, and its one-frame noise burst is silent on the real ch
 attacking envelope blasted it 13 dB hot. This is also why the trick exists: the attack
 always starts from zero, so every note sounds the same.
 
-Falsified (do not retry without new evidence): per-voice DC offsets (every value made the
-metric worse; the 8580's centered DACs are the right model), LFSR leak-to-zero under test
+Falsified (do not retry without new evidence): per-voice DC offsets on the 8580 (every
+value made the metric worse; its centered DACs are the right model; the 6581's volume DC
+is a different thing and does split by voice, see `VOICE_DC_SHARE_6581` in `chip.rs`), LFSR leak-to-zero under test
 (the silent hard-restart burst is the envelope, not the noise register), envelope
 rate-counter phase as a fit knob (physically real power-on unknowable, plumbed as
 `set_env_phase`/`--envphase`, metrically invisible at 32-band resolution), and cutoff

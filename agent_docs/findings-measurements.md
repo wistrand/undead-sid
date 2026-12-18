@@ -843,3 +843,80 @@ Delta, so the conflict between the two groups is smaller with `fc_mod` but not g
 The knots above fc 1536 remain unconstrained by any tune scored here.
 
 Ratios after this section: Delta 0.704, Green Beret 0.648, Katakis 0.527, CiaTno 0.582.
+
+## 6581 volume DC follows the voice routing (2026-12-18)
+
+Stick v3, `MODEL=6581`, 30 s, the 42 `ok` manifest rows (39 score).
+
+Source: Beyond Castle Wolfenstein (Silas Warner, RSID), added to the manifest for this.
+The file is speech as a one-bit stream: voice 1 is silent (test bit set, envelope at
+zero) and the tune writes only its routing bit in `$17`, about 1,400 times a second of
+speech. The model was silent on it.
+
+Measured on the subsong-1 recordings, the step at each switch against the volume-on step
+at the start of the same recording (each recording is normalized, so that step is the
+only reference in it):
+
+| Chip      | Switch step / volume-on step | Volume-on step               |
+|-----------|------------------------------|------------------------------|
+| MOS6581R3 | 0.29                         | a step, decays slowly        |
+| MOS6581R4 | 0.23                         | a step, decays slowly        |
+| CSG8580R5 | 0.21                         | a spike gone in about 1 ms   |
+
+Caveats on the source:
+
+- The recorded file (mirror release 049, 11,725 bytes) writes neither `$18` nor the
+  cutoff. A later HVSC version of the same file (11,730 bytes) writes `$18 = $5F` first.
+  So the volume and the filter mode on the recordings are whatever the capture rig left.
+  INFERRED: volume 15 and no filter tap on.
+- The model's waveform could not be correlated with the recordings sample for sample:
+  a one-bit stream at this rate loses alignment over a fraction of a second. Only the
+  step size was compared (model 0.31 of the volume-on step).
+- On the 8580 the volume-on step is no reference, so nothing was fitted there.
+
+Change (`VOICE_DC_SHARE_6581` in `chip.rs`, `Filter::clock_biased`): on the 6581 a
+third of the volume DC belongs to each voice, and a voice routed to the filter takes its
+share out of the direct path and into the filter's input, after the input distortion.
+PROVISIONAL. 8580 renders are unchanged; 6581 renders with no voice ever routed are
+bit-identical.
+
+A first version that dropped the routed share instead of sending it through the filter
+was rejected: Turbo Outrun and Savage play volume-register samples with all three voices
+routed (low-pass and band-pass on), and went from 2.854 to 12.889 dB and 1.858 to
+8.807 dB. With the share sent through the filter both are unchanged.
+
+Before and after, the adopted version. Mean ratio over the 39 scored tunes: 0.9217 and
+0.9217; mean distance 3.5039 and 3.5041 dB. Tunes that moved:
+
+| Tune            | Distance before | After | Ratio before | After |
+|-----------------|-----------------|-------|--------------|-------|
+| Sanxion         | 3.028           | 3.021 | 0.795        | 0.793 |
+| CiaTno          | 3.032           | 3.020 | 0.582        | 0.580 |
+| RoboCop 3       | 3.743           | 3.767 | 0.968        | 0.974 |
+| Green Beret     | 4.266           | 4.267 | 0.648        | 0.649 |
+| Bionic Commando | 3.571           | 3.572 | 0.766        | 0.766 |
+| Last Ninja 3    | 2.174           | 2.175 | 0.458        | 0.458 |
+| To Be on Top    | 2.960           | 2.959 | 0.294        | 0.294 |
+| Myth (PSID)     | 3.769           | 3.769 | 0.632        | 0.631 |
+
+RoboCop 3 is the one tune that rises (low-pass and high-pass on, all three voices routed
+for the whole tune). The harness cannot score Beyond Castle Wolfenstein itself: the
+recording is under three seconds.
+
+Same day, from the same file: the RSID host now starts at volume 15, as the PSID host
+does (`PSID_DEFAULT_VOLUME`). The recorded file never writes `$18` and is audible on all
+three recordings, so the rig leaves the volume on. The 11 scored RSID rows, with their
+cached traces deleted first (the harness reuses a trace it finds): on the 6581 Myth
+0.644 to 0.641, Great Giana Sisters 0.741 to 0.740, Mega Apocalypse 1.139 to 1.137,
+Digi Demo 19 0.994 to 0.992, the other seven unchanged; on the 8580 Digi Freaks Digi
+0.400 to 0.401, Digi Demo 19 0.897 to 0.899, the other nine unchanged.
+
+Playback (`TuneStream`, so the site and `sidterm`) starts with the output coupling
+already charged to that volume (`Sid::start_settled`), so the host's volume makes no
+thump at the start. The harness path (`psid_trace`, `render_trace`) and `sid2wav` do
+not: they still render the step at cycle 0.
+
+Open: the 8580 share; what the high-pass and band-pass taps return of the share; a
+second tune. HVSC has a candidate by the same author with the same writes, Castle
+Wolfenstein (found by scanning all of HVSC for tunes whose writes are mostly `$17`;
+three tunes by Andrew Rodger also matched the scan and were not looked at).

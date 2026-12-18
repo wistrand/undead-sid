@@ -61,6 +61,23 @@ fn init_writes_land_at_time_zero_and_first_frame_plays() {
 }
 
 #[test]
+fn the_cost_of_a_play_call_is_reported_in_cpu_cycles() {
+    let mut p = PsidPlayer::load(&tune(0, None), 0).unwrap();
+    assert_eq!(p.busy_cycles(), 0, "init is not counted");
+    for _ in 0..3 {
+        p.play_frame().unwrap();
+        // INC zp 5, LDA zp 3, STA abs 4 twice, RTS 6: 22 cycles, plus the host's way in.
+        assert!((22..=34).contains(&p.busy_cycles()), "{} cycles", p.busy_cycles());
+    }
+    // The same through `Tune`, on the demo tune: some of every frame, never all of it.
+    let mut tune = sid_player::Tune::load(include_bytes!("../../../docs/tunes/clean_room.sid"), 0).unwrap();
+    for _ in 0..50 {
+        tune.play_frame().unwrap();
+        assert!(tune.busy_cycles() > 0 && tune.busy_cycles() < tune.frame_cycles(), "{} cycles", tune.busy_cycles());
+    }
+}
+
+#[test]
 fn frames_advance_machine_time_monotonically() {
     let mut p = PsidPlayer::load(&tune(0, None), 0).unwrap();
     let mut last_cycle = 0;

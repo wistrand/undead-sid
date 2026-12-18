@@ -156,6 +156,11 @@ impl SidRunner {
         &self.sid
     }
 
+    /// [Sid::start_settled]: call before the first sample.
+    pub fn start_settled(&mut self, mode_vol: u8) {
+        self.sid.start_settled(mode_vol);
+    }
+
     pub fn cycle(&self) -> u64 {
         self.cycle
     }

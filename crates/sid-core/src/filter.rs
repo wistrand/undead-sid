@@ -309,12 +309,19 @@ impl Filter {
     /// Returns the filter's contribution to the mix (selected taps summed; LP+HP without
     /// BP is the notch, as on the chip).
     pub fn clock(&mut self, input: f64, fc: u16, res: u8, mode: u8) -> f64 {
+        self.clock_biased(input, 0.0, fc, res, mode)
+    }
+
+    /// [Filter::clock] with a DC level added to the input after the input stage's
+    /// distortion: the offset of the routed voices (chip.rs VOICE_DC_SHARE_6581), which
+    /// the distortion was fitted without.
+    pub fn clock_biased(&mut self, input: f64, bias: f64, fc: u16, res: u8, mode: u8) -> f64 {
         // Input-stage distortion (see FilterParams::input_a2); the constant is the
         // full-scale of the summed routed voices (3 * 2048 * 255). Plain f64 mul only:
         // no libm on this path (determinism law).
         let xn = input * (1.0 / 1_566_720.0);
         let a2 = self.params.input_a2;
-        let input = (xn + a2 * xn * xn - 0.5 * a2 * xn * xn * xn) * 1_566_720.0;
+        let input = (xn + a2 * xn * xn - 0.5 * a2 * xn * xn * xn) * 1_566_720.0 + bias;
         // Integrator coefficient and loop damping, refreshed only when their inputs move.
         if !self.coef_valid || fc != self.coef_fc || res != self.coef_res {
             self.w = core::f64::consts::TAU * self.params.cutoff_hz(fc) / self.clock;

@@ -125,6 +125,16 @@ impl Tune {
             Tune::Rsid(p) => p.play_frame(),
         }
     }
+
+    /// CPU cycles the tune's code ran in the last [Tune::play_frame]. PSID: the play
+    /// call. RSID: every cycle of that video frame the CPU was not waiting for an
+    /// interrupt, so a tune that plays from a main loop reads the whole frame.
+    pub fn busy_cycles(&self) -> u64 {
+        match self {
+            Tune::Psid(p) => p.busy_cycles(),
+            Tune::Rsid(p) => p.busy_cycles(),
+        }
+    }
 }
 
 pub struct PsidPlayer {
@@ -140,6 +150,8 @@ pub struct PsidPlayer {
     video: Video,
     /// Machine time (absolute chip cycles) of the next frame boundary.
     frame_start: u64,
+    /// CPU cycles the last play call took.
+    busy: u64,
     /// Header metadata for callers (subsong count, name fields).
     pub header: Psid,
 }
@@ -171,6 +183,7 @@ impl PsidPlayer {
             frame_cycles: video.frame_cycles(),
             video,
             frame_start: 0,
+            busy: 0,
             header,
         };
         // The PSID environment starts with the volume at maximum. A rip holds only the
@@ -204,6 +217,13 @@ impl PsidPlayer {
         self.frame_start
     }
 
+    /// CPU cycles the play routine took in the last [PsidPlayer::play_frame], out of the
+    /// [PsidPlayer::frame_cycles] before it: the routine's own cost. The machine has no
+    /// bad lines and no sprites, so no cycles are stolen from it. Init is not counted.
+    pub fn busy_cycles(&self) -> u64 {
+        self.busy
+    }
+
     /// Run one frame: advance machine time to the frame boundary, run the play routine,
     /// and return this frame's register writes (absolute machine-time cycles,
     /// monotonic). The first call also carries the init writes at time 0.
@@ -214,7 +234,9 @@ impl PsidPlayer {
         // Machine time inside the call = frame start + cycles consumed in the call.
         let cap = self.frame_cycles * PLAY_CAP_FRAMES;
         self.bus.time_offset = self.frame_start as i64 - self.cpu.cycles as i64;
+        let before = self.cpu.cycles;
         self.call(self.play_addr, 0, cap)?;
+        self.busy = self.cpu.cycles - before;
         let end = self.frame_start + self.frame_cycles;
         let mut out = std::mem::take(&mut self.bus.writes);
         for w in &mut out {

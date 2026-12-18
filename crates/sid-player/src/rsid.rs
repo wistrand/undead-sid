@@ -404,6 +404,8 @@ pub struct RsidPlayer {
     bus: RsidBus,
     nmi_seen: bool,
     idle: bool,
+    /// Cycles the CPU ran code or entered an interrupt in the last [RsidPlayer::play_frame].
+    busy: u64,
     /// The last instruction addresses executed, for the error report when the CPU stops.
     recent: [u16; 16],
     recent_at: usize,
@@ -434,11 +436,10 @@ impl RsidPlayer {
         let data = &bytes[header.data_offset..];
         let n = data.len().min(65536 - start);
         bus.ram[start..start + n].copy_from_slice(&data[..n]);
-        // A PSID file hosted here (play address 0) still gets the PSID environment's
-        // default volume; see PsidPlayer::load. A true RSID sets the chip up itself.
-        if !header.rsid {
-            bus.write(0xD418, crate::PSID_DEFAULT_VOLUME);
-        }
+        // The volume starts at maximum, as in PsidPlayer::load, for an RSID too: a rip
+        // that never writes $D418 (the release-049 Beyond Castle Wolfenstein, whose game
+        // code set it) is audible on its SOASC recording, so the rig leaves it on.
+        bus.write(0xD418, crate::PSID_DEFAULT_VOLUME);
         // Enter init as a JSR from the idle address would.
         let mut cpu = Cpu::new();
         let ret = IDLE_PC.wrapping_sub(1);
@@ -447,7 +448,7 @@ impl RsidPlayer {
         cpu.sp = 0xFD;
         cpu.pc = header.init_address;
         cpu.a = subsong as u8;
-        Ok(RsidPlayer { cpu, bus, nmi_seen: false, idle: false, recent: [0; 16], recent_at: 0, irqs: Vec::new(), header })
+        Ok(RsidPlayer { cpu, bus, nmi_seen: false, idle: false, busy: 0, recent: [0; 16], recent_at: 0, irqs: Vec::new(), header })
     }
 
     pub fn frame_cycles(&self) -> u64 {
@@ -472,8 +473,17 @@ impl RsidPlayer {
     /// Run the machine for one video frame and return the SID writes it made.
     pub fn play_frame(&mut self) -> Result<Vec<RegWrite>, String> {
         let target = self.bus.now + self.bus.frame_cycles;
+        self.busy = 0;
         self.run_until(target)?;
         Ok(std::mem::take(&mut self.bus.writes))
+    }
+
+    /// Cycles of the last [RsidPlayer::play_frame] in which the CPU was not waiting for
+    /// an interrupt: handlers, interrupt entry, and a main loop if the tune has one.
+    /// Init counts while it still runs. An instruction that crosses the frame's end is
+    /// counted whole, so the figure can pass the frame by a few cycles.
+    pub fn busy_cycles(&self) -> u64 {
+        self.busy
     }
 
     fn run_until(&mut self, target: u64) -> Result<(), String> {
@@ -495,6 +505,7 @@ impl RsidPlayer {
                     let trail: Vec<String> = (0..16).map(|i| format!("{:04X}", self.recent[(self.recent_at + i) % 16])).collect();
                     return Err(format!("CPU stopped: {e}, after {} cycles; $01={:02X}, last addresses {}", self.bus.now, self.bus.port, trail.join(" ")));
                 }
+                self.busy += self.cpu.cycles - before;
                 self.bus.tick(self.cpu.cycles - before);
                 if !self.idle && self.bus.now > INIT_CAP && self.bus.writes.is_empty() {
                     return Err(format!("init ran {INIT_CAP} cycles without a single SID write"));
@@ -514,6 +525,7 @@ impl RsidPlayer {
                 }
             }
             self.nmi_seen = nmi;
+            self.busy += self.cpu.cycles - before;
             self.bus.tick(self.cpu.cycles - before);
         }
         Ok(())
@@ -592,7 +604,8 @@ mod tests {
         for _ in 0..5 {
             writes.extend(p.play_frame().unwrap());
         }
-        let vol: Vec<&RegWrite> = writes.iter().filter(|w| w.addr == 0x18).collect();
+        // The host's own volume write comes first, at cycle 0.
+        let vol: Vec<&RegWrite> = writes.iter().filter(|w| w.addr == 0x18).skip(1).collect();
         // 5 frames at one sample per 123 cycles.
         let expect = 5 * Video::Pal.frame_cycles() / 123;
         assert!((vol.len() as i64 - expect as i64).abs() <= 2, "{} samples, expected ~{expect}", vol.len());
@@ -616,12 +629,15 @@ mod tests {
             0x4C, 0x31, 0xEA,                   // JMP $EA31
         ];
         let mut p = RsidPlayer::load(&rsid(&code), 0).unwrap();
-        let mut n = 0;
+        let (mut n, mut busy) = (0, 0);
         for _ in 0..50 {
             n += p.play_frame().unwrap().iter().filter(|w| w.addr == 0x00).count();
+            busy += p.busy_cycles();
         }
         // 50 PAL frames at the 60 Hz system interrupt.
         assert!((58..=62).contains(&n), "{n} handler runs");
+        // The CPU is busy in the handlers alone: tens of cycles a run, the rest is waiting.
+        assert!(busy > 20 * n as u64 && busy < 200 * n as u64, "{busy} cycles in {n} runs");
     }
 
     #[test]

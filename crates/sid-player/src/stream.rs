@@ -97,9 +97,13 @@ impl TuneStream {
             play_hz: video.clock_hz() as u64 / tune.frame_cycles().max(1),
             video,
         };
+        // The host turns the volume on ahead of the tune (PSID_DEFAULT_VOLUME). Heard
+        // from the start that is a thump, so playback begins as if it had long been on.
+        let mut runner = SidRunner::with_clock(model, rate, video.clock_hz());
+        runner.start_settled(crate::PSID_DEFAULT_VOLUME);
         Ok(TuneStream {
             tune,
-            runner: SidRunner::with_clock(model, rate, video.clock_hz()),
+            runner,
             path: OutputPath::c64(rate as f64),
             rate: rate as u64,
             clock: video.clock_hz() as u64,

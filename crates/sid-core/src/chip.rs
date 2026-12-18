@@ -39,9 +39,32 @@ pub(crate) const SYNC_SRC: [usize; 3] = [2, 0, 1];
 /// is about 20 dB louder than an 8580 one, and the offset is larger than the music.
 /// The sign is the recordings' polarity, which is not known to be the chip pin's.
 /// NOT measured: whether the filter mode bits add their own offset (RoboCop 3's step on
-/// the 6581 is larger than the others'), and any per-voice offset.
+/// the 6581 is larger than the others').
 const VOLUME_DC_6581: f64 = 0.9;
 const VOLUME_DC_8580: f64 = -0.08;
+
+/// How much of the DC above each voice carries on the 6581: a voice routed to the filter
+/// ($17) takes its share out of the direct path and into the filter's input, so it comes
+/// back through whatever taps are on (all of it through the low-pass, in time). This is
+/// what makes a voice at envelope zero audible when a tune switches its routing bit at
+/// sample rate (the speech of Beyond Castle Wolfenstein, which writes little else).
+///
+/// MEASURED on that tune's SOASC recordings (2026-12-18, subsong 1) as the step at each
+/// switch against the volume-on step at their start: 0.29 on the MOS6581R3 capture, 0.23
+/// on the MOS6581R4 one. A third is taken: three equal voices. The recorded file writes
+/// neither $18 nor the cutoff, so the volume and the filter mode on the recordings are
+/// what the capture rig left (INFERRED: volume 15, no tap on).
+/// That the share comes back through the low-pass is from Turbo Outrun and Savage, which
+/// play volume-register samples with all three voices routed (low-pass and band-pass on):
+/// with the share dropped their distance went from 2.9 to 12.9 dB and 1.9 to 8.8 dB.
+/// PROVISIONAL: the level is from one tune, and the path through the high-pass and
+/// band-pass taps is not measured.
+/// The 8580 is left whole: its volume-on step in that recording is a 1 ms spike, no
+/// reference to scale against, though the speech is audible there too.
+const VOICE_DC_SHARE_6581: f64 = 1.0 / 3.0;
+
+/// The three-voice full-scale sum, in the mixer's integer units.
+const FULL_SCALE: f64 = 3.0 * 2048.0 * 255.0;
 
 /// Optional broadband noise floor ("hiss"), OFF by default: the per-cycle peak of a
 /// uniform white source added to the output after the volume stage. MEASURED from the
@@ -83,6 +106,7 @@ pub struct Sid {
     filtered: f64, // the filter's part of it, before the volume (for displays, not serialized)
     muted: u8,     // voices left out of the mix, bit per voice (not serialized, like filter overrides)
     vol_dc: f64,   // mixer DC the volume register scales (model constant; see VOLUME_DC_*)
+    voice_dc: f64, // what one filter-routed voice takes out of it (see VOICE_DC_SHARE_6581; 0 on the 8580)
     ac: f64,       // output coupling capacitor state (the DC the high-pass has absorbed)
     ac_w: f64,     // its coefficient per cycle, from the clock (construction-time, not serialized)
     hiss: f64,     // noise-floor peak per cycle; 0 = off (not serialized, like filter overrides)
@@ -90,6 +114,13 @@ pub struct Sid {
 }
 
 const HISS_SEED: u32 = 0x2545_F491;
+
+fn voice_dc(model: ChipModel, vol_dc: f64) -> f64 {
+    match model {
+        ChipModel::Mos6581 => vol_dc * VOICE_DC_SHARE_6581,
+        ChipModel::Mos8580 => 0.0,
+    }
+}
 
 fn volume_dc(model: ChipModel) -> f64 {
     match model {
@@ -125,6 +156,7 @@ impl Sid {
             filtered: 0.0,
             muted: 0,
             vol_dc: volume_dc(model),
+            voice_dc: voice_dc(model, volume_dc(model)),
             ac: 0.0,
             ac_w: ac_w(clock_hz.max(1)),
             hiss: 0.0,
@@ -239,14 +271,18 @@ impl Sid {
                 direct += v;
             }
         }
-        let filtered = if routed == 0 && self.filter.is_idle() {
+        // The DC share of the routed voices (6581) moves with them: out of the direct
+        // path, into the filter. Routing bits alone decide it: a muted or 3OFF voice
+        // keeps its offset.
+        let moved = self.voice_dc * (self.res_filt & 7).count_ones() as f64;
+        let filtered = if routed == 0 && moved == 0.0 && self.filter.is_idle() {
             0.0
         } else {
-            self.filter.clock(routed as f64, self.fc, self.res_filt >> 4, self.mode_vol)
+            self.filter.clock_biased(routed as f64, moved * FULL_SCALE, self.fc, self.res_filt >> 4, self.mode_vol)
         };
         self.filtered = filtered;
         let vol = (self.mode_vol & 0x0F) as f64 / 15.0;
-        let raw = ((direct as f64 + filtered) / (3.0 * 2048.0 * 255.0) + self.vol_dc) * vol;
+        let raw = ((direct as f64 + filtered) / FULL_SCALE + (self.vol_dc - moved)) * vol;
         // At volume 0 the state decays toward zero and would end up subnormal, where each
         // cycle costs many times more (see filter.rs TINY). Below AC_FLOOR it is left
         // where it is: the output is then zero in f32 either way, and any later signal
@@ -279,11 +315,21 @@ impl Sid {
         self.filter.set_params(params);
     }
 
+    /// Start with `$18` at `mode_vol` and the output coupling already charged to the DC
+    /// that gives: the chip as it is long after the volume was turned on. A player calls
+    /// this before the first cycle so that the volume a host sets ahead of the tune makes
+    /// no step in the output. Meant for a fresh chip.
+    pub fn start_settled(&mut self, mode_vol: u8) {
+        self.mode_vol = mode_vol;
+        self.ac = self.vol_dc * (mode_vol & 0x0F) as f64 / 15.0;
+    }
+
     /// Override the mixer DC the volume register scales (harness sweeps; 0 restores the
     /// pre-2026-12-11 chip, on which volume-register samples are inaudible). Like the
     /// filter params, an override is not serialized.
     pub fn set_volume_dc(&mut self, dc: f64) {
         self.vol_dc = dc;
+        self.voice_dc = voice_dc(self.model, dc);
     }
 
     /// Turn the optional noise floor on (`peak` per cycle; see [NOISE_FLOOR_6581]) or
@@ -363,6 +409,7 @@ impl Sid {
         // Same guard as the filter integrators: a non-finite value would never decay.
         self.ac = r.f64().filter(|v| v.is_finite())?;
         self.vol_dc = volume_dc(self.model);
+        self.voice_dc = voice_dc(self.model, self.vol_dc);
         // A zero state would stall xorshift: treat it as a corrupt snapshot.
         self.hiss_rng = r.u32().filter(|v| *v != 0)?;
         Some(())
@@ -433,6 +480,48 @@ mod tests {
         assert!(sid.output().abs() < 1e-4, "residual {}", sid.output());
         // Volume 0 is exact silence, as before.
         let mut sid = Sid::new(ChipModel::Mos6581);
+        for _ in 0..1000 {
+            sid.clock();
+            assert_eq!(sid.output(), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_silent_voice_routed_to_the_filter_steps_the_6581_output() {
+        // Nothing sounds; only voice 1's routing bit moves, as in a one-bit sample stream.
+        let step = |model| {
+            let mut sid = Sid::new(model);
+            sid.write(0x18, 0x5F);
+            for _ in 0..PAL_CLOCK_HZ {
+                sid.clock();
+            }
+            let before = sid.output();
+            sid.write(0x17, 0x01);
+            sid.clock();
+            sid.output() - before
+        };
+        // Low-pass and high-pass on: the high-pass tap hands part of the step straight back.
+        let share = VOLUME_DC_6581 * VOICE_DC_SHARE_6581;
+        let stepped = step(ChipModel::Mos6581) as f64;
+        assert!(stepped < -0.3 * share && stepped > -0.6 * share, "step {stepped}");
+        assert_eq!(step(ChipModel::Mos8580), 0.0);
+        // Left routed, the share comes back through the low-pass: no lasting loss, which
+        // is what keeps volume-register samples at their level under routed voices.
+        let mut sid = Sid::new(ChipModel::Mos6581);
+        sid.write(0x18, 0x1F);
+        sid.write(0x17, 0x07);
+        for _ in 0..PAL_CLOCK_HZ / 20 {
+            sid.clock();
+        }
+        let dc = sid.filtered / FULL_SCALE + sid.vol_dc - sid.voice_dc * 3.0;
+        assert!((dc / VOLUME_DC_6581 - 1.0).abs() < 0.05, "dc {dc}");
+    }
+
+    #[test]
+    fn a_settled_start_has_no_volume_step() {
+        let mut sid = Sid::new(ChipModel::Mos6581);
+        sid.start_settled(0x0F);
+        sid.write(0x18, 0x0F);
         for _ in 0..1000 {
             sid.clock();
             assert_eq!(sid.output(), 0.0);

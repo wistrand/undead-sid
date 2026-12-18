@@ -59,6 +59,14 @@ implementation from scratch, never an existing player. Timing traps are in
   Shades and Slap Fight, by a fraction of a percent). Consumers loop on
   `machine_time()`, never on a frame count derived at load. Players reprogram the timer
   from the play routine; reading it only at load ran one tune three times too slow.
+- Both hosts write `PSID_DEFAULT_VOLUME` to `$D418` before init (the RSID host since
+  2026-12-18: a rip whose volume was set by game code is audible on its recording).
+  `TuneStream` starts the chip settled at that volume (`SidRunner::start_settled`), so
+  playback has no thump at the start; traces and `sid2wav` keep the step.
+- `busy_cycles()` (`Tune`, `PsidPlayer`, `RsidPlayer`) is the CPU time the tune's code
+  took in the last `play_frame`: the play call for PSID, every cycle not spent waiting
+  for an interrupt for RSID (so a main loop reads the whole frame). The machine steals
+  no cycles (no bad lines, no sprites), so it is the routine's own cost.
 - The machine serves live CIA timer-A and VIC raster reads. Players use them as LFO and
   randomness sources; flat-RAM zeros freeze such modulation.
 - A play routine that does not return within its cycle cap is an error, never a hang.
