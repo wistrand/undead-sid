@@ -60,6 +60,9 @@ pub const NOISE_FLOOR_8580: f64 = 0.0022;
 /// to first order, exact enough at 4e-5 and free of libm.
 const AC_W: f64 = core::f64::consts::TAU * 6.5 / PAL_CLOCK_HZ as f64;
 
+/// Where the coupling state stops decaying at volume 0: far under the smallest f32.
+const AC_FLOOR: f64 = 1e-60;
+
 pub struct Sid {
     pub model: ChipModel,
     osc: [Oscillator; 3],
@@ -204,7 +207,8 @@ impl Sid {
 
         // Mix: each voice routes to the filter (its $17 bit) or the direct path. 3OFF
         // ($18 bit 7) mutes voice 3 only when it is NOT filter-routed (the documented
-        // semantics). The filter state advances every cycle regardless of taps.
+        // semantics). The filter state advances every cycle regardless of taps, except
+        // when it has nothing to advance: no input and both integrators at zero.
         let mut direct = 0i64;
         let mut routed = 0i64;
         for i in 0..3 {
@@ -218,11 +222,21 @@ impl Sid {
                 direct += v;
             }
         }
-        let filtered = self.filter.clock(routed as f64, self.fc, self.res_filt >> 4, self.mode_vol);
+        let filtered = if routed == 0 && self.filter.is_idle() {
+            0.0
+        } else {
+            self.filter.clock(routed as f64, self.fc, self.res_filt >> 4, self.mode_vol)
+        };
         self.filtered = filtered;
         let vol = (self.mode_vol & 0x0F) as f64 / 15.0;
         let raw = ((direct as f64 + filtered) / (3.0 * 2048.0 * 255.0) + self.vol_dc) * vol;
-        self.ac += AC_W * (raw - self.ac);
+        // At volume 0 the state decays toward zero and would end up subnormal, where each
+        // cycle costs many times more (see filter.rs TINY). Below AC_FLOOR it is left
+        // where it is: the output is then zero in f32 either way, and any later signal
+        // is over a hundred orders of magnitude above it, so the samples are unchanged.
+        if raw != 0.0 || self.ac.abs() >= AC_FLOOR {
+            self.ac += AC_W * (raw - self.ac);
+        }
         let mut out = raw - self.ac;
         if self.hiss != 0.0 {
             // xorshift32: integer-only, so native and wasm agree bit for bit.

@@ -27,6 +27,14 @@ pub const MODE_LP: u8 = 0x10;
 pub const MODE_BP: u8 = 0x20;
 pub const MODE_HP: u8 = 0x40;
 
+/// Below this a filter or coupling state is taken as zero. A state decaying after its
+/// input stops would otherwise reach the subnormal range and stay there, where one
+/// multiply costs many times a normal one: measured 2026-12-18 at 4 to 10 times the
+/// render cost of a whole tune, from the first filtered note that dies away. Full scale
+/// of these states is about 1e6, so this is over 700 dB down and far below what the f32
+/// output can carry next to the mixer DC; outputs compared identical bit for bit.
+pub(crate) const TINY: f64 = 1e-30;
+
 /// Cutoff S-curve resolution: cutoff-in-Hz sampled at this many equally-spaced points
 /// across the 11-bit fc register (fc = i * 2048/(KNOTS-1)). The runtime interpolates
 /// linearly between knots, so the curve is arbitrary in shape yet evaluated with only
@@ -271,6 +279,13 @@ impl Filter {
         self.fc_mod_norm = self.params.fc_mod * (1.0 / 1_566_720.0);
     }
 
+    /// Both integrators at exactly zero: with a zero input [Filter::clock] then changes
+    /// nothing and returns zero, so the chip skips the call.
+    #[inline]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.lp == 0.0 && self.bp == 0.0
+    }
+
     /// Replace the parameter set (model personality or a harness fit). Invalidates the
     /// coefficient cache; integrator state is kept.
     pub fn set_params(&mut self, params: FilterParams) {
@@ -313,6 +328,12 @@ impl Filter {
             let w = c0 + c1 * x;
             self.bp += w * hp;
             self.lp += w * self.bp;
+        }
+        if self.bp.abs() < TINY {
+            self.bp = 0.0;
+        }
+        if self.lp.abs() < TINY {
+            self.lp = 0.0;
         }
         let mut out = 0.0;
         if mode & MODE_LP != 0 {

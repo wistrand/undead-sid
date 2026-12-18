@@ -16,3 +16,4 @@ crates/sid-core/sid_core.wasm
 *.sidpatch
 *.regstream
 !crates/sid-core/fixtures/*.regstream
+.idea/

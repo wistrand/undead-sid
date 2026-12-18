@@ -77,3 +77,14 @@ Non-obvious traps in the SID crates and the harness, with the symptom that revea
   sample until the position catches up: slow motion, heard as silence and a late first
   note. It is for the snapshot-and-restore path. To skip time before rendering, `process`
   into a scratch buffer and discard it, as `sid-instrument` does at construction.
+
+- **A decaying state in the sample path ends up subnormal and stays there.** When its
+  input stops, an integrator or one-pole decays toward zero, rounding keeps it from ever
+  arriving, and every later cycle does arithmetic on subnormal numbers, which costs many
+  times more. Measured 2026-12-18: 4 to 10 times the render cost from the first filtered
+  note that died away, on at least a tenth of sampled HVSC tunes. The filter clears its
+  integrators below `TINY` (`filter.rs`), the chip skips an idle filter and stops the
+  output coupling at `AC_FLOOR` (`chip.rs`); output compared bit-identical on 1,026
+  tunes, both models. Always give a new recursive state in the per-cycle path the same
+  treatment. Not treated: about a second of slower resampling right after volume 0,
+  while the f32 tail passes through its own subnormal range.
