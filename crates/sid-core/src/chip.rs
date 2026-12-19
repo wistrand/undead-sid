@@ -235,6 +235,15 @@ impl Sid {
     /// goes neither to the filter nor past it, and otherwise runs on: it still syncs and
     /// ring-modulates the next voice, and OSC3 and ENV3 read as before. 0, the default, is
     /// the chip. Not on the chip and not serialized, like the filter parameters.
+    /// Empty all three envelopes at once and restart their rate counters. No register
+    /// write does this on the chip (the test bit resets an oscillator, not its
+    /// envelope): it is for a host that wants silence now, such as an instrument's reset.
+    pub fn clear_envelopes(&mut self) {
+        for env in &mut self.env {
+            env.clear();
+        }
+    }
+
     pub fn set_muted(&mut self, voices: u8) {
         self.muted = voices & 0x07;
     }
@@ -251,7 +260,7 @@ impl Sid {
             self.osc[i].update_output(msb[SYNC_SRC[i]]);
         }
         for i in 0..3 {
-            self.env[i].clock(self.osc[i].ctrl & 0x08 != 0);
+            self.env[i].clock();
         }
 
         // Mix: each voice routes to the filter (its $17 bit) or the direct path. 3OFF
@@ -419,6 +428,40 @@ impl Sid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_test_bit_leaves_the_envelope_alone() {
+        // Rawsynth pulses the test bit thousands of times a second under a held note.
+        let mut sid = Sid::new(ChipModel::Mos8580);
+        sid.write(0x05, 0x00);
+        sid.write(0x06, 0xF0);
+        sid.write(0x04, 0x11);
+        for _ in 0..20_000 {
+            sid.clock();
+        }
+        assert_eq!(sid.envelope(0), 0xFF);
+        sid.write(0x04, 0x09);
+        for _ in 0..20_000 {
+            sid.clock();
+        }
+        assert_eq!(sid.envelope(0), 0xFF, "held through a frame of the test bit");
+    }
+
+    #[test]
+    fn a_host_can_empty_the_envelopes_at_once() {
+        let mut sid = Sid::new(ChipModel::Mos8580);
+        for voice in 0..3 {
+            sid.write(voice * 7 + 6, 0xF0);
+            sid.write(voice * 7 + 4, 0x11);
+        }
+        for _ in 0..20_000 {
+            sid.clock();
+        }
+        sid.clear_envelopes();
+        for voice in 0..3 {
+            assert_eq!((sid.envelope(voice), sid.envelope_rate_counter(voice)), (0, 0));
+        }
+    }
     use crate::oscillator::{CTRL_GATE, CTRL_SAW, CTRL_SYNC};
 
     /// Peak-to-peak output of a 4-bit square written to the volume register with every

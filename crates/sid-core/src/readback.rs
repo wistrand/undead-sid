@@ -67,7 +67,7 @@ impl Readback {
         if cycles == 0 {
             return;
         }
-        self.env.advance(cycles, self.osc[2].test());
+        self.env.advance(cycles);
         let mut left = cycles;
         while left > 0 {
             // Up to the cycle before the next hard sync the accumulators run straight on.

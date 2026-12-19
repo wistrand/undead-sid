@@ -150,9 +150,13 @@ Instrument::render(out)
   - The wait is instrument state (`Timing`) and `render` stops at the sample it ends in
     (`Instrument::due`). Never write a waiting voice from `written` alone, and never
     decide anything in `flush_tight` from how long a render is.
-- **Reset uses the test bit**, which the chip model drains the envelope with (a settled,
-  measured fact: see "Chip model: settled facts" in
-  [architecture-chip.md](architecture-chip.md)).
+- **Reset is not a register write.** It calls `SidRunner::clear_envelopes`, which empties
+  the envelopes and restarts their rate counters, and pulses the test bit for
+  `TEST_CYCLES` to zero the oscillators. The test bit does not touch the envelope on
+  the chip (see "Chip model: settled facts" in
+  [architecture-chip.md](architecture-chip.md)), so no sequence of writes silences it at
+  once. The counters restart so that tight timing knows where they are after the test
+  cycles: with them free-running, a note right after a chip switch waited 33 ms.
 - **Velocity is ignored.** The chip has no per-voice level.
 
 ## Invariants

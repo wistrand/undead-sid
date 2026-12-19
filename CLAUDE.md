@@ -54,7 +54,7 @@ cargo test -p mos6502 --release                        # needs ./scripts/fetch-d
 ./scripts/soasc-harness.sh [HVSC/path.sid ...]         # needs ffmpeg + ./scripts/fetch-soasc.sh; MODEL=6581, STICK=v1|v2, --fit
 ./scripts/build-sid-wasm.sh                            # sid-core -> crates/sid-core/sid_core.wasm (wasm32-unknown-unknown)
 ./scripts/build-web.sh                                 # sid-web -> docs/sid_web.wasm; rerun after any player or chip change
-node scripts/serve.mjs [port]                          # serve docs/ on 127.0.0.1 (worklets need http)
+node scripts/serve.mjs [port] [host] [cert.pem key.pem]   # serve docs/ on 127.0.0.1 (worklets need http; off localhost they need https, see the script)
 ```
 
 ## Docs

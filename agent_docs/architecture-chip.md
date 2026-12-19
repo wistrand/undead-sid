@@ -27,7 +27,7 @@ envelope behavior).
 | register file, `Sid`   | `chip.rs`                        | the 29 registers, routing, voice 3 off, OSC3/ENV3 readback, DC and AC coupling |
 | oscillators            | `oscillator.rs`                  | accumulator, waveforms, combined waveforms, LFSR, sync, ring mod         |
 | `Readback`             | `readback.rs`                    | OSC3, ENV3 and the bus without the sound, for the player hosts           |
-| envelope               | `envelope.rs`                    | ADSR with the rate counter, the delay bug, the test-bit drain            |
+| envelope               | `envelope.rs`                    | ADSR with the rate counter, the delay bug, a host-side clear               |
 | filter                 | `filter.rs`                      | two-integrator loop at the chip clock, per-revision `FilterParams`       |
 | C64 output path        | `analog.rs`                      | the board's output stage, used when comparing against recordings         |
 | `SidRunner`            | `runner.rs`                      | the one clock, event queue and resampler behind every consumer; PAL unless built `with_clock` |
@@ -91,24 +91,28 @@ recorded so nobody re-litigates them. PROVISIONAL marks what is still a stand-in
 | 8580 notch depth        | `notch_leak` 0.04 (BP-phased residue, eps*Q = -20 dB)       | measured null ~20 dB deep; an ideal SVF null is 25+ dB too deep             |
 | 8580 resonance          | Q 0.707 to 2.4 linear in res                                | measured null width matches Q 2.4 exactly (-10.7 dB at +-6 percent)         |
 | Filter input distortion | x + 0.2x^2 - 0.1x^3 on normalized input (`input_a2`)        | intermodulation sweep optimum on RoboCop 3; neutral on all other tunes      |
-| Hard restart (test bit) | test DRAINS the envelope to zero and holds it (see below) | rise times exceed the 35.6 ms delay-bug maximum; noise frame silent on chip |
+| Test bit and envelope  | none: the test bit resets the oscillator only (see below) | 15 tunes score the same or better without a drain; RoboCop 3's bass is at level a frame after the test frame |
 | CIA default rate        | 60 Hz (latch 16421) when a CIA tune never programs it       | forcing 50 Hz made Wizball measurably worse                                 |
 | CIA rate tracking       | LIVE: the player re-samples the latch after every play call | Galway programs the timer from the play routine; load-time-only was 3x slow |
 | 6581 cutoff             | measured table (`cutoff_knots`), flat near 290 Hz to fc ~770 then 3.5x per 256 steps; moved by the signal (`fc_mod`) | `--tf` per-setting fits on ten R4 recordings; see "6581 cutoff curve" and "6581 signal-dependent cutoff" |
 | 6581 personality        | `lp_leak` 0.03, `hp_gain` 0.58, `fc_mod` 1000, q_max 1.2    | one chip, the MOS6581R4 capture; see "The 6581 model" below                |
 
-Hard restart in full: while the test bit is held the envelope is forced to zero; stepping
-resumes at the first FREE-RUNNING rate-counter match after release (matches never latch
-during the hold). Proof: Tel's test / noise / pulse three-frame protocol rises 40-48 ms
-after gate-on across five bass notes, beyond the 35.6 ms maximum a delay-bug wrap from the
-gate write could produce, and its one-frame noise burst is silent on the real chip where an
-attacking envelope blasted it 13 dB hot. This is also why the trick exists: the attack
-always starts from zero, so every note sounds the same.
+The test bit and the envelope: the test bit resets the oscillator and leaves the envelope
+alone, as the die's logic has it. From 2026-07-13 to 2026-12-19 the model drained the
+envelope while the bit was held, fitted to RoboCop 3 under stick v1. Rawsynth, which pulses
+the bit 7,800 times a second under a held note, came out near silent, and without the drain
+every tune that holds the bit scores the same or better on both chips, RoboCop 3 included
+(see "The test bit and the envelope" in
+[findings-measurements.md](findings-measurements.md)). `Sid::clear_envelopes` is the
+host-side way to silence the chip at once; no register write does it.
 
-Falsified (do not retry without new evidence): per-voice DC offsets on the 8580 (every
+Falsified (do not retry without new evidence): an envelope drained by the test bit
+(above; instant, or after any hold from 128 to 10,000 cycles, each scored worse than
+none), per-voice DC offsets on the 8580 (every
 value made the metric worse; its centered DACs are the right model; the 6581's volume DC
 is a different thing and does split by voice, see `VOICE_DC_SHARE_6581` in `chip.rs`), LFSR leak-to-zero under test
-(the silent hard-restart burst is the envelope, not the noise register), envelope
+(scored worse in July 2026; the reason given then, that the silent hard-restart burst is
+a drained envelope, no longer stands, so why the burst is silent is open), envelope
 rate-counter phase as a fit knob (physically real power-on unknowable, plumbed as
 `set_env_phase`/`--envphase`, metrically invisible at 32-band resolution), and cutoff
 base 150 (an artifact of pre-fine-alignment fitting on Delta; Delta is indifferent).

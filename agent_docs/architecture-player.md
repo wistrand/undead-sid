@@ -42,16 +42,31 @@ implementation from scratch, never an existing player. Timing traps are in
   plugin can take the DAW with it. The list and the tunes that forced each are in
   [findings-measurements.md](findings-measurements.md), "Coverage sweep" and "Demo-scene
   sweep".
-- RTS and RTI make the chip's discarded read of the byte after the opcode
-  (2026-12-19). No other one-byte instruction does yet. Sky Buster needed it: its
-  sample player keeps an RTI in `$DD0C` and jumps there, so that this read of `$DD0D`
-  acknowledges the NMI; without it the tune played one sample and stopped.
-- Not modeled: bus accesses on their exact cycle inside an instruction. The machine
-  times whole instructions, so every read in one sees the same timer and raster value.
-  Tunes that need more run code out of a running CIA timer (Rawsynth points its NMI at
-  `$DC04`, where the timer's value is the opcode, to start each sample on the same
-  cycle). The RSID host refuses that by name. Fixing it means a cycle-stepped CPU core:
-  1 of 1,500 tunes in the plugin's sweep needed it (2026-12-19).
+- The core makes every bus access the chip does, one per cycle, in order
+  (2026-12-19). The discarded ones go through `Bus::idle`, which does nothing by
+  default: the PSID machine keeps the default and is unchanged. A test holds every
+  opcode to one access per cycle.
+- The RSID bus counts those accesses, so a read sees the timers and the raster of its
+  own cycle and a write lands on its own cycle (`RsidBus::access`). `idle` is a real
+  read there: it can acknowledge a CIA. Sky Buster keeps an RTI in `$DD0C` and jumps to
+  it so that the discarded read of `$DD0D` acknowledges the NMI.
+- Interrupt timing in the RSID host: a CIA interrupt is taken after the first
+  instruction to end at least `CIA_TO_CPU` cycles after the underflow. The NMI is kept
+  as an edge (`RsidBus::nmi_edge`): a read of `$DD0D` in the instruction the line rises
+  in does not cancel it. Never go back to sampling the line at the instruction's end;
+  that broke 23 tunes that start their sample player this way.
+- Code run from the CIA's timer registers works with the above: 154 tunes in HVSC 85
+  point their NMI at `$DC04`, where a stopped timer A holds a JMP and running timer B
+  supplies the target's high byte, so the handler starts on the same cycle whatever
+  instruction was interrupted. All 154 run to the end of a 12 s scan (2026-12-19). If
+  such a tune stops, the error names the trick (`RsidPlayer::astray`).
+- Not modeled in the CIA: the two-cycle delay before a started timer counts, the
+  time-of-day alarm, the serial port, and the differences between the 6526 and 6526A.
+  Inferred: a tune that calibrates against one of them would land a cycle off.
+- The CIAs have a time-of-day clock counting the mains (`Video::mains_cycles`). Lft's
+  Platform Hopping times its tenths against the CPU and waits forever without it.
+- A thousand BRKs with no SID write between them stop an RSID tune as "went astray"
+  (`ASTRAY_BRKS`): code that derailed used to run on silently.
 - `RsidPlayer::cpu_state()` and `peek()` are for diagnosis: sample them after each
   `play_frame` to see where a silent tune is waiting.
 - A PSID play call longer than its frame (a routine that paces itself with a delay loop:

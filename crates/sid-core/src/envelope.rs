@@ -119,24 +119,13 @@ impl Envelope {
         self.sustain * 0x11
     }
 
-    /// `test` is the voice's oscillator test bit. Hard-restart semantics, SETTLED by
-    /// measurement (RoboCop 3 vs SOASC, 2026-07-13): while test is held the envelope is
-    /// DRAINED to zero and held there; stepping resumes only after release, at the
-    /// first rate-counter match (the counter free-runs and does NOT latch matches
-    /// during the hold). Evidence: Tel's test+gate / noise / pulse protocol rises
-    /// 40-48 ms after gate-on across five notes -- beyond the 35.6 ms maximum a
-    /// delay-bug wrap from gate could produce, but exactly the release-time-plus-wrap
-    /// window -- and its one-frame noise burst is silent on the real chip (env 0)
-    /// where an attacking envelope blasted it 13 dB hot. This is also WHY the trick
-    /// gives musicians a consistent attack: the envelope always starts from zero.
-    pub(crate) fn clock(&mut self, test: bool) {
+    /// One cycle. The oscillator's test bit plays no part: the envelope is driven by the
+    /// gate and the ADSR registers alone, as in the die's logic. A rule that the test
+    /// bit drains the envelope stood here from 2026-07-13 to 2026-12-19; the recordings
+    /// score the same or better without it on every tune that holds the bit (see "The
+    /// test bit and the envelope" in agent_docs/findings-measurements.md).
+    pub(crate) fn clock(&mut self) {
         self.rate_counter = (self.rate_counter + 1) & 0x7FFF;
-        if test {
-            self.env = 0;
-            self.exp_counter = 0;
-            self.update_exp_period();
-            return;
-        }
         let nibble = match self.state {
             State::Attack => self.attack,
             State::DecaySustain => self.decay,
@@ -172,8 +161,19 @@ impl Envelope {
         }
     }
 
+    /// Empty the envelope at once and restart its rate counter. Not something the chip
+    /// can do: it is for a host that wants silence now (an instrument's reset), the way
+    /// a power cycle would give it. The counter restarts so that the host knows where it
+    /// is in the cycles that follow, whatever rate the registers hold.
+    pub(crate) fn clear(&mut self) {
+        self.rate_counter = 0;
+        self.env = 0;
+        self.exp_counter = 0;
+        self.update_exp_period();
+    }
+
     /// [Envelope::clock] `cycles` times over, from one rate-counter match to the next.
-    pub(crate) fn advance(&mut self, mut cycles: u64, test: bool) {
+    pub(crate) fn advance(&mut self, mut cycles: u64) {
         while cycles > 0 {
             let nibble = match self.state {
                 State::Attack => self.attack,
@@ -182,12 +182,11 @@ impl Envelope {
             };
             // Cycles to the match, 1 to a whole wrap.
             let to_match = (RATE_PERIODS[nibble as usize].wrapping_sub(self.rate_counter + 1) & 0x7FFF) as u64 + 1;
-            // With the test bit set nothing steps: the last cycle alone does it all.
-            let skipped = if test { cycles - 1 } else { cycles.min(to_match - 1) };
+            let skipped = cycles.min(to_match - 1);
             self.rate_counter = ((self.rate_counter as u64 + skipped) & 0x7FFF) as u16;
             cycles -= skipped;
             if cycles > 0 {
-                self.clock(test);
+                self.clock();
                 cycles -= 1;
             }
         }
@@ -257,21 +256,21 @@ mod tests {
             e.set_ad(rate << 4);
             e.set_gate(true);
             for _ in 0..7 {
-                e.clock(false);
+                e.clock();
             }
             let wait = rate_period(rate) - e.rate_counter();
             for _ in 1..wait {
-                e.clock(false);
+                e.clock();
             }
             assert_eq!(e.value(), 0, "rate {rate}");
-            e.clock(false);
+            e.clock();
             assert_eq!((e.value(), e.rate_counter()), (1, 0), "rate {rate}");
         }
     }
 
     fn run(e: &mut Envelope, cycles: u64) {
         for _ in 0..cycles {
-            e.clock(false);
+            e.clock();
         }
     }
 
@@ -366,7 +365,7 @@ mod tests {
         let mut upper = 0u64;
         let mut lower = 0u64;
         for _ in 0..300_000u64 {
-            e.clock(false);
+            e.clock();
             let v = e.value();
             if (0xD0..0xF0).contains(&v) {
                 upper += 1;

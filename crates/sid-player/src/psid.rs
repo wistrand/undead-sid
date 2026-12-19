@@ -40,6 +40,15 @@ impl Video {
         self.line_cycles() * self.lines()
     }
 
+    /// CPU cycles in one period of the mains that drives the CIAs' time-of-day clocks:
+    /// 50 Hz where the machine is PAL, 60 Hz where it is NTSC.
+    pub const fn mains_cycles(self) -> u64 {
+        match self {
+            Video::Pal => 985_248 / 50,
+            Video::Ntsc => 1_022_727 / 60,
+        }
+    }
+
     /// CIA 1 timer A's latch as the KERNAL leaves it (about 60 Hz on either machine).
     pub const fn cia_default_latch(self) -> u16 {
         match self {

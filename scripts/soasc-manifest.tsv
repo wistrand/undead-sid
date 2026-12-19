@@ -83,3 +83,4 @@
 # file never writes $18: the recordings were made with the volume the rig left, which is
 # why the RSID host starts at volume 15. Too short for the harness to score.
 049	MUSICIANS/W/Warner_Silas/Beyond_Castle_Wolfenstein.sid	1	=	digi	ok	RSID host; speech through voice 1's filter routing bit; 7 subsongs; not scoreable (under 3 s)
+050	MUSICIANS/T/THCM/Rawsynth.sid	1	=	digi	ok	RSID host; samples through voice 3: test bit, frequency, six cycles of triangle, then no waveform; NMI through $DC04; contradicts the instant test-bit drain

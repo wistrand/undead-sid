@@ -14,8 +14,9 @@ pub(crate) const BIT23: u32 = 1 << 23;
 /// All-ones seed. A zero register would lock the LFSR (feedback of a zero state is
 /// zero); the literature documents the register filling with ones under the test bit.
 /// (An LFSR-leak-to-zero model of the test hold was tried against RoboCop 3's silent
-/// hard-restart noise frames and FALSIFIED: the silence is the ENVELOPE being drained
-/// by test, not the noise register -- see envelope.rs.)
+/// hard-restart noise frames in July 2026 and scored worse. The explanation given then,
+/// an envelope drained by the test bit, was itself removed on 2026-12-19: why those
+/// frames are silent on the chip is OPEN.)
 const LFSR_SEED: u32 = 0x7F_FFFF;
 
 // Control register bits (voice register +4). Gate is consumed by the envelope.

@@ -69,9 +69,10 @@ const MASTER_VOLUME: u8 = 0x0F;
 /// about 16 time constants.
 const SETTLE_DIVISOR: u32 = 5;
 const SETTLE_MULTIPLIER: u32 = 2;
-/// Cycles the test bit is held on a reset. One clock with it set zeroes the envelope.
+/// Cycles the test bit is held on a reset, to zero the oscillators.
 const TEST_CYCLES: u64 = 2;
-/// Control-register test bit: holds the oscillator in reset and drains the envelope.
+/// Control-register test bit: holds the oscillator in reset. It does not touch the
+/// envelope; a reset empties those with [SidRunner::clear_envelopes].
 const CTRL_TEST: u8 = 0x08;
 const CTRL_GATE: u8 = 0x01;
 /// Output level ramp, in seconds for a full-scale change.
@@ -908,7 +909,7 @@ impl Instrument {
     pub fn reset(&mut self) {
         self.all_notes_off();
         self.reset = true;
-        // The test bit empties the envelopes at once: nothing is left to ring out.
+        // The reset empties the envelopes at once: nothing is left to ring out.
         for voice in &mut self.voices {
             voice.release_left = 0;
         }
@@ -1048,6 +1049,7 @@ impl Instrument {
 
         if self.reset {
             self.reset = false;
+            chip.runner.clear_envelopes();
             for voice in 0..VOICES {
                 let addr = voice * 7 + 4;
                 chip.runner.enqueue(at, addr as u8, CTRL_TEST);
@@ -1245,7 +1247,7 @@ impl Instrument {
             let fresh = written[base + 4] == UNKNOWN || written[base + 4] as u8 & CTRL_TEST != 0;
             let cycle = match acts[i] {
                 // After a reset there is no old sound to leave alone, and the test bit
-                // has to go or the counter never gets to zero.
+                // has to go or the oscillator stays held.
                 Now::Nothing if fresh => {
                     for addr in base..base + 4 {
                         write(written, addr, targets[addr], at);
@@ -2020,7 +2022,7 @@ mod tests {
         render(&mut instrument, RATE as usize);
         assert_eq!(instrument.envelope(0), 0);
         assert_eq!(instrument.targets()[6] & 0x0F, 0);
-        // A reset empties the envelope with the test bit, so it parks at once.
+        // A reset empties the envelope, so it parks at once.
         instrument.note_on(60);
         render(&mut instrument, 4800);
         instrument.reset();

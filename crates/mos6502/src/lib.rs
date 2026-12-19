@@ -22,6 +22,11 @@
 pub trait Bus {
     fn read(&mut self, addr: u16) -> u8;
     fn write(&mut self, addr: u16, val: u8);
+    /// A cycle in which the chip reads `addr` and discards the value. Every cycle of
+    /// the 6502 is a bus access, and with these the core makes all of them, in order:
+    /// a bus that counts accesses knows the cycle each one falls on. The default does
+    /// nothing, which suits a bus with no read side effects and no clock of its own.
+    fn idle(&mut self, _addr: u16) {}
 }
 
 /// Flat 64 KB RAM: the PSID player's machine model and the test harness bus.
@@ -106,6 +111,8 @@ impl Cpu {
         if self.p & I != 0 {
             return;
         }
+        bus.idle(self.pc);
+        bus.idle(self.pc);
         self.push16(bus, self.pc);
         self.push(bus, (self.p | U) & !B);
         self.p |= I;
@@ -115,6 +122,8 @@ impl Cpu {
 
     /// Non-maskable interrupt (vector $FFFA).
     pub fn nmi(&mut self, bus: &mut impl Bus) {
+        bus.idle(self.pc);
+        bus.idle(self.pc);
         self.push16(bus, self.pc);
         self.push(bus, (self.p | U) & !B);
         self.p |= I;
@@ -198,10 +207,14 @@ impl Cpu {
         self.fetch8(bus) as u16
     }
     fn zpx(&mut self, bus: &mut impl Bus) -> u16 {
-        self.fetch8(bus).wrapping_add(self.x) as u16
+        let base = self.fetch8(bus);
+        bus.idle(base as u16);
+        base.wrapping_add(self.x) as u16
     }
     fn zpy(&mut self, bus: &mut impl Bus) -> u16 {
-        self.fetch8(bus).wrapping_add(self.y) as u16
+        let base = self.fetch8(bus);
+        bus.idle(base as u16);
+        base.wrapping_add(self.y) as u16
     }
     fn abs(&mut self, bus: &mut impl Bus) -> u16 {
         self.fetch16(bus)
@@ -209,35 +222,54 @@ impl Cpu {
     fn absx_r(&mut self, bus: &mut impl Bus) -> (u16, u32) {
         let base = self.fetch16(bus);
         let addr = base.wrapping_add(self.x as u16);
-        (addr, page_cross(base, addr))
+        let p = page_cross(base, addr);
+        if p != 0 {
+            bus.idle(unfixed(base, addr));
+        }
+        (addr, p)
     }
     fn absx_w(&mut self, bus: &mut impl Bus) -> u16 {
         let base = self.fetch16(bus);
-        base.wrapping_add(self.x as u16)
+        let addr = base.wrapping_add(self.x as u16);
+        bus.idle(unfixed(base, addr));
+        addr
     }
     fn absy_r(&mut self, bus: &mut impl Bus) -> (u16, u32) {
         let base = self.fetch16(bus);
         let addr = base.wrapping_add(self.y as u16);
-        (addr, page_cross(base, addr))
+        let p = page_cross(base, addr);
+        if p != 0 {
+            bus.idle(unfixed(base, addr));
+        }
+        (addr, p)
     }
     fn absy_w(&mut self, bus: &mut impl Bus) -> u16 {
         let base = self.fetch16(bus);
-        base.wrapping_add(self.y as u16)
+        let addr = base.wrapping_add(self.y as u16);
+        bus.idle(unfixed(base, addr));
+        addr
     }
     fn indx(&mut self, bus: &mut impl Bus) -> u16 {
-        let zp = self.fetch8(bus).wrapping_add(self.x);
-        self.read16_zp(bus, zp)
+        let zp = self.fetch8(bus);
+        bus.idle(zp as u16);
+        self.read16_zp(bus, zp.wrapping_add(self.x))
     }
     fn indy_r(&mut self, bus: &mut impl Bus) -> (u16, u32) {
         let zp = self.fetch8(bus);
         let base = self.read16_zp(bus, zp);
         let addr = base.wrapping_add(self.y as u16);
-        (addr, page_cross(base, addr))
+        let p = page_cross(base, addr);
+        if p != 0 {
+            bus.idle(unfixed(base, addr));
+        }
+        (addr, p)
     }
     fn indy_w(&mut self, bus: &mut impl Bus) -> u16 {
         let zp = self.fetch8(bus);
         let base = self.read16_zp(bus, zp);
-        base.wrapping_add(self.y as u16)
+        let addr = base.wrapping_add(self.y as u16);
+        bus.idle(unfixed(base, addr));
+        addr
     }
 
     // ---- flag / ALU helpers -------------------------------------------------
@@ -376,6 +408,10 @@ impl Cpu {
         }
         let target = self.pc.wrapping_add(rel as u16);
         let extra = 1 + page_cross(self.pc, target);
+        bus.idle(self.pc);
+        if extra == 2 {
+            bus.idle(unfixed(self.pc, target));
+        }
         self.pc = target;
         2 + extra
     }
@@ -431,17 +467,17 @@ impl Cpu {
             0x94 => { let a = self.zpx(bus); bus.write(a, self.y); 4 }
             0x8C => { let a = self.abs(bus); bus.write(a, self.y); 4 }
             // transfers
-            0xAA => { self.x = self.setzn(self.a); 2 }
-            0xA8 => { self.y = self.setzn(self.a); 2 }
-            0x8A => { self.a = self.setzn(self.x); 2 }
-            0x98 => { self.a = self.setzn(self.y); 2 }
-            0xBA => { self.x = self.setzn(self.sp); 2 }
-            0x9A => { self.sp = self.x; 2 } // TXS sets no flags
+            0xAA => { bus.idle(self.pc); self.x = self.setzn(self.a); 2 }
+            0xA8 => { bus.idle(self.pc); self.y = self.setzn(self.a); 2 }
+            0x8A => { bus.idle(self.pc); self.a = self.setzn(self.x); 2 }
+            0x98 => { bus.idle(self.pc); self.a = self.setzn(self.y); 2 }
+            0xBA => { bus.idle(self.pc); self.x = self.setzn(self.sp); 2 }
+            0x9A => { bus.idle(self.pc); self.sp = self.x; 2 } // TXS sets no flags
             // stack
-            0x48 => { let a = self.a; self.push(bus, a); 3 }
-            0x68 => { let v = self.pull(bus); self.a = self.setzn(v); 4 }
-            0x08 => { let p = self.p | B | U; self.push(bus, p); 3 }
-            0x28 => { let v = self.pull(bus); self.p = (v | U) & !B; 4 }
+            0x48 => { bus.idle(self.pc); let a = self.a; self.push(bus, a); 3 }
+            0x68 => { bus.idle(self.pc); bus.idle(0x0100 | self.sp as u16); let v = self.pull(bus); self.a = self.setzn(v); 4 }
+            0x08 => { bus.idle(self.pc); let p = self.p | B | U; self.push(bus, p); 3 }
+            0x28 => { bus.idle(self.pc); bus.idle(0x0100 | self.sp as u16); let v = self.pull(bus); self.p = (v | U) & !B; 4 }
             // AND
             0x29 => { let m = self.fetch8(bus); self.a = self.setzn(self.a & m); 2 }
             0x25 => { let a = self.zp(bus); let m = bus.read(a); self.a = self.setzn(self.a & m); 3 }
@@ -506,10 +542,10 @@ impl Cpu {
             0x24 => { let a = self.zp(bus); let m = bus.read(a); self.bit(m); 3 }
             0x2C => { let a = self.abs(bus); let m = bus.read(a); self.bit(m); 4 }
             // shifts, accumulator
-            0x0A => { self.a = self.asl(self.a); 2 }
-            0x4A => { self.a = self.lsr(self.a); 2 }
-            0x2A => { self.a = self.rol(self.a); 2 }
-            0x6A => { self.a = self.ror(self.a); 2 }
+            0x0A => { bus.idle(self.pc); self.a = self.asl(self.a); 2 }
+            0x4A => { bus.idle(self.pc); self.a = self.lsr(self.a); 2 }
+            0x2A => { bus.idle(self.pc); self.a = self.rol(self.a); 2 }
+            0x6A => { bus.idle(self.pc); self.a = self.ror(self.a); 2 }
             // shifts, memory (RMW)
             0x06 => { let a = self.zp(bus); self.rmw(bus, a, Cpu::asl); 5 }
             0x16 => { let a = self.zpx(bus); self.rmw(bus, a, Cpu::asl); 6 }
@@ -536,10 +572,10 @@ impl Cpu {
             0xD6 => { let a = self.zpx(bus); self.rmw(bus, a, |c, v| c.setzn(v.wrapping_sub(1))); 6 }
             0xCE => { let a = self.abs(bus); self.rmw(bus, a, |c, v| c.setzn(v.wrapping_sub(1))); 6 }
             0xDE => { let a = self.absx_w(bus); self.rmw(bus, a, |c, v| c.setzn(v.wrapping_sub(1))); 7 }
-            0xE8 => { self.x = self.setzn(self.x.wrapping_add(1)); 2 }
-            0xC8 => { self.y = self.setzn(self.y.wrapping_add(1)); 2 }
-            0xCA => { self.x = self.setzn(self.x.wrapping_sub(1)); 2 }
-            0x88 => { self.y = self.setzn(self.y.wrapping_sub(1)); 2 }
+            0xE8 => { bus.idle(self.pc); self.x = self.setzn(self.x.wrapping_add(1)); 2 }
+            0xC8 => { bus.idle(self.pc); self.y = self.setzn(self.y.wrapping_add(1)); 2 }
+            0xCA => { bus.idle(self.pc); self.x = self.setzn(self.x.wrapping_sub(1)); 2 }
+            0x88 => { bus.idle(self.pc); self.y = self.setzn(self.y.wrapping_sub(1)); 2 }
             // jumps and returns
             0x4C => { self.pc = self.fetch16(bus); 3 }
             0x6C => {
@@ -552,19 +588,28 @@ impl Cpu {
                 5
             }
             0x20 => {
-                let target = self.fetch16(bus);
-                let ret = self.pc.wrapping_sub(1); // address of the last byte of JSR
-                self.push16(bus, ret);
-                self.pc = target;
+                // The return address is pushed between the two operand fetches.
+                let lo = self.fetch8(bus) as u16;
+                bus.idle(0x0100 | self.sp as u16);
+                self.push16(bus, self.pc); // the address of the last byte of JSR
+                let hi = self.fetch8(bus) as u16;
+                self.pc = hi << 8 | lo;
                 6
             }
-            // RTS and RTI read the byte after the opcode and discard it, as the chip does
-            // in the second cycle of every instruction. It matters where that byte is a
-            // register: sample players put an RTI in $DD0C (the serial register) and jump
-            // to it, so that this read of $DD0D acknowledges the NMI (Sky Buster).
-            0x60 => { bus.read(self.pc); self.pc = self.pull16(bus).wrapping_add(1); 6 }
+            // The discarded read of the byte after a one-byte opcode matters where that
+            // byte is a register: sample players put an RTI in $DD0C (the serial register)
+            // and jump to it, so that the read of $DD0D acknowledges the NMI (Sky Buster).
+            0x60 => {
+                bus.idle(self.pc);
+                bus.idle(0x0100 | self.sp as u16);
+                self.pc = self.pull16(bus);
+                bus.idle(self.pc);
+                self.pc = self.pc.wrapping_add(1);
+                6
+            }
             0x40 => {
-                bus.read(self.pc);
+                bus.idle(self.pc);
+                bus.idle(0x0100 | self.sp as u16);
                 let p = self.pull(bus);
                 self.p = (p | U) & !B;
                 self.pc = self.pull16(bus);
@@ -573,6 +618,7 @@ impl Cpu {
             0x00 => {
                 // BRK pushes PC+2 (the byte after the padding byte) and P with B set.
                 // The NMOS part does not clear D.
+                bus.idle(self.pc);
                 let ret = self.pc.wrapping_add(1);
                 self.push16(bus, ret);
                 let p = self.p | B | U;
@@ -591,17 +637,17 @@ impl Cpu {
             0xD0 => { let c = self.p & Z == 0; self.branch(bus, c) }
             0xF0 => { let c = self.p & Z != 0; self.branch(bus, c) }
             // flag ops
-            0x18 => { self.p &= !C; 2 }
-            0x38 => { self.p |= C; 2 }
-            0x58 => { self.p &= !I; 2 }
-            0x78 => { self.p |= I; 2 }
-            0xB8 => { self.p &= !V; 2 }
-            0xD8 => { self.p &= !D; 2 }
-            0xF8 => { self.p |= D; 2 }
-            0xEA => 2, // NOP
+            0x18 => { bus.idle(self.pc); self.p &= !C; 2 }
+            0x38 => { bus.idle(self.pc); self.p |= C; 2 }
+            0x58 => { bus.idle(self.pc); self.p &= !I; 2 }
+            0x78 => { bus.idle(self.pc); self.p |= I; 2 }
+            0xB8 => { bus.idle(self.pc); self.p &= !V; 2 }
+            0xD8 => { bus.idle(self.pc); self.p &= !D; 2 }
+            0xF8 => { bus.idle(self.pc); self.p |= D; 2 }
+            0xEA => { bus.idle(self.pc); 2 } // NOP
             // ---- undocumented opcodes, the stable ones ------------------------------
             // NOPs. The operand reads are real bus reads (they can acknowledge a CIA).
-            0x1A | 0x3A | 0x5A | 0x7A | 0xDA | 0xFA => 2,
+            0x1A | 0x3A | 0x5A | 0x7A | 0xDA | 0xFA => { bus.idle(self.pc); 2 }
             0x80 | 0x82 | 0x89 | 0xC2 | 0xE2 => { self.fetch8(bus); 2 }
             0x04 | 0x44 | 0x64 => { let a = self.zp(bus); bus.read(a); 3 }
             0x14 | 0x34 | 0x54 | 0x74 | 0xD4 | 0xF4 => { let a = self.zpx(bus); bus.read(a); 4 }
@@ -682,6 +728,12 @@ impl Default for Cpu {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Where an indexed access lands before the high byte is corrected: the old page with
+/// the new low byte. The chip reads there in the cycle it spends on the carry.
+fn unfixed(base: u16, addr: u16) -> u16 {
+    (base & 0xFF00) | (addr & 0x00FF)
 }
 
 fn page_cross(a: u16, b: u16) -> u32 {
@@ -789,6 +841,49 @@ mod tests {
         cpu.step(&mut ram);
         cpu.step(&mut ram);
         assert_eq!(cpu.a, 0x77);
+    }
+
+    /// Counts accesses; memory is all one value, so every opcode runs with the same
+    /// operands.
+    struct Counting(u8, u64);
+    impl Bus for Counting {
+        fn read(&mut self, _: u16) -> u8 {
+            self.1 += 1;
+            self.0
+        }
+        fn write(&mut self, _: u16, _: u8) {
+            self.1 += 1;
+        }
+        fn idle(&mut self, _: u16) {
+            self.1 += 1;
+        }
+    }
+
+    #[test]
+    fn every_cycle_of_every_instruction_is_one_bus_access() {
+        // Operands of $FF with X and Y set make every indexed mode cross a page and
+        // every branch go backwards; operands of 0 do neither.
+        for fill in [0x00u8, 0xFF, 0x80] {
+            for op in 0..=255u8 {
+                for flags in [0u8, 0xFF] {
+                    let mut bus = Counting(fill, 0);
+                    let mut cpu = Cpu::new();
+                    (cpu.pc, cpu.x, cpu.y, cpu.p) = (0x10FE, 0xFF, 0xFF, flags | U);
+                    // The opcode itself comes from the same memory, so run it directly.
+                    bus.1 = 1;
+                    cpu.pc = cpu.pc.wrapping_add(1);
+                    let Some(cycles) = cpu.exec(op, &mut bus) else { continue };
+                    assert_eq!(bus.1, cycles as u64, "opcode ${op:02X} with operands ${fill:02X}, flags ${flags:02X}");
+                }
+            }
+        }
+        for nmi in [false, true] {
+            let mut bus = Counting(0, 0);
+            let mut cpu = Cpu::new();
+            cpu.p = U;
+            if nmi { cpu.nmi(&mut bus) } else { cpu.irq(&mut bus) }
+            assert_eq!((bus.1, cpu.cycles), (7, 7));
+        }
     }
 
     #[test]

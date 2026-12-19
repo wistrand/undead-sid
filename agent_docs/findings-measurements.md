@@ -920,3 +920,80 @@ Open: the 8580 share; what the high-pass and band-pass taps return of the share;
 second tune. HVSC has a candidate by the same author with the same writes, Castle
 Wolfenstein (found by scanning all of HVSC for tunes whose writes are mostly `$17`;
 three tunes by Andrew Rodger also matched the scan and were not looked at).
+
+## RSID bus timed by the cycle (2026-12-19)
+
+A player change, not a chip change: the RSID host now times every bus access to its
+own cycle, keeps the NMI as an edge, and has the CIAs' time-of-day clock (see
+[architecture-player.md](architecture-player.md)). Register writes of RSID tunes land a
+few cycles later than before, by the position of the write in its instruction.
+
+Scan of all 61,157 files of HVSC 85, 12 s each, before and after:
+
+| Outcome                                        | Before | After |
+|------------------------------------------------|--------|-------|
+| Stopped with an error                          | 770    | 615   |
+| of those, BASIC tunes (not supported)          | 589    | 589   |
+| of those, code run from a CIA timer            | 154    | 0     |
+| Played before, error or shorter after          |        | 0     |
+| Stopped early before, play to the end after    |        | 29    |
+
+Two tunes report an error that did not before (John Elways Quarterback, Serpent Demo);
+both had already gone silent within 5 s and now say why.
+
+Harness, stick v3, the 12 RSID rows of the manifest (10 with a usable recording), cached
+traces deleted: the largest change in a ratio is 0.009 (Savage on the 6581, 0.629 to
+0.620). One rose: Combat School on the 8580, 0.864 to 0.867. PSID traces are unchanged.
+
+Left failing, 26 files: 12 PSID routines that never return, 11 that run an unstable
+opcode (`$9B`, `$9C`, `$9E`, `$9F`), 2 that reach a halt opcode, 1 astray.
+
+## The test bit and the envelope (2026-12-19)
+
+The drain is removed from the chip as of this section. Rawsynth (THCM) plays samples through voice 3 by
+pulsing the test bit for 19 cycles in every sample, about 7,800 times a second. With the
+rule "the test bit drains the envelope to zero" the model renders it near silent; the
+recordings are loud.
+
+A trial envelope drained only once the test bit had been held for N cycles. Ratios, stick
+v3, 30 s, for the 15 manifest tunes that hold the test bit at all (N = 1 is the model as
+it stands, "off" never drains):
+
+| Tune                | 8580 1 | 128    | 2048   | 10000  | off    | 6581 1 | 128    | 2048   | 10000  | off    |
+|---------------------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|
+| Arkanoid            |  0.602 |  0.570 |  0.570 |  0.570 |  0.570 |  0.701 |  0.689 |  0.689 |  0.689 |  0.689 |
+| Combat School       |  0.726 |  0.571 |  0.571 |  0.571 |  0.571 |  0.704 |  0.683 |  0.683 |  0.683 |  0.683 |
+| Comic Bakery        |  2.448 |  0.923 |  0.923 |  0.923 |  0.923 |  2.360 |  1.049 |  1.049 |  1.049 |  1.049 |
+| Dazzler             |  0.745 |  0.745 |  0.745 |  0.745 |  0.719 |  0.892 |  0.892 |  0.892 |  0.892 |  0.893 |
+| Digi Demo 19        |  0.899 |  0.890 |  0.867 |  0.826 |  0.806 |  0.992 |  0.985 |  0.983 |  0.948 |  0.947 |
+| Digi Freaks Digi    |  0.401 |  0.401 |  0.400 |  0.397 |  0.395 |  0.426 |  0.426 |  0.426 |  0.427 |  0.427 |
+| Green Beret         |  0.330 |  0.330 |  0.321 |  0.321 |  0.321 |  0.649 |  0.648 |  0.646 |  0.646 |  0.646 |
+| Katakis             |  0.487 |  0.487 |  0.479 |  0.438 |  0.428 |  0.527 |  0.527 |  0.517 |  0.473 |  0.473 |
+| Parallax            |  1.621 |  1.349 |  1.349 |  1.349 |  1.349 |  1.768 |  1.580 |  1.580 |  1.580 |  1.580 |
+| RoboCop 3           |  1.043 |  1.040 |  1.028 |  1.030 |  1.019 |  0.974 |  0.972 |  0.953 |  0.949 |  0.935 |
+| To Be on Top        |  0.564 |  0.564 |  0.564 |  0.564 |  0.562 |  0.293 |  0.293 |  0.293 |  0.293 |  0.290 |
+| Turbo Outrun        |  0.481 |  0.482 |  0.480 |  0.478 |  0.478 |  0.377 |  0.377 |  0.376 |  0.376 |  0.376 |
+| Wizball             |  0.518 |  0.512 |  0.313 |  0.313 |  0.313 |  0.628 |  0.630 |  0.457 |  0.457 |  0.457 |
+| Great Giana Sisters |  0.867 |  0.863 |  0.863 |  0.863 |  0.863 |  0.738 |  0.737 |  0.737 |  0.737 |  0.737 |
+| Rawsynth            | 10.831 |  0.688 |  0.688 |  0.688 |  0.688 |  7.521 |  0.962 |  0.962 |  0.962 |  0.962 |
+
+No drain is the best or equal column for every tune on both chips, within 0.001
+(Dazzler and Digi Freaks Digi on the 6581 rise by that much). It includes RoboCop 3, the
+tune whose recording the drain was fitted to on 2026-07-13, under stick v1 and an earlier
+model. Comic Bakery and Parallax, both listed as undiagnosed, were mostly this.
+
+How long the test bit is held, from the tunes' traces: sample and percussion players 4 to
+518 cycles; hard restarts a frame or more (19,460 cycles and up). Nothing lies between.
+
+RoboCop 3 looked at directly. Voice 1 sets test and gate for one frame, then pulse and
+gate, 49 times in the first 30 s. The loudness of the mix around each of those, model
+against recording, per-event correlation averaged: 8580 0.781 with the drain and 0.862
+without; 6581 0.605 and 0.738. In the frame after the test frame (22 to 30 ms after the
+write, 8580, fraction of each event's peak) the recording is at 0.41 to 0.44, the model
+without the drain at 0.40 to 0.43, the model with it at 0.23 to 0.25. The late rise of
+2026-07-13 is not in the recording. The silent noise burst was not tested: this stretch
+has no noise frame in that voice.
+
+`sid-instrument` reset its voices with the test bit and relied on the drain. Its reset
+now calls `SidRunner::clear_envelopes` (see
+[architecture-instrument.md](architecture-instrument.md)).

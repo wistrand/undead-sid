@@ -77,10 +77,11 @@ waveforms (the manifest's category hypothesis, confirmed by `51` control bytes),
 Delta/Hawkeye/RoboCop 3 are heavily filter-routed while Commando/Monty run filterless
 (matches the FCut scan done when the siddump converter was verified).
 
-The hard-restart `09` frame's mechanism was later settled by measurement (see "Chip model: settled facts" in
-[architecture-chip.md](architecture-chip.md)): the test bit DRAINS the envelope to zero and holds it, so
-the note's attack always starts from a known state. That is why Tel leads every program
-with it, and any faithful playback of these patches depends on that envelope behavior.
+The hard-restart `09` frame: the test bit holds the oscillator at zero for the frame
+while the gate is already up, so the envelope attacks in silence and the waveform comes
+in a frame later at level, from a known oscillator phase. The test bit does not drain
+the envelope (measured 2026-12-19, see "Chip model: settled facts" in
+[architecture-chip.md](architecture-chip.md); an earlier reading here said it did).
 
 ## Composer fingerprints
 

@@ -91,9 +91,12 @@ few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
   fc_mod"); open: resonance, and `input_a2`. The DAC ladders are unmodeled;
   Commando alone says they are not needed. State of each part: "The 6581 model" in
   [architecture-chip.md](architecture-chip.md).
-- William Wobbler (ratio 1.40 on the 6581, envelope r 0.59) and Parallax (ratio 1.77 on
-  the 6581) are the two worst ratios and neither is diagnosed. Parallax never uses the
-  filter, and neither does Kentilla (1.28 on the 6581), so look outside the filter first.
+- William Wobbler (ratio 1.40 on the 6581, envelope r 0.59) and Parallax (1.58 on the
+  6581, down from 1.77 when the test-bit drain was removed on 2026-12-19) are the two
+  worst ratios and neither is fully diagnosed. Parallax never uses the filter, and
+  neither does Kentilla (1.28 on the 6581), so look outside the filter first.
+- Why RoboCop 3's one-frame noise burst after a test-bit frame is silent on the chip:
+  open since the drain that explained it was removed.
 - Combined-waveform fidelity without any emulator oracle: the two-pass pull-down passes the
   probe set, but the analytic model may under-constrain tunes that lean harder on combined
   tables. Fallback is measuring a real chip (also the fallback for filter fits).
