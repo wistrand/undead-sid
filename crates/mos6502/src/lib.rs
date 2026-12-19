@@ -10,8 +10,9 @@
 //! SLO/RLA/SRE/RRA/DCP/ISC, SAX, LAX, LAS, ANC, ALR, ARR, SBX, and the second SBC),
 //! from their published descriptions ("NMOS 6510 Unintended Opcodes" and the 6502.org
 //! references): real tunes use them (measured: 3 of 374 in the first RSID coverage
-//! sweep). The unstable ones (ANE, LXA, SHA/SHX/SHY/TAS, whose results depend on the
-//! individual chip and its temperature) and the JAM opcodes are not: [Cpu::try_step]
+//! sweep). Of the unstable ones, ANE and LXA are implemented with a fixed constant
+//! (exact for the operands programs use them with, see UNSTABLE_MAGIC). SHA/SHX/SHY/TAS,
+//! whose results depend on bus timing, and the JAM opcodes are not: [Cpu::try_step]
 //! returns them as an [Unimplemented], [Cpu::step] panics with its message.
 //!
 //! The core is deterministic and bus-agnostic: the SID player's bus will trap
@@ -69,6 +70,11 @@ pub struct Cpu {
     pub cycles: u64,
 }
 
+/// The constant ANE and LXA OR into A first. It differs between chips and with
+/// temperature; $EE is the value most often reported for the C64's 6510 ("NMOS 6510
+/// Unintended Opcodes"). A program that depends on it is not portable between machines.
+const UNSTABLE_MAGIC: u8 = 0xEE;
+
 /// An opcode the core does not execute, and where it is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Unimplemented {
@@ -78,7 +84,8 @@ pub struct Unimplemented {
 
 impl std::fmt::Display for Unimplemented {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "unstable or halting undocumented opcode ${:02X} at ${:04X}; only the stable ones are implemented", self.opcode, self.pc)
+        let what = if self.opcode & 0x0F == 0x02 && (self.opcode < 0x80 || self.opcode & 0x10 != 0) { "halts the processor" } else { "is unstable and not implemented" };
+        write!(f, "undocumented opcode ${:02X} at ${:04X} {what}", self.opcode, self.pc)
     }
 }
 
@@ -551,8 +558,13 @@ impl Cpu {
                 self.pc = target;
                 6
             }
-            0x60 => { self.pc = self.pull16(bus).wrapping_add(1); 6 }
+            // RTS and RTI read the byte after the opcode and discard it, as the chip does
+            // in the second cycle of every instruction. It matters where that byte is a
+            // register: sample players put an RTI in $DD0C (the serial register) and jump
+            // to it, so that this read of $DD0D acknowledges the NMI (Sky Buster).
+            0x60 => { bus.read(self.pc); self.pc = self.pull16(bus).wrapping_add(1); 6 }
             0x40 => {
+                bus.read(self.pc);
                 let p = self.pull(bus);
                 self.p = (p | U) & !B;
                 self.pc = self.pull16(bus);
@@ -622,6 +634,12 @@ impl Cpu {
             0xBF => { let (a, p) = self.absy_r(bus); let m = bus.read(a); self.a = self.setzn(m); self.x = m; 4 + p }
             0xA3 => { let a = self.indx(bus); let m = bus.read(a); self.a = self.setzn(m); self.x = m; 6 }
             0xB3 => { let (a, p) = self.indy_r(bus); let m = bus.read(a); self.a = self.setzn(m); self.x = m; 5 + p }
+            // ANE and LXA: A is first ORed with a constant that depends on the chip and
+            // its temperature. The result is the same on every chip when the operand is
+            // 0 or A is $FF, which is how programs use them (LXA #0 clears A and X in two
+            // bytes: Barrel Cortex, Sky Buster). Otherwise UNSTABLE_MAGIC stands in.
+            0x8B => { let m = self.fetch8(bus); self.a = self.setzn((self.a | UNSTABLE_MAGIC) & self.x & m); 2 }
+            0xAB => { let m = self.fetch8(bus); self.a = self.setzn((self.a | UNSTABLE_MAGIC) & m); self.x = self.a; 2 }
             // LAS: A = X = SP = memory & SP.
             0xBB => {
                 let (a, p) = self.absy_r(bus);
@@ -922,9 +940,9 @@ mod tests {
                 }
             }
         }
-        // The twelve JAMs, then ANE, LXA, SHA, SHX, SHY and TAS.
+        // The twelve JAMs, then SHA, SHX, SHY and TAS.
         let mut expected = vec![0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72, 0x92, 0xB2, 0xD2, 0xF2];
-        expected.extend([0x8B, 0xAB, 0x93, 0x9F, 0x9E, 0x9C, 0x9B]);
+        expected.extend([0x93, 0x9F, 0x9E, 0x9C, 0x9B]);
         expected.sort_unstable();
         assert_eq!(reported, expected);
     }
@@ -952,6 +970,14 @@ mod tests {
         // SBX: X = (A & X) - imm.
         let (c, _) = run(&[0xA9, 0x0F, 0xA2, 0x3C, 0xCB, 0x04], 3);
         assert_eq!((c.x, c.p & C), (0x08, C));
+        // LXA #0 clears A and X whatever the chip's constant; with A = $FF both it and
+        // ANE are a plain AND.
+        let (c, _) = run(&[0xA9, 0x37, 0xA2, 0x55, 0xAB, 0x00], 3);
+        assert_eq!((c.a, c.x, c.p & Z, c.cycles), (0, 0, Z, 6));
+        let (c, _) = run(&[0xA9, 0xFF, 0xAB, 0x5A], 2);
+        assert_eq!((c.a, c.x), (0x5A, 0x5A));
+        let (c, _) = run(&[0xA9, 0xFF, 0xA2, 0x3C, 0x8B, 0x0F], 3);
+        assert_eq!((c.a, c.x), (0x0C, 0x3C));
         // ALR and ARR.
         let (c, _) = run(&[0xA9, 0xFF, 0x4B, 0x03], 2);
         assert_eq!((c.a, c.p & C), (0x01, C));

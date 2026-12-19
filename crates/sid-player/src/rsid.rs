@@ -485,6 +485,16 @@ impl RsidPlayer {
         Ok(std::mem::take(&mut self.bus.writes))
     }
 
+    /// Where the CPU stands, for diagnosis: PC, A, X, Y, SP, P.
+    pub fn cpu_state(&self) -> (u16, u8, u8, u8, u8, u8) {
+        (self.cpu.pc, self.cpu.a, self.cpu.x, self.cpu.y, self.cpu.sp, self.cpu.p)
+    }
+
+    /// The RAM byte at `addr` (never I/O or ROM), for diagnosis.
+    pub fn peek(&self, addr: u16) -> u8 {
+        self.bus.ram[addr as usize]
+    }
+
     /// Cycles of the last [RsidPlayer::play_frame] in which the CPU was not waiting for
     /// an interrupt: handlers, interrupt entry, and a main loop if the tune has one.
     /// Init counts while it still runs. An instruction that crosses the frame's end is
@@ -506,6 +516,14 @@ impl RsidPlayer {
             } else {
                 let before = self.cpu.cycles;
                 let pc = self.cpu.pc;
+                // Code run out of a running CIA timer: the timer's value at that cycle is
+                // the opcode, which makes an interrupt start on the same cycle of a
+                // raster line every time. It needs every bus access on its exact cycle,
+                // and this machine times whole instructions (Rawsynth points its NMI at
+                // $DC04). Say so, where the wrong opcode would otherwise run astray.
+                if matches!(pc, 0xDC04..=0xDC07 | 0xDD04..=0xDD07) && self.bus.io_visible() {
+                    return Err(format!("the tune runs code from a CIA timer at ${pc:04X}: a cycle-exact trick this player does not model"));
+                }
                 self.recent[self.recent_at % 16] = pc;
                 self.recent_at += 1;
                 if let Err(e) = self.cpu.try_step(&mut self.bus) {
@@ -641,6 +659,42 @@ mod tests {
             }
         };
         assert!(stopped.is_err_and(|e| e.contains("without a single SID write")));
+    }
+
+    #[test]
+    fn an_rti_in_the_cia_acknowledges_the_nmi_it_returns_from() {
+        // Init puts an RTI in $DD0C, points the NMI at a handler that writes $D418 and
+        // jumps there, and starts CIA 2 timer A. The RTI's discarded read of $DD0D is
+        // the only acknowledge, so without it the first sample is the last.
+        #[rustfmt::skip]
+        let code = [
+            0x78,                               // SEI
+            0xA9, 0x40, 0x8D, 0x0C, 0xDD,       // LDA #$40; STA $DD0C
+            0xA9, 0x30, 0x8D, 0x18, 0x03,       // LDA #<h; STA $0318
+            0xA9, 0x10, 0x8D, 0x19, 0x03,       // LDA #>h; STA $0319
+            0xA9, 0x7A, 0x8D, 0x04, 0xDD,       // LDA #122; STA $DD04
+            0xA9, 0x00, 0x8D, 0x05, 0xDD,       // LDA #0; STA $DD05
+            0xA9, 0x81, 0x8D, 0x0D, 0xDD,       // LDA #$81; STA $DD0D
+            0xA9, 0x11, 0x8D, 0x0E, 0xDD,       // LDA #$11; STA $DD0E
+            0x60, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA,
+            // $1030 handler:
+            0x48, 0xA9, 0x0F, 0x8D, 0x18, 0xD4, // PHA; LDA #$0F; STA $D418
+            0x68, 0x4C, 0x0C, 0xDD,             // PLA; JMP $DD0C
+        ];
+        assert_eq!(code[0x30], 0x48);
+        let mut p = RsidPlayer::load(&rsid(&code), 0).unwrap();
+        let mut samples = 0;
+        for _ in 0..5 {
+            samples += p.play_frame().unwrap().iter().filter(|w| w.addr == 0x18 && w.cycle > 0).count();
+        }
+        assert!(samples > 700, "{samples} samples");
+    }
+
+    #[test]
+    fn code_run_from_a_cia_timer_is_refused_by_name() {
+        let code = [0x4C, 0x04, 0xDC]; // JMP $DC04
+        let error = RsidPlayer::load(&rsid(&code), 0).unwrap().play_frame().unwrap_err();
+        assert!(error.contains("CIA timer at $DC04"), "{error}");
     }
 
     #[test]

@@ -78,6 +78,28 @@ fn the_cost_of_a_play_call_is_reported_in_cpu_cycles() {
 }
 
 #[test]
+fn a_play_call_longer_than_a_frame_is_followed_directly_by_the_next() {
+    // Play: write the counter, then wait in a loop of about 50,000 cycles (2.5 frames).
+    let mut bytes = tune(0, None);
+    #[rustfmt::skip]
+    let play = [
+        0xE6, 0x20, 0xA5, 0x20, 0x8D, 0x00, 0xD4,   // INC $20; LDA $20; STA $D400
+        0xA2, 0x28, 0xA0, 0x00,                     // LDX #40; LDY #0
+        0x88, 0xD0, 0xFD, 0xCA, 0xD0, 0xFA, 0x60,   // DEY; BNE; DEX; BNE; RTS
+    ];
+    bytes[0x7C + 0x20..0x7C + 0x20 + play.len()].copy_from_slice(&play);
+    let mut p = PsidPlayer::load(&bytes, 0).unwrap();
+    let mut at = Vec::new();
+    for _ in 0..4 {
+        at.extend(p.play_frame().unwrap().iter().filter(|w| w.addr == 0x00).map(|w| w.cycle));
+        assert!(p.busy_cycles() > 2 * PAL_FRAME_CYCLES);
+        assert_eq!(p.machine_time(), at.len() as u64 * p.busy_cycles());
+    }
+    // One write a call, a call's length apart: the tune's own tempo, not the frame's.
+    assert!(at.windows(2).all(|w| w[1] - w[0] == p.busy_cycles()), "{at:?}");
+}
+
+#[test]
 fn frames_advance_machine_time_monotonically() {
     let mut p = PsidPlayer::load(&tune(0, None), 0).unwrap();
     let mut last_cycle = 0;
@@ -246,7 +268,7 @@ fn oscillator_reads_move_from_the_first_frame_after_a_long_init() {
 
 #[test]
 fn an_opcode_the_cpu_does_not_run_is_an_error_not_a_panic() {
-    for (magic, jam) in [(b"PSID", 0x02), (b"PSID", 0x8B), (b"RSID", 0x02), (b"RSID", 0x8B)] {
+    for (magic, jam) in [(b"PSID", 0x02), (b"PSID", 0x9B), (b"RSID", 0x02), (b"RSID", 0x9B)] {
         // In init: a PSID is refused, an RSID runs its init while it plays.
         let mut bytes = tune(0, None);
         bytes[0..4].copy_from_slice(magic);

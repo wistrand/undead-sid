@@ -33,12 +33,31 @@ implementation from scratch, never an existing player. Timing traps are in
   working on the core.
 - `cargo test -p mos6502 --release` runs hand-authored quirk tests plus the suite (skips
   with a message if the test data is missing).
-- Undocumented opcodes: the stable ones real tunes needed are implemented; the unstable
-  ones and the JAMs are not. A host must run a tune with `Cpu::try_step`, which returns
-  them as an error, never with `Cpu::step`, which panics: a panic in the plugin can take
-  the DAW with it. The list and the tunes that forced each are in
+- Undocumented opcodes: the stable ones are implemented, and of the unstable ones ANE
+  and LXA with a fixed constant (`UNSTABLE_MAGIC`), which is exact for the operands
+  tunes use them with (LXA #0 to clear A and X: Barrel Cortex, Sky Buster, 2026-12-19).
+  SHA/SHX/SHY/TAS and the JAMs are not. A JAM reached by a tune means execution went
+  wrong earlier, not a missing opcode. A host must run a tune with `Cpu::try_step`,
+  which returns them as an error, never with `Cpu::step`, which panics: a panic in the
+  plugin can take the DAW with it. The list and the tunes that forced each are in
   [findings-measurements.md](findings-measurements.md), "Coverage sweep" and "Demo-scene
   sweep".
+- RTS and RTI make the chip's discarded read of the byte after the opcode
+  (2026-12-19). No other one-byte instruction does yet. Sky Buster needed it: its
+  sample player keeps an RTI in `$DD0C` and jumps there, so that this read of `$DD0D`
+  acknowledges the NMI; without it the tune played one sample and stopped.
+- Not modeled: bus accesses on their exact cycle inside an instruction. The machine
+  times whole instructions, so every read in one sees the same timer and raster value.
+  Tunes that need more run code out of a running CIA timer (Rawsynth points its NMI at
+  `$DC04`, where the timer's value is the opcode, to start each sample on the same
+  cycle). The RSID host refuses that by name. Fixing it means a cycle-stepped CPU core:
+  1 of 1,500 tunes in the plugin's sweep needed it (2026-12-19).
+- `RsidPlayer::cpu_state()` and `peek()` are for diagnosis: sample them after each
+  `play_frame` to see where a silent tune is waiting.
+- A PSID play call longer than its frame (a routine that paces itself with a delay loop:
+  The Cursed Key, 8.3 frames a call) is followed directly by the next call, as a pending
+  interrupt would be: `play_frame` then covers the call's length, not one frame, and
+  `machine_time()` advances by that. `PLAY_CAP_FRAMES` only stops a runaway.
 
 ## The PSID host
 

@@ -50,7 +50,7 @@ pub const PSID_DEFAULT_VOLUME: u8 = 0x0F;
 /// Cycle cap for one init call (unpackers can be slow, runaways must still stop).
 const INIT_CAP: u64 = 40_000_000;
 /// Cycle cap for one play call, as a multiple of the frame period.
-const PLAY_CAP_FRAMES: u64 = 8;
+const PLAY_CAP_FRAMES: u64 = 64;
 /// The shortest frame either host produces: the fastest rate a CIA-timed
 /// PSID may set (about 1 kHz). The RSID host's frames are always a video frame.
 pub(crate) const MIN_FRAME_CYCLES: u64 = 985;
@@ -237,11 +237,13 @@ impl PsidPlayer {
         let before = self.cpu.cycles;
         self.call(self.play_addr, 0, cap)?;
         self.busy = self.cpu.cycles - before;
-        let end = self.frame_start + self.frame_cycles;
+        // A play routine that paces itself with a delay loop runs for several frames
+        // (The Cursed Key: 8.3 a call). On the machine the next interrupt is then served
+        // as soon as it returns, so the next call follows this one directly.
+        let end = self.frame_start + self.frame_cycles.max(self.busy);
         let mut out = std::mem::take(&mut self.bus.writes);
         for w in &mut out {
-            // A play call that overruns its frame spills writes past the boundary;
-            // clamp them just inside so the stream's frames stay disjoint (rare).
+            // Kept just inside this call's span, so the stream's frames stay disjoint.
             if w.cycle >= end {
                 w.cycle = end - 1;
             }
