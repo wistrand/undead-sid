@@ -181,6 +181,8 @@ pub struct RsidBus {
     pub now: u64,
     /// Recorded SID writes, drained by the player.
     pub writes: Vec<RegWrite>,
+    /// Whether the tune has written the SID at all (`writes` is emptied every frame).
+    pub wrote: bool,
     sid: Readback,
     sid_cycle: u64,
     /// The raster's shape: PAL 312 lines of 63 cycles, NTSC 263 of 65.
@@ -208,6 +210,7 @@ impl RsidBus {
             vic_flag: false,
             now: 0,
             writes: Vec::new(),
+            wrote: false,
             sid: Readback::new(),
             sid_cycle: 0,
         };
@@ -328,6 +331,7 @@ impl RsidBus {
             0xD400..=0xD7FF => {
                 let reg = (addr & 0x1F) as u8;
                 self.writes.push(RegWrite { cycle: self.now, addr: reg, val });
+                self.wrote = true;
                 self.advance_sid_to(self.now);
                 self.sid.write(reg, val);
             }
@@ -440,6 +444,9 @@ impl RsidPlayer {
         // that never writes $D418 (the release-049 Beyond Castle Wolfenstein, whose game
         // code set it) is audible on its SOASC recording, so the rig leaves it on.
         bus.write(0xD418, crate::PSID_DEFAULT_VOLUME);
+        // The host's write, not the tune's: the check for an init that never plays
+        // must not count it.
+        bus.wrote = false;
         // Enter init as a JSR from the idle address would.
         let mut cpu = Cpu::new();
         let ret = IDLE_PC.wrapping_sub(1);
@@ -507,7 +514,10 @@ impl RsidPlayer {
                 }
                 self.busy += self.cpu.cycles - before;
                 self.bus.tick(self.cpu.cycles - before);
-                if !self.idle && self.bus.now > INIT_CAP && self.bus.writes.is_empty() {
+                // Not `writes.is_empty()`: that list is taken every frame, so a tune that
+                // plays from a main loop (init never returns) stopped here at the first
+                // quiet moment after INIT_CAP, about a minute in.
+                if !self.idle && self.bus.now > INIT_CAP && !self.bus.wrote {
                     return Err(format!("init ran {INIT_CAP} cycles without a single SID write"));
                 }
             }
@@ -612,6 +622,25 @@ mod tests {
         let gaps: Vec<u64> = vol.windows(2).map(|w| w[1].cycle - w[0].cycle).collect();
         assert!(gaps.iter().all(|g| (116..=130).contains(g)), "sample spacing {:?}", &gaps[..8]);
         assert!(vol.windows(2).all(|w| w[1].val == (w[0].val + 1) & 0x0F), "nibbles count up");
+    }
+
+    #[test]
+    fn a_tune_that_plays_from_its_main_loop_runs_past_the_init_cap() {
+        // Init never returns: it writes $D400 once and then spins.
+        let code = [0xA9, 0x01, 0x8D, 0x00, 0xD4, 0x4C, 0x05, 0x10]; // LDA #1; STA $D400; JMP *
+        let mut p = RsidPlayer::load(&rsid(&code), 0).unwrap();
+        while p.machine_time() < INIT_CAP + 100_000 {
+            p.play_frame().unwrap();
+        }
+        // One that never writes is still stopped there.
+        let mut p = RsidPlayer::load(&rsid(&[0x4C, 0x00, 0x10]), 0).unwrap();
+        let stopped = loop {
+            match p.play_frame() {
+                Ok(_) if p.machine_time() < INIT_CAP + 100_000 => {}
+                other => break other,
+            }
+        };
+        assert!(stopped.is_err_and(|e| e.contains("without a single SID write")));
     }
 
     #[test]
