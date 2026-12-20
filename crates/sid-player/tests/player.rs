@@ -268,7 +268,7 @@ fn oscillator_reads_move_from_the_first_frame_after_a_long_init() {
 
 #[test]
 fn an_opcode_the_cpu_does_not_run_is_an_error_not_a_panic() {
-    for (magic, jam) in [(b"PSID", 0x02), (b"PSID", 0x9B), (b"RSID", 0x02), (b"RSID", 0x9B)] {
+    for (magic, jam) in [(b"PSID", 0x02), (b"PSID", 0x12), (b"RSID", 0x02), (b"RSID", 0x12)] {
         // In init: a PSID is refused, an RSID runs its init while it plays.
         let mut bytes = tune(0, None);
         bytes[0..4].copy_from_slice(magic);

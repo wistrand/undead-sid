@@ -40,9 +40,13 @@ impl C64Bus {
     }
 
     pub fn with_video(video: Video) -> Self {
+        let mut ram: Box<[u8; 65536]> = vec![0u8; 65536].into_boxed_slice().try_into().unwrap();
+        // The VIC's control register as the KERNAL leaves it: screen on, 25 rows. El Joe's
+        // play routine waits for $D011 to read $9B, this with the raster past line 255.
+        ram[0xD011] = 0x1B;
         C64Bus {
             video,
-            ram: vec![0u8; 65536].into_boxed_slice().try_into().unwrap(),
+            ram,
             writes: Vec::new(),
             now: 0,
             time_offset: 0,
@@ -112,6 +116,12 @@ impl Bus for C64Bus {
             // VIC raster line, LIVE (low 8 bits): the other classic mod/random source.
             // PAL: 312 lines of 63 cycles. NTSC: 263 of 65.
             0xD012 => ((self.now / self.video.line_cycles()) % self.video.lines()) as u8,
+            // Its ninth bit, in bit 7 of $D011; the other bits are what was written.
+            // Tunes wait on it in init (Cadaver's Steel Ranger) or in play (El Joe).
+            0xD011 => {
+                let line = (self.now / self.video.line_cycles()) % self.video.lines();
+                (self.ram[0xD011] & 0x7F) | ((line >> 1) & 0x80) as u8
+            }
             _ => self.ram[addr as usize],
         }
     }

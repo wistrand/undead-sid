@@ -11,9 +11,10 @@
 //! from their published descriptions ("NMOS 6510 Unintended Opcodes" and the 6502.org
 //! references): real tunes use them (measured: 3 of 374 in the first RSID coverage
 //! sweep). Of the unstable ones, ANE and LXA are implemented with a fixed constant
-//! (exact for the operands programs use them with, see UNSTABLE_MAGIC). SHA/SHX/SHY/TAS,
-//! whose results depend on bus timing, and the JAM opcodes are not: [Cpu::try_step]
-//! returns them as an [Unimplemented], [Cpu::step] panics with its message.
+//! (exact for the operands programs use them with, see UNSTABLE_MAGIC), and SHA, SHX, SHY
+//! and TAS from their description (exact where the index does not cross a page). The
+//! JAM opcodes, which halt the chip, are not: [Cpu::try_step] returns them as an
+//! [Unimplemented], [Cpu::step] panics with its message.
 //!
 //! The core is deterministic and bus-agnostic: the SID player's bus will trap
 //! $D400-$D41C writes and timestamp them with `Cpu::cycles`.
@@ -89,8 +90,7 @@ pub struct Unimplemented {
 
 impl std::fmt::Display for Unimplemented {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let what = if self.opcode & 0x0F == 0x02 && (self.opcode < 0x80 || self.opcode & 0x10 != 0) { "halts the processor" } else { "is unstable and not implemented" };
-        write!(f, "undocumented opcode ${:02X} at ${:04X} {what}", self.opcode, self.pc)
+        write!(f, "undocumented opcode ${:02X} at ${:04X} halts the processor", self.opcode, self.pc)
     }
 }
 
@@ -418,6 +418,17 @@ impl Cpu {
 
     /// NMOS read-modify-write: the old value is written back before the new one (real
     /// double write, visible to IO like the SID registers).
+    /// The store of SHA, SHX, SHY and TAS: `value & (H + 1)` to `base + index`, where H
+    /// is the base's high byte, with the stored value as the high byte when the index
+    /// crosses a page. The discarded read comes first, as in any indexed store.
+    fn and_high_store(&mut self, bus: &mut impl Bus, base: u16, index: u8, value: u8) {
+        let addr = base.wrapping_add(index as u16);
+        bus.idle(unfixed(base, addr));
+        let v = value & ((base >> 8) as u8).wrapping_add(1);
+        let addr = if page_cross(base, addr) != 0 { (v as u16) << 8 | (addr & 0x00FF) } else { addr };
+        bus.write(addr, v);
+    }
+
     fn rmw(&mut self, bus: &mut impl Bus, addr: u16, f: fn(&mut Cpu, u8) -> u8) {
         let v = bus.read(addr);
         bus.write(addr, v);
@@ -685,6 +696,23 @@ impl Cpu {
             // 0 or A is $FF, which is how programs use them (LXA #0 clears A and X in two
             // bytes: Barrel Cortex, Sky Buster). Otherwise UNSTABLE_MAGIC stands in.
             0x8B => { let m = self.fetch8(bus); self.a = self.setzn((self.a | UNSTABLE_MAGIC) & self.x & m); 2 }
+            // SHA, SHX, SHY, TAS: store a register ANDed with the high byte of the base
+            // address plus one. Programs use them where the index does not cross a page
+            // (a table cleared with X = 2 and SHX: Skysurfer's player), and there the
+            // published description is exact. Where it does cross, the stored value
+            // also replaces the high byte of the address, as described; that case is
+            // the one that differs between chips and is PROVISIONAL here.
+            0x9F => { let (base, y) = (self.fetch16(bus), self.y); let v = self.a & self.x; self.and_high_store(bus, base, y, v); 5 }
+            0x93 => {
+                let zp = self.fetch8(bus);
+                let base = self.read16_zp(bus, zp);
+                let v = self.a & self.x;
+                self.and_high_store(bus, base, self.y, v);
+                6
+            }
+            0x9E => { let (base, y) = (self.fetch16(bus), self.y); let v = self.x; self.and_high_store(bus, base, y, v); 5 }
+            0x9C => { let (base, x) = (self.fetch16(bus), self.x); let v = self.y; self.and_high_store(bus, base, x, v); 5 }
+            0x9B => { let (base, y) = (self.fetch16(bus), self.y); self.sp = self.a & self.x; let v = self.sp; self.and_high_store(bus, base, y, v); 5 }
             0xAB => { let m = self.fetch8(bus); self.a = self.setzn((self.a | UNSTABLE_MAGIC) & m); self.x = self.a; 2 }
             // LAS: A = X = SP = memory & SP.
             0xBB => {
@@ -1035,11 +1063,44 @@ mod tests {
                 }
             }
         }
-        // The twelve JAMs, then SHA, SHX, SHY and TAS.
-        let mut expected = vec![0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72, 0x92, 0xB2, 0xD2, 0xF2];
-        expected.extend([0x93, 0x9F, 0x9E, 0x9C, 0x9B]);
-        expected.sort_unstable();
-        assert_eq!(reported, expected);
+        // The twelve JAMs.
+        assert_eq!(reported, [0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72, 0x92, 0xB2, 0xD2, 0xF2]);
+    }
+
+    #[test]
+    fn the_and_high_stores() {
+        let run = |code: &[u8], setup: fn(&mut Cpu)| {
+            let mut ram = FlatRam::new();
+            ram.0[0x0200..0x0200 + code.len()].copy_from_slice(code);
+            let mut cpu = Cpu::new();
+            cpu.pc = 0x0200;
+            setup(&mut cpu);
+            let cycles = cpu.step(&mut ram);
+            (ram, cpu, cycles)
+        };
+        // SHX $2130,Y with X = 2, Y = 0: X & $22 = 2 at $2130.
+        let (ram, _, cycles) = run(&[0x9E, 0x30, 0x21], |c| (c.x, c.y) = (0x02, 0x00));
+        assert_eq!((ram.0[0x2130], cycles), (0x02, 5));
+        // SHY $10F0,X with Y = $FF, X = 5: $FF & $11 at $10F5.
+        let (ram, _, _) = run(&[0x9C, 0xF0, 0x10], |c| (c.y, c.x) = (0xFF, 0x05));
+        assert_eq!(ram.0[0x10F5], 0x11);
+        // SHA $3000,Y: A & X & $31.
+        let (ram, _, _) = run(&[0x9F, 0x00, 0x30], |c| (c.a, c.x, c.y) = (0xF7, 0x3F, 0x04));
+        assert_eq!(ram.0[0x3004], 0xF7 & 0x3F & 0x31);
+        // SHA ($80),Y with ($80) = $4000.
+        let (mut ram, mut cpu, _) = run(&[], |_| {});
+        ram.0[0x0200..0x0202].copy_from_slice(&[0x93, 0x80]);
+        ram.0[0x0080..0x0082].copy_from_slice(&[0x00, 0x40]);
+        (cpu.pc, cpu.a, cpu.x, cpu.y) = (0x0200, 0xFF, 0xFF, 0x01);
+        assert_eq!(cpu.step(&mut ram), 6);
+        assert_eq!(ram.0[0x4001], 0x41);
+        // TAS $5000,Y: SP = A & X, stored ANDed with $51.
+        let (ram, cpu, _) = run(&[0x9B, 0x00, 0x50], |c| (c.a, c.x, c.y) = (0xF3, 0x7E, 0x00));
+        assert_eq!((cpu.sp, ram.0[0x5000]), (0x72, 0x72 & 0x51));
+        // A page cross puts the value in the high byte: SHX $12F0,Y, Y = $20, X = $FF
+        // stores $13 at $1310.
+        let (ram, _, _) = run(&[0x9E, 0xF0, 0x12], |c| (c.x, c.y) = (0xFF, 0x20));
+        assert_eq!(ram.0[0x1310], 0x13);
     }
 
     #[test]

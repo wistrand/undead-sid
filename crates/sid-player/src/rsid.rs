@@ -52,6 +52,18 @@ const INIT_CAP: u64 = 60_000_000;
 /// HVSC 85 run with 2 (2026-12-19).
 const CIA_TO_CPU: u64 = 2;
 
+/// The bank register a PSID's init or play routine is entered with, by its address, as
+/// HVSC's SID file format document gives it: `$37` below `$A000`, `$36` to `$CFFF`,
+/// `$34` in the I/O area and `$35` above it.
+fn psid_bank(address: u16) -> u8 {
+    match address {
+        0x0000..=0x9FFF => 0x37,
+        0xA000..=0xCFFF => 0x36,
+        0xD000..=0xDFFF => 0x34,
+        _ => 0x35,
+    }
+}
+
 /// BRK instructions run with no SID write between them before the host gives up.
 const ASTRAY_BRKS: u32 = 1000;
 
@@ -606,6 +618,12 @@ impl RsidPlayer {
         // The host's write, not the tune's: the check for an init that never plays
         // must not count it.
         bus.wrote = false;
+        // A PSID file without a play address runs here too. Its init gets the bank the
+        // PSID format sets from the init address, so that code loaded under the BASIC
+        // ROM is visible (Kaze's tunes start at $BFF8); an RSID starts at $37.
+        if !header.rsid {
+            bus.port = psid_bank(header.init_address);
+        }
         // Enter init as a JSR from the idle address would.
         let mut cpu = Cpu::new();
         let ret = IDLE_PC.wrapping_sub(1);
@@ -1001,6 +1019,20 @@ mod tests {
         c.tick(0, 5000);
         assert_eq!(c.read(0x08), 0);
         assert_eq!(c.read(0x08), 1);
+    }
+
+    #[test]
+    fn a_psid_without_a_play_address_is_entered_with_its_bank() {
+        // Init at $BFF8, under the BASIC ROM: it writes the volume and returns.
+        let mut image = rsid(&[]);
+        image[0..4].copy_from_slice(b"PSID");
+        image[8..10].copy_from_slice(&0xBFF8u16.to_be_bytes());
+        image[10..12].copy_from_slice(&0xBFF8u16.to_be_bytes());
+        image.extend_from_slice(&[0xA9, 0x0A, 0x8D, 0x18, 0xD4, 0x60]);
+        let mut p = RsidPlayer::load(&image, 0).unwrap();
+        let writes = p.play_frame().unwrap();
+        assert!(writes.iter().any(|w| w.addr == 0x18 && w.val == 0x0A), "{writes:?}");
+        assert_eq!([psid_bank(0x1000), psid_bank(0xBFF8), psid_bank(0xC000), psid_bank(0xD000), psid_bank(0xE000)], [0x37, 0x36, 0x36, 0x34, 0x35]);
     }
 
     #[test]

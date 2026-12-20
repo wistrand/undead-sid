@@ -36,7 +36,10 @@ implementation from scratch, never an existing player. Timing traps are in
 - Undocumented opcodes: the stable ones are implemented, and of the unstable ones ANE
   and LXA with a fixed constant (`UNSTABLE_MAGIC`), which is exact for the operands
   tunes use them with (LXA #0 to clear A and X: Barrel Cortex, Sky Buster, 2026-12-19).
-  SHA/SHX/SHY/TAS and the JAMs are not. A JAM reached by a tune means execution went
+  SHA/SHX/SHY/TAS store the register ANDed with the base address's high byte plus one
+  (`Cpu::and_high_store`), exact where the index does not cross a page; the page-cross
+  case is PROVISIONAL (2026-12-20: Skysurfer's player, Eprom's tunes). Only the JAMs
+  are not implemented. A JAM reached by a tune means execution went
   wrong earlier, not a missing opcode. A host must run a tune with `Cpu::try_step`,
   which returns them as an error, never with `Cpu::step`, which panics: a panic in the
   plugin can take the DAW with it. The list and the tunes that forced each are in
@@ -63,6 +66,13 @@ implementation from scratch, never an existing player. Timing traps are in
 - Not modeled in the CIA: the two-cycle delay before a started timer counts, the
   time-of-day alarm, the serial port, and the differences between the 6526 and 6526A.
   Inferred: a tune that calibrates against one of them would land a cycle off.
+- The PSID machine (`machine.rs`) has `$D011` bit 7 live (the raster's ninth bit), with
+  the rest of the register starting at the KERNAL's `$1B`. Six tunes wait on it in init
+  or play and never returned without it (2026-12-20).
+- A PSID file with no play address runs on the RSID machine, and its init is entered
+  with the bank register the PSID format sets from the init address (`psid_bank`), not
+  the RSID's `$37`: eight tunes with init under the BASIC ROM ran an RTS there and were
+  silent (2026-12-20).
 - The CIAs have a time-of-day clock counting the mains (`Video::mains_cycles`). Lft's
   Platform Hopping times its tenths against the CPU and waits forever without it.
 - A thousand BRKs with no SID write between them stop an RSID tune as "went astray"

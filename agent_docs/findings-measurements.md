@@ -997,3 +997,21 @@ has no noise frame in that voice.
 `sid-instrument` reset its voices with the test bit and relied on the drain. Its reset
 now calls `SidRunner::clear_envelopes` (see
 [architecture-instrument.md](architecture-instrument.md)).
+
+## PSID bank, raster high bit, SHA/SHX/SHY/TAS (2026-12-20)
+
+A player change. Scan of all 61,157 files of HVSC 85, 12 s each, against the scan of
+2026-12-19: 24 files that failed or were silent now play to the end, none got worse. Four
+that played change by a few writes in 12 s (1st Decent Hardcore, BE, C64 World, Magic
+Jam): they read `$D011`.
+
+| Fix                                 | Files fixed                                                        |
+|-------------------------------------|--------------------------------------------------------------------|
+| `$01` for a PSID without play       | 8: Kaze's five, Lemon Remix II, Nice and Fill In, Revenge of the Mutant Camels |
+| `$D011` bit 7 live, `$1B` at start  | 6: Soul Force, Briley Witch Chronicles, Sound Expander Intro, Steel Ranger, Metal Warrior Ultra, El Joe |
+| SHA, SHX, SHY, TAS                  | 10: Korvsoppa, New Sound, Dream-visit, Remix No 1, four Eprom tunes, Viking Raid 2 part 3, HBFS (runs, still near silent) |
+
+Still failing, BASIC aside: 10 with an error and 2 silent (4-Mat's MiniSEQ). Serpent Demo
+now runs past its TAS and stops at a JAM, its stack pointer falling frame by frame. HBFS
+waits in a loop that compares two reads of CIA 1 timer A nine cycles apart and never
+matches with the default latch: undiagnosed.
