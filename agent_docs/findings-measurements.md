@@ -1011,7 +1011,22 @@ Jam): they read `$D011`.
 | `$D011` bit 7 live, `$1B` at start  | 6: Soul Force, Briley Witch Chronicles, Sound Expander Intro, Steel Ranger, Metal Warrior Ultra, El Joe |
 | SHA, SHX, SHY, TAS                  | 10: Korvsoppa, New Sound, Dream-visit, Remix No 1, four Eprom tunes, Viking Raid 2 part 3, HBFS (runs, still near silent) |
 
-Still failing, BASIC aside: 10 with an error and 2 silent (4-Mat's MiniSEQ). Serpent Demo
+Still failing, BASIC aside: 10 with an error and 2 silent.
+
+| File                              | Cause                                                                       |
+|-----------------------------------|-----------------------------------------------------------------------------|
+| Floppy Disk Construction Set      | play calls the KERNAL's keyboard scan (`JSR $FF9F`)                         |
+| Blood'n Guts                      | the play address is an interrupt handler ending in RTI                     |
+| Prob2 (Nebula)                    | the play address is a BRK inside init; the music runs from init's interrupt |
+| Jump (Roger Svensson)             | play is the main loop, paced by a delay loop, returning at the song's end  |
+| Elite Squad                       | loads at `$D4B0` and copies code out from under the I/O area (inferred)     |
+| Eskimo Games                      | init jumps to `$A000`, where nothing was loaded: undiagnosed               |
+| Serpent Demo                      | halt opcode after the stack pointer falls frame by frame: undiagnosed      |
+| Synthmeld                         | halt opcode: undiagnosed                                                    |
+| Monster Museum                    | halt opcode, bank register `$56`: undiagnosed                               |
+| John Elways Quarterback           | runs into empty memory: undiagnosed                                         |
+| MiniSEQ Loop Song, Demo Songs     | one write, then silent; a sequencer, possibly waiting for a key: undiagnosed |
+ Serpent Demo
 now runs past its TAS and stops at a JAM, its stack pointer falling frame by frame. HBFS
 waits in a loop that compares two reads of CIA 1 timer A nine cycles apart and never
 matches with the default latch: undiagnosed.

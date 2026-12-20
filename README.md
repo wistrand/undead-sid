@@ -5,6 +5,9 @@ external dependencies. It plays `.sid` files from the High Voltage SID Collectio
 running the tune's own 6502 code on our CPU core and rendering the register writes through
 our chip model.
 
+Of the 61,157 files in HVSC 85, all play except the 589 that are BASIC programs and a
+dozen rips that do not fit what a player can call (scan of 2026-12-20, 12 s each).
+
 The chip model is implemented from the datasheet and published die-level reverse-engineering
 literature, and validated against real-hardware recordings (SOASC). No existing SID emulator
 was read, run, or used as a test oracle.
@@ -37,6 +40,10 @@ the site locally:
 ./scripts/build-web.sh     # needs: rustup target add wasm32-unknown-unknown
 node scripts/serve.mjs     # then open http://127.0.0.1:8000/
 ```
+
+Off localhost a browser runs the audio only over https: `node scripts/serve.mjs 8443 <address>
+cert.pem key.pem` serves it with a certificate (a self-signed one will do; the script's
+header has the command to make one).
 
 ## Crates
 

@@ -88,3 +88,16 @@ Non-obvious traps in the SID crates and the harness, with the symptom that revea
   tunes, both models. Always give a new recursive state in the per-cycle path the same
   treatment. Not treated: about a second of slower resampling right after volume 0,
   while the f32 tail passes through its own subnormal range.
+
+- **A chip rule fitted to one tune can be standing in for another fault.** The test bit
+  drained the envelope in the model from 2026-07-13, fitted to RoboCop 3 under stick v1.
+  Five months later it made Rawsynth silent, and without it all 15 tunes that hold the
+  bit scored the same or better, RoboCop 3 included. Before keeping a rule that nothing
+  in the die literature supports, rescore its tune under the current stick and model, and
+  look for a tune that uses the same register in another way.
+
+- **A silent RSID tune is usually waiting, not broken.** It sits in a loop on a register
+  the machine did not model: the time-of-day clock (Platform Hopping), `$D011` bit 7, a
+  timer value. Sample `RsidPlayer::cpu_state()` after each frame and `peek` the bytes
+  at the program counter: the loop is there. A scan that counts writes over 12 s finds
+  these tunes; a scan that looks only at errors does not.

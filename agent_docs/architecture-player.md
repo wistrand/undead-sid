@@ -49,45 +49,11 @@ implementation from scratch, never an existing player. Timing traps are in
   (2026-12-19). The discarded ones go through `Bus::idle`, which does nothing by
   default: the PSID machine keeps the default and is unchanged. A test holds every
   opcode to one access per cycle.
-- The RSID bus counts those accesses, so a read sees the timers and the raster of its
-  own cycle and a write lands on its own cycle (`RsidBus::access`). `idle` is a real
-  read there: it can acknowledge a CIA. Sky Buster keeps an RTI in `$DD0C` and jumps to
-  it so that the discarded read of `$DD0D` acknowledges the NMI.
-- Interrupt timing in the RSID host: a CIA interrupt is taken after the first
-  instruction to end at least `CIA_TO_CPU` cycles after the underflow. The NMI is kept
-  as an edge (`RsidBus::nmi_edge`): a read of `$DD0D` in the instruction the line rises
-  in does not cancel it. Never go back to sampling the line at the instruction's end;
-  that broke 23 tunes that start their sample player this way.
-- Code run from the CIA's timer registers works with the above: 154 tunes in HVSC 85
-  point their NMI at `$DC04`, where a stopped timer A holds a JMP and running timer B
-  supplies the target's high byte, so the handler starts on the same cycle whatever
-  instruction was interrupted. All 154 run to the end of a 12 s scan (2026-12-19). If
-  such a tune stops, the error names the trick (`RsidPlayer::astray`).
-- Not modeled in the CIA: the two-cycle delay before a started timer counts, the
-  time-of-day alarm, the serial port, and the differences between the 6526 and 6526A.
-  Inferred: a tune that calibrates against one of them would land a cycle off.
-- The PSID machine (`machine.rs`) has `$D011` bit 7 live (the raster's ninth bit), with
-  the rest of the register starting at the KERNAL's `$1B`. Six tunes wait on it in init
-  or play and never returned without it (2026-12-20).
-- A PSID file with no play address runs on the RSID machine, and its init is entered
-  with the bank register the PSID format sets from the init address (`psid_bank`), not
-  the RSID's `$37`: eight tunes with init under the BASIC ROM ran an RTS there and were
-  silent (2026-12-20).
-- The CIAs have a time-of-day clock counting the mains (`Video::mains_cycles`). Lft's
-  Platform Hopping times its tenths against the CPU and waits forever without it.
-- A thousand BRKs with no SID write between them stop an RSID tune as "went astray"
-  (`ASTRAY_BRKS`): code that derailed used to run on silently.
-- `RsidPlayer::cpu_state()` and `peek()` are for diagnosis: sample them after each
-  `play_frame` to see where a silent tune is waiting.
-- A PSID play call longer than its frame (a routine that paces itself with a delay loop:
-  The Cursed Key, 8.3 frames a call) is followed directly by the next call, as a pending
-  interrupt would be: `play_frame` then covers the call's length, not one frame, and
-  `machine_time()` advances by that. `PLAY_CAP_FRAMES` only stops a runaway.
 
 ## The PSID host
 
 - Flat 64 KB RAM: load, call init(subsong), call play at the frame rate or the CIA-timer
-  rate. No VIC, no banking. This covers the large majority of HVSC.
+  rate. No VIC, no banking, no KERNAL. This covers the large majority of HVSC.
 - A SID trap bus records writes as machine-time events with REAL sub-frame timestamps
   (frame start + CPU cycles inside the call). An embedded `sid_core::Readback`
   serves live OSC3/ENV3 reads, which players use as a random-number source. Never put a
@@ -113,13 +79,62 @@ implementation from scratch, never an existing player. Timing traps are in
   no cycles (no bad lines, no sprites), so it is the routine's own cost.
 - The machine serves live CIA timer-A and VIC raster reads. Players use them as LFO and
   randomness sources; flat-RAM zeros freeze such modulation.
+- `$D011` bit 7 is live too (the raster's ninth bit), with
+  the rest of the register starting at the KERNAL's `$1B`. Six tunes wait on it in init
+  or play and never returned without it (2026-12-20).
+- A PSID play call longer than its frame (a routine that paces itself with a delay loop:
+  The Cursed Key, 8.3 frames a call) is followed directly by the next call, as a pending
+  interrupt would be: `play_frame` then covers the call's length, not one frame, and
+  `machine_time()` advances by that. `PLAY_CAP_FRAMES` only stops a runaway.
 - A play routine that does not return within its cycle cap is an error, never a hang.
 
 ## The RSID host
 
-Design, what is modeled and what is not, and the measured results are in
+`src/rsid.rs`: both CIAs (timers, ICR, time-of-day clock), the VIC as an interrupt source,
+`$01` banking, the SID trap, and KERNAL stand-ins (hardware vectors, the IRQ entry through
+`$0314`, the exits at `$EA31`/`$EA81`/`$FEBC`, RTS elsewhere), never the ROM. No sprites, no
+badlines, no keyboard, no BASIC. The stage-1 design and the sweeps are in
 [findings-measurements.md](findings-measurements.md), "RSID host and digi playback, stage
-1" and the two sweep sections after it.
+1" and the sections after it; what it runs now is in the dated sections of 2026-12-19
+and 2026-12-20.
+
+- A PSID file with no play address runs on the RSID machine, and its init is entered
+  with the bank register the PSID format sets from the init address (`psid_bank`), not
+  the RSID's `$37`: eight tunes with init under the BASIC ROM ran an RTS there and were
+  silent (2026-12-20).
+- The RSID bus counts those accesses, so a read sees the timers and the raster of its
+  own cycle and a write lands on its own cycle (`RsidBus::access`). `idle` is a real
+  read there: it can acknowledge a CIA. Sky Buster keeps an RTI in `$DD0C` and jumps to
+  it so that the discarded read of `$DD0D` acknowledges the NMI.
+- Interrupt timing in the RSID host: a CIA interrupt is taken after the first
+  instruction to end at least `CIA_TO_CPU` cycles after the underflow. The NMI is kept
+  as an edge (`RsidBus::nmi_edge`): a read of `$DD0D` in the instruction the line rises
+  in does not cancel it. Never go back to sampling the line at the instruction's end;
+  that broke 23 tunes that start their sample player this way.
+- Code run from the CIA's timer registers works with the above: 154 tunes in HVSC 85
+  point their NMI at `$DC04`, where a stopped timer A holds a JMP and running timer B
+  supplies the target's high byte, so the handler starts on the same cycle whatever
+  instruction was interrupted. All 154 run to the end of a 12 s scan (2026-12-19). If
+  such a tune stops, the error names the trick (`RsidPlayer::astray`).
+- Not modeled in the CIA: the two-cycle delay before a started timer counts, the
+  time-of-day alarm, the serial port, and the differences between the 6526 and 6526A.
+  Inferred: a tune that calibrates against one of them would land a cycle off.
+- The CIAs have a time-of-day clock counting the mains (`Video::mains_cycles`). Lft's
+  Platform Hopping times its tenths against the CPU and waits forever without it.
+- A thousand BRKs with no SID write between them stop an RSID tune as "went astray"
+  (`ASTRAY_BRKS`): code that derailed used to run on silently.
+- `RsidPlayer::cpu_state()` and `peek()` are for diagnosis: sample them after each
+  `play_frame` to see where a silent tune is waiting.
+
+## What does not play
+
+Of the 61,157 files in HVSC 85 (scan of 2026-12-20, 12 s each): the 589 BASIC programs,
+and 12 others, each for its own reason: rips whose play address is an interrupt
+handler, a main loop or a BRK (Blood'n Guts, Jump, Prob2), a call into the KERNAL
+(Floppy Disk Construction Set), code loaded under the I/O area (Elite Squad), and six
+undiagnosed. The list is in [findings-measurements.md](findings-measurements.md), "PSID
+bank, raster high bit, SHA/SHX/SHY/TAS". Judged not worth a fix each (2026-12-20):
+working around a rip's wrong entry point would change how every PSID is driven.
 
 ## PAL and NTSC
 
