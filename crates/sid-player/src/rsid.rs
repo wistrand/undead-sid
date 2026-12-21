@@ -288,6 +288,7 @@ pub struct RsidBus {
     pub wrote: bool,
     sid: Readback,
     sid_cycle: u64,
+    extra: crate::machine::ExtraSids,
     /// The raster's shape: PAL 312 lines of 63 cycles, NTSC 263 of 65.
     line_cycles: u64,
     frame_lines: u64,
@@ -320,6 +321,7 @@ impl RsidBus {
             wrote: false,
             sid: Readback::new(),
             sid_cycle: 0,
+            extra: Default::default(),
         };
         // The machine as a tune finds it after the KERNAL has booted: the processor
         // port's data direction, the RAM vectors, and CIA 1 timer A running the 60 Hz
@@ -408,6 +410,9 @@ impl RsidBus {
     }
 
     fn io_read(&mut self, addr: u16) -> u8 {
+        if let Some(val) = self.extra.read(self.now, addr) {
+            return val;
+        }
         match addr {
             0xD000..=0xD3FF => {
                 let reg = (addr & 0x3F) as usize;
@@ -441,6 +446,10 @@ impl RsidBus {
     }
 
     fn io_write(&mut self, addr: u16, val: u8) {
+        if self.extra.write(self.now, addr, val) {
+            self.wrote = true;
+            return;
+        }
         match addr {
             0xD000..=0xD3FF => {
                 let reg = (addr & 0x3F) as usize;
@@ -614,7 +623,9 @@ impl RsidPlayer {
         // The volume starts at maximum, as in PsidPlayer::load, for an RSID too: a rip
         // that never writes $D418 (the release-049 Beyond Castle Wolfenstein, whose game
         // code set it) is audible on its SOASC recording, so the rig leaves it on.
+        bus.extra = crate::machine::ExtraSids::new(header.extra_sids.iter().map(|chip| chip.0));
         bus.write(0xD418, crate::PSID_DEFAULT_VOLUME);
+        bus.extra.turn_on(crate::PSID_DEFAULT_VOLUME);
         // The host's write, not the tune's: the check for an init that never plays
         // must not count it.
         bus.wrote = false;
@@ -658,8 +669,14 @@ impl RsidPlayer {
     pub fn play_frame(&mut self) -> Result<Vec<RegWrite>, String> {
         let target = self.bus.now + self.bus.frame_cycles;
         self.busy = 0;
+        self.bus.extra.begin_frame();
         self.run_until(target)?;
         Ok(std::mem::take(&mut self.bus.writes))
+    }
+
+    /// [crate::PsidPlayer::take_extra_writes].
+    pub fn take_extra_writes(&mut self) -> Vec<(u8, RegWrite)> {
+        self.bus.extra.take()
     }
 
     /// Where the CPU stands, for diagnosis: PC, A, X, Y, SP, P.

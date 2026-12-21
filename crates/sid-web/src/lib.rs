@@ -2,13 +2,19 @@
 //!
 //! - `web_in_ptr()`: buffer the host copies the .sid file into (`IN_CAP` bytes).
 //! - `web_load(len, subsong, model, sample_rate, clock) -> ok`: load the file. `subsong` is
-//!   0-based, negative selects the tune's own start song. `model` 1 = 6581, else 8580.
+//!   0-based, negative selects the tune's own start song. `model` 1 = 6581, 2 = the chip
+//!   the file's header names (8580 when it names none), anything else = 8580.
 //!   `clock` 1 = PAL machine, 2 = NTSC, anything else (a caller that leaves it out
 //!   passes 0) = what the file's header names.
-//!   On success the text buffer holds eight newline-separated fields: name, author,
+//!   On success the text buffer holds ten newline-separated fields: name, author,
 //!   released, song count, selected song (0-based), host (psid|rsid), play rate in Hz,
 //!   chip clock in Hz (985248 on PAL, 1022727 on NTSC: what a frame's cycle count and a
-//!   frequency register are measured in). On failure it holds the error.
+//!   frequency register are measured in), the chip in use (6581|8580; the first, when
+//!   there are more), and the number of SID chips the file is written for (1 to 3). All
+//!   of them are played, summed into the one channel; the frames and `web_osc3_env3`
+//!   show the first chip only. With `model` 2 each chip is the model the header names
+//!   for it, otherwise all are the model asked for. New fields are only ever added at
+//!   the end. On failure the buffer holds the error.
 //! - `web_render(n) -> produced`: run the tune's 6502 code far enough to cover `n` more
 //!   samples, render them through the chip and the C64 output path into `web_out_ptr()`.
 //!   Returns fewer than `n` (possibly 0) once the tune's code has stopped; the reason is
@@ -19,7 +25,26 @@
 //!   as they stood when it returned. Then sample playback through the volume register
 //!   during the call: the number of volume changes (u16, little endian), and the lowest
 //!   and highest volume value. At most `FRAME_CAP`; older ones are dropped.
+//! - `web_extra_frames_ptr()`: for a tune with more than one chip, the other chips'
+//!   registers for the same snapshots: `EXTRA_BYTES` each, the second chip's 25 writable
+//!   registers and then the third's (zeros when there is none), in step with the
+//!   snapshots at `web_frames_ptr()` and counted by the same `web_frames_take()`. Read
+//!   both before the next `web_render`.
 //! - `web_text_ptr()` / `web_text_len()`: the text buffer.
+//! - `web_set_muted(voices)`: leave voices out of the mix. Bit 0 is voice 1, a set bit is
+//!   muted; bits 3 to 5 are a second chip's voices, 6 to 8 a third's. A load clears it (and a caller that makes a new instance for each tune
+//!   starts clear anyway): send it again after `web_load`.
+//! - `web_set_speed(percent)`: run the tune's code at this speed, 100 = normal, clamped
+//!   to 25..=800 (`TuneStream::set_speed` says what that does to the sound). A load
+//!   resets it. Away from 100 a frame's cycle count is tune time, not time heard:
+//! - `web_tune_seconds() -> f64`: seconds of the tune heard so far, on the clock the
+//!   frames' cycles are on. Equal to samples rendered over the sample rate while the
+//!   speed is 100.
+//! - `web_osc3_env3() -> u32`: OSC3 in the low byte and ENV3 in the next, as the chip
+//!   has them after the last sample rendered. A frame's registers are up to a play call
+//!   and a few milliseconds ahead of that.
+//!
+//! The three setters and the two readers do nothing and return 0 with no tune loaded.
 //!
 //! Single-threaded wasm, so the static singleton is sound. What a tune does wrong (a
 //! runaway, an opcode the CPU core does not run) is an error in the text buffer. A panic
@@ -35,6 +60,7 @@ const OUT_CAP: usize = 8192;
 const TEXT_CAP: usize = 1024;
 const FRAME_BYTES: usize = 8 + 25 + 4;
 const FRAME_CAP: usize = 64;
+const EXTRA_BYTES: usize = 2 * 25;
 
 struct State {
     stream: TuneStream,
@@ -48,6 +74,7 @@ static mut OUT: [f32; OUT_CAP] = [0.0; OUT_CAP];
 static mut TEXT: [u8; TEXT_CAP] = [0; TEXT_CAP];
 static mut TEXT_LEN: usize = 0;
 static mut FRAMES: [u8; FRAME_BYTES * FRAME_CAP] = [0; FRAME_BYTES * FRAME_CAP];
+static mut EXTRA: [u8; EXTRA_BYTES * FRAME_CAP] = [0; EXTRA_BYTES * FRAME_CAP];
 static mut FRAME_COUNT: usize = 0;
 
 fn state() -> &'static mut Option<State> {
@@ -81,10 +108,14 @@ fn set_text(s: &str) {
 fn push_frame(f: &Frame) {
     let buf = frames();
     let mut n = unsafe { FRAME_COUNT };
+    let extra = unsafe { &mut *addr_of_mut!(EXTRA) };
     if n == FRAME_CAP {
         buf.copy_within(FRAME_BYTES.., 0);
+        extra.copy_within(EXTRA_BYTES.., 0);
         n -= 1;
     }
+    extra[n * EXTRA_BYTES..n * EXTRA_BYTES + 25].copy_from_slice(&f.extra_regs[0]);
+    extra[n * EXTRA_BYTES + 25..(n + 1) * EXTRA_BYTES].copy_from_slice(&f.extra_regs[1]);
     let at = n * FRAME_BYTES;
     buf[at..at + 8].copy_from_slice(&f.cycle.to_le_bytes());
     buf[at + 8..at + 33].copy_from_slice(&f.regs);
@@ -107,6 +138,11 @@ pub extern "C" fn web_out_ptr() -> u32 {
 #[no_mangle]
 pub extern "C" fn web_frames_ptr() -> u32 {
     addr_of_mut!(FRAMES) as u32
+}
+
+#[no_mangle]
+pub extern "C" fn web_extra_frames_ptr() -> u32 {
+    addr_of_mut!(EXTRA) as u32
 }
 
 #[no_mangle]
@@ -133,17 +169,26 @@ pub extern "C" fn web_load(len: u32, subsong: i32, model: u32, sample_rate: u32,
     *state() = None;
     unsafe { FRAME_COUNT = 0 };
     let len = (len as usize).min(IN_CAP);
-    let model = if model == 1 { ChipModel::Mos6581 } else { ChipModel::Mos8580 };
+    let model = match model {
+        1 => Some(ChipModel::Mos6581),
+        // As the file says, for each of its chips.
+        2 => None,
+        _ => Some(ChipModel::Mos8580),
+    };
     let subsong = (subsong >= 0).then_some(subsong as u32);
     let video = match clock {
         1 => Some(Video::Pal),
         2 => Some(Video::Ntsc),
         _ => None,
     };
-    match TuneStream::with_video(&in_buf()[..len], subsong, model, sample_rate, video) {
+    match TuneStream::with_models(&in_buf()[..len], subsong, model, sample_rate, video) {
         Ok(stream) => {
             let i = stream.info();
-            let info = format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}", i.name, i.author, i.released, i.songs, i.subsong, i.host, i.play_hz, i.video.clock_hz());
+            let chip = match i.model {
+                ChipModel::Mos6581 => "6581",
+                ChipModel::Mos8580 => "8580",
+            };
+            let info = format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}", i.name, i.author, i.released, i.songs, i.subsong, i.host, i.play_hz, i.video.clock_hz(), chip, i.sids);
             set_text(&info);
             *state() = Some(State { stream, frames: Vec::with_capacity(FRAME_CAP) });
             1
@@ -172,4 +217,31 @@ pub extern "C" fn web_render(n: u32) -> u32 {
             0
         }
     }
+}
+
+#[no_mangle]
+pub extern "C" fn web_set_muted(voices: u32) {
+    if let Some(st) = state().as_mut() {
+        st.stream.set_muted(voices as u16);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn web_set_speed(percent: u32) {
+    if let Some(st) = state().as_mut() {
+        st.stream.set_speed(percent);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn web_tune_seconds() -> f64 {
+    state().as_ref().map_or(0.0, |st| st.stream.tune_seconds())
+}
+
+#[no_mangle]
+pub extern "C" fn web_osc3_env3() -> u32 {
+    state().as_ref().map_or(0, |st| {
+        let (osc3, env3) = st.stream.osc3_env3();
+        osc3 as u32 | (env3 as u32) << 8
+    })
 }

@@ -299,3 +299,267 @@ fn stream_envelopes_stay_after_the_tune_stops() {
     assert!(stream.render(&mut part, &mut Vec::new()).is_err());
     assert_eq!(stream.envelopes(), last);
 }
+
+#[test]
+fn the_stream_reports_the_chip_it_uses_and_what_the_file_asks_for() {
+    let mut bytes = tune(0, None);
+    bytes[0x77] = 0x01 << 4; // the header says 6581
+    let stream = TuneStream::new(&bytes, None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+    let info = stream.info();
+    assert_eq!((info.model, info.header_model, info.sids), (ChipModel::Mos8580, Some(ChipModel::Mos6581), 1));
+    bytes[4..6].copy_from_slice(&3u16.to_be_bytes());
+    bytes[0x7A] = 0x42;
+    bytes[0x77] |= 0x02 << 6; // and an 8580 for the second chip
+    let forced = TuneStream::new(&bytes, None, ChipModel::Mos6581, STREAM_RATE).unwrap();
+    assert_eq!((forced.info().sids, forced.info().model, &forced.info().extra_models[..]), (2, ChipModel::Mos6581, &[ChipModel::Mos6581][..]));
+    let as_the_file = TuneStream::with_models(&bytes, None, None, STREAM_RATE, None).unwrap();
+    assert_eq!((as_the_file.info().model, &as_the_file.info().extra_models[..]), (ChipModel::Mos6581, &[ChipModel::Mos8580][..]));
+}
+
+/// A tune whose init starts a sawtooth on each voice and leaves it sounding; voice 3 is
+/// an octave and a fifth over voice 1.
+fn three_voices() -> Vec<u8> {
+    let mut bytes = tune(0, None);
+    let mut init = vec![0xA9, 0x0F, 0x8D, 0x18, 0xD4];
+    for (voice, freq_hi) in [(0u8, 0x10u8), (1, 0x18), (2, 0x30)] {
+        let at = voice * 7;
+        init.extend_from_slice(&[0xA9, freq_hi, 0x8D, at + 1, 0xD4, 0xA9, 0xF0, 0x8D, at + 6, 0xD4, 0xA9, 0x21, 0x8D, at + 4, 0xD4]);
+    }
+    init.push(0x60);
+    bytes.truncate(0x7C);
+    let mut image = vec![0u8; 0x80];
+    image[..init.len()].copy_from_slice(&init);
+    image[0x70] = 0x60; // play: RTS
+    bytes[12..14].copy_from_slice(&0x1070u16.to_be_bytes());
+    bytes.extend_from_slice(&image);
+    bytes
+}
+
+fn rendered(stream: &mut TuneStream, samples: usize) -> Vec<f32> {
+    let mut out = vec![0.0; samples];
+    for block in out.chunks_mut(512) {
+        stream.render(block, &mut Vec::new()).unwrap();
+    }
+    out
+}
+
+fn power(samples: &[f32]) -> f64 {
+    let mean = samples.iter().map(|&s| s as f64).sum::<f64>() / samples.len() as f64;
+    samples.iter().map(|&s| (s as f64 - mean).powi(2)).sum::<f64>() / samples.len() as f64
+}
+
+#[test]
+fn muted_voices_are_left_out_of_the_sound() {
+    let open = |muted: u16| {
+        let mut stream = TuneStream::new(&three_voices(), None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+        stream.set_muted(muted);
+        let out = rendered(&mut stream, 24_000);
+        (power(&out[12_000..]), stream.osc3_env3())
+    };
+    let (all, (osc3, env3)) = open(0);
+    let (none, (osc3_muted, env3_muted)) = open(0b111);
+    let (one, _) = open(0b110);
+    assert!(all > 1e-4, "three sawtooths sound: {all}");
+    assert!(none < all * 1e-4, "all muted is silence: {none} of {all}");
+    assert!(one > all * 0.1 && one < all * 0.7, "one voice of three: {one} of {all}");
+    // A muted voice 3 still runs: its envelope is up and its oscillator at the same place.
+    assert_eq!(env3, 0xFF, "sustain level F");
+    assert_eq!((osc3_muted, env3_muted), (osc3, env3));
+    // Bits above the three voices are ignored, and unmuting brings the sound back.
+    let mut stream = TuneStream::new(&three_voices(), None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+    stream.set_muted(0xFF);
+    rendered(&mut stream, 12_000);
+    stream.set_muted(0);
+    let back = power(&rendered(&mut stream, 24_000)[12_000..]);
+    assert!(back > all * 0.9, "{back} of {all}");
+}
+
+#[test]
+fn speed_moves_the_tunes_code_and_leaves_the_chip_alone() {
+    let play_calls = |speed: Option<u32>| {
+        let mut stream = TuneStream::new(&tune(0, None), None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+        if let Some(percent) = speed {
+            stream.set_speed(percent);
+        }
+        let (mut out, mut frames) = (vec![0.0f32; 4 * STREAM_RATE as usize], Vec::new());
+        for block in out.chunks_mut(512) {
+            stream.render(block, &mut frames).unwrap();
+        }
+        (out, frames, stream.tune_seconds())
+    };
+    // Normal speed, asked for or not, is the stream as it was: the same samples.
+    let (plain, frames, seconds) = play_calls(None);
+    let (same, same_frames, _) = play_calls(Some(100));
+    assert!(plain.iter().zip(&same).all(|(a, b)| a.to_bits() == b.to_bits()));
+    assert_eq!((frames.len(), same_frames.len()), (201, 201), "50 calls a second and the run-ahead");
+    assert!((seconds - 4.0).abs() < 1e-6, "{seconds}");
+    // Four times the speed: four times the calls in the same sound, and four times the tune.
+    let (_, fast, seconds) = play_calls(Some(400));
+    assert!((800..=804).contains(&fast.len()), "{} play calls", fast.len());
+    assert!((seconds - 16.0).abs() < 1e-6, "{seconds}");
+    assert!(fast.windows(2).all(|pair| pair[1].cycle - pair[0].cycle == PAL_FRAME_CYCLES), "frames stay on the machine's clock");
+    // A third of the speed, and the limits.
+    let (_, slow, seconds) = play_calls(Some(30));
+    assert!((60..=62).contains(&slow.len()), "{} play calls", slow.len());
+    assert!((seconds - 1.2).abs() < 1e-6, "{seconds}");
+    let mut stream = TuneStream::new(&tune(0, None), None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+    for (asked, set) in [(0, 25), (25, 25), (100, 100), (800, 800), (5000, 800)] {
+        stream.set_speed(asked);
+        assert_eq!(stream.speed(), set);
+    }
+}
+
+#[test]
+fn a_speed_change_while_playing_never_moves_a_write_back() {
+    // The play routine's write lands once a frame; its cycle on the chip must only grow
+    // through any run of speed changes. Told from the counter value heard in voice 1's
+    // frequency: a write moved back would be clamped to now, never lost, so the check
+    // is on the count of calls against the tune time heard.
+    let mut stream = TuneStream::new(&tune(0, None), None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+    let (mut frames, mut last) = (Vec::new(), 0u64);
+    for (round, percent) in [100u32, 800, 25, 400, 30, 100, 800, 100].into_iter().cycle().take(64).enumerate() {
+        stream.set_speed(percent);
+        let before = frames.len();
+        stream.render(&mut [0.0; 2400], &mut frames).unwrap();
+        for frame in &frames[before..] {
+            assert!(frame.cycle >= last, "round {round}");
+            last = frame.cycle;
+        }
+    }
+    // Calls made are the tune time heard, at 50 a second, plus the run-ahead of at most
+    // a call and LOOKAHEAD at eight times. Tune time only grows.
+    let expected = stream.tune_seconds() * 50.0;
+    assert!((frames.len() as f64 - expected).abs() < 4.0, "{} calls, {expected:.1} expected", frames.len());
+    let mut stream = TuneStream::new(&tune(0, None), None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+    let mut heard = 0.0;
+    for percent in [100u32, 25, 800, 30, 800, 25, 100, 400].into_iter().cycle().take(400) {
+        stream.set_speed(percent);
+        stream.render(&mut [0.0; 128], &mut Vec::new()).unwrap();
+        assert!(stream.tune_seconds() >= heard, "{} after {heard}", stream.tune_seconds());
+        heard = stream.tune_seconds();
+    }
+}
+
+/// A tune for `chips` SIDs at $D400, $D420 and $DE00: init starts a sawtooth on voice 1
+/// of each, a fifth apart, and play writes its counter to voice 2's frequency on each.
+fn many_sids(magic: &[u8; 4], chips: usize) -> Vec<u8> {
+    let bases = [0xD400u16, 0xD420, 0xDE00];
+    let mut bytes = tune(0, None);
+    bytes.truncate(0x7C);
+    bytes[0..4].copy_from_slice(magic);
+    bytes[4..6].copy_from_slice(&4u16.to_be_bytes());
+    if chips > 1 {
+        bytes[0x7A] = 0x42;
+    }
+    if chips > 2 {
+        bytes[0x7B] = 0xE0;
+    }
+    let mut init = Vec::new();
+    for (index, base) in bases.iter().take(chips).enumerate() {
+        let at = |reg: u16| [(base + reg) as u8, ((base + reg) >> 8) as u8];
+        for (reg, val) in [(0x18u16, 0x0Fu8), (0x01, [0x10, 0x18, 0x24][index]), (0x06, 0xF0), (0x04, 0x21)] {
+            init.extend_from_slice(&[0xA9, val, 0x8D, at(reg)[0], at(reg)[1]]);
+        }
+    }
+    init.push(0x60);
+    let mut play = vec![0xE6, 0x20, 0xA5, 0x20];
+    for base in bases.iter().take(chips) {
+        play.extend_from_slice(&[0x8D, (base + 7) as u8, ((base + 7) >> 8) as u8]);
+    }
+    play.push(0x60);
+    let mut image = vec![0u8; 0xC0];
+    image[..init.len()].copy_from_slice(&init);
+    image[0x80..0x80 + play.len()].copy_from_slice(&play);
+    bytes[12..14].copy_from_slice(&0x1080u16.to_be_bytes());
+    bytes.extend_from_slice(&image);
+    bytes
+}
+
+#[test]
+fn each_sid_of_a_tune_gets_its_own_writes() {
+    use sid_player::Tune;
+    for chips in 1..=3usize {
+        let mut tune = Tune::load(&many_sids(b"PSID", chips), 0).unwrap();
+        let (mut first, mut others) = (Vec::new(), Vec::new());
+        for _ in 0..3 {
+            first.extend(tune.play_frame().unwrap());
+            others.extend(tune.take_extra_writes());
+        }
+        // The first chip's stream is one chip's whatever the file has: the host's
+        // volume, init's four writes, and one write a frame.
+        assert_eq!(first.len(), 1 + 4 + 3, "{chips} chips");
+        assert_eq!(first.iter().filter(|w| w.addr == 0x07).map(|w| w.val).collect::<Vec<_>>(), [1, 2, 3]);
+        for chip in 1..chips as u8 {
+            let own: Vec<_> = others.iter().filter(|(index, _)| *index == chip).map(|(_, w)| *w).collect();
+            assert_eq!(own.len(), 1 + 4 + 3, "chip {chip} of {chips}");
+            assert_eq!(own.iter().find(|w| w.addr == 0x01).unwrap().val, [0x18, 0x24][chip as usize - 1]);
+            assert!(own.windows(2).all(|pair| pair[0].cycle <= pair[1].cycle));
+            // Its frame writes sit in the same cycles as the first chip's, a store later.
+            let at = |writes: &[sid_core::trace::RegWrite]| writes.iter().filter(|w| w.addr == 0x07).map(|w| w.cycle).collect::<Vec<_>>();
+            assert!(at(&own).iter().zip(at(&first)).all(|(theirs, ours)| *theirs == ours + 4 * chip as u64), "{:?} {:?}", at(&own), at(&first));
+        }
+        assert!(others.iter().all(|(index, _)| (*index as usize) < chips));
+    }
+    // A file for one chip keeps the mirrors: $D420 is the chip at $D400.
+    let mut bytes = many_sids(b"PSID", 2);
+    bytes[0x7A] = 0;
+    let mut tune = Tune::load(&bytes, 0).unwrap();
+    assert_eq!(tune.play_frame().unwrap().len(), 1 + 8 + 2);
+    assert!(tune.take_extra_writes().is_empty());
+    // Not taken, they do not pile up.
+    let mut tune = Tune::load(&many_sids(b"PSID", 2), 0).unwrap();
+    for _ in 0..500 {
+        tune.play_frame().unwrap();
+    }
+    assert!(tune.take_extra_writes().len() <= 2);
+    // The RSID host does the same, its init running in machine time.
+    let mut bytes = many_sids(b"RSID", 3);
+    bytes[12..14].copy_from_slice(&0u16.to_be_bytes());
+    let mut tune = Tune::load(&bytes, 0).unwrap();
+    let first = tune.play_frame().unwrap();
+    let others = tune.take_extra_writes();
+    assert_eq!(first.len(), 1 + 4);
+    for chip in 1..=2u8 {
+        assert_eq!(others.iter().filter(|(index, _)| *index == chip).count(), 1 + 4, "{others:?}");
+    }
+}
+
+#[test]
+fn a_stream_plays_every_sid_of_the_tune() {
+    let sound = |chips: usize, muted: u16| {
+        let mut stream = TuneStream::new(&many_sids(b"PSID", chips), None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+        stream.set_muted(muted);
+        power(&rendered(&mut stream, 24_000)[12_000..])
+    };
+    let one = sound(1, 0);
+    assert!(one > 1e-4, "{one}");
+    // Chips playing different notes add in power, and the sum is scaled back to one
+    // chip's loudness: each then has a half or a third of it.
+    for chips in 2..=3usize {
+        let all = sound(chips, 0);
+        assert!((all / one - 1.0).abs() < 0.35, "{chips} chips: {all} against {one}");
+        let each: Vec<f64> = (0..chips).map(|chip| sound(chips, !(0b111u16 << (3 * chip)))).collect();
+        assert!((each[0] * chips as f64 / one - 1.0).abs() < 0.02, "the first chip alone, scaled: {} against {one}", each[0]);
+        assert!(each.iter().all(|&only| only > all * 0.15), "{each:?} of {all}");
+        // Roughly: the notes are a fifth apart and share partials, which add in level.
+        assert!((each.iter().sum::<f64>() / all - 1.0).abs() < 0.25, "{each:?} add up to {all}");
+        assert!(sound(chips, 0x1FF) < one * 1e-4);
+    }
+    // The frames carry every chip's registers: each chip's own note, and the counter.
+    let mut stream = TuneStream::new(&many_sids(b"PSID", 3), None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+    let mut frames = Vec::new();
+    stream.render(&mut [0.0; 4800], &mut frames).unwrap();
+    let last = frames.last().unwrap();
+    assert_eq!((last.regs[1], last.extra_regs[0][1], last.extra_regs[1][1]), (0x10, 0x18, 0x24));
+    assert_eq!((last.extra_regs[0][7], last.extra_regs[1][7]), (last.regs[7], last.regs[7]));
+    assert!(last.regs[7] >= 5);
+    let mut stream = TuneStream::new(&many_sids(b"PSID", 2), None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+    stream.render(&mut [0.0; 4800], &mut frames).unwrap();
+    assert_eq!(frames.last().unwrap().extra_regs[1], [0; 25]);
+    // Speed moves every chip's writes alike: the same sound as at normal speed, since
+    // this tune's notes are all set in init.
+    let mut stream = TuneStream::new(&many_sids(b"PSID", 2), None, ChipModel::Mos8580, STREAM_RATE).unwrap();
+    stream.set_speed(400);
+    let fast = power(&rendered(&mut stream, 24_000)[12_000..]);
+    assert!((fast / sound(2, 0) - 1.0).abs() < 0.05, "{fast}");
+}

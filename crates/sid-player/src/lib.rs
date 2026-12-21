@@ -47,6 +47,18 @@ fn cia_default_period(video: Video) -> u64 {
 const _: () = assert!(Video::Pal.cia_default_latch() == machine::CIA_DEFAULT_LATCH);
 /// `$D418` as the PSID environment leaves it before init: volume 15, no filter mode.
 pub const PSID_DEFAULT_VOLUME: u8 = 0x0F;
+
+/// What the sum of a tune's SID chips is scaled by: 1 for one chip, else 1/sqrt(chips),
+/// so that chips playing unrelated parts come out about as loud as one chip does.
+/// PROVISIONAL: a choice, not a measurement. A machine with two chips sends each to
+/// its own output, and there is no recording of one to compare with.
+pub const fn chip_mix_gain(chips: usize) -> f32 {
+    match chips {
+        0 | 1 => 1.0,
+        2 => 0.707_106_77,
+        _ => 0.577_350_26,
+    }
+}
 /// Cycle cap for one init call (unpackers can be slow, runaways must still stop).
 const INIT_CAP: u64 = 40_000_000;
 /// Cycle cap for one play call, as a multiple of the frame period.
@@ -126,6 +138,14 @@ impl Tune {
         }
     }
 
+    /// [PsidPlayer::take_extra_writes], for either host.
+    pub fn take_extra_writes(&mut self) -> Vec<(u8, RegWrite)> {
+        match self {
+            Tune::Psid(p) => p.take_extra_writes(),
+            Tune::Rsid(p) => p.take_extra_writes(),
+        }
+    }
+
     /// CPU cycles the tune's code ran in the last [Tune::play_frame]. PSID: the play
     /// call. RSID: every cycle of that video frame the CPU was not waiting for an
     /// interrupt, so a tune that plays from a main loop reads the whole frame.
@@ -172,6 +192,7 @@ impl PsidPlayer {
             return Err(format!("subsong {subsong} out of range (tune has {})", header.songs));
         }
         let mut bus = C64Bus::with_video(video);
+        bus.extra = machine::ExtraSids::new(header.extra_sids.iter().map(|chip| chip.0));
         bus.load(header.load_address, &bytes[header.data_offset..]);
         let init = header.init_address;
         let cia = header.cia_speed(subsong);
@@ -191,9 +212,13 @@ impl PsidPlayer {
         // never writes it (Galway's Parallax) is silent on a chip left at volume 0. The
         // SOASC recording of that file is audible, so the rig that made it does the same.
         mos6502::Bus::write(&mut player.bus, 0xD418, PSID_DEFAULT_VOLUME);
+        player.bus.extra.turn_on(PSID_DEFAULT_VOLUME);
         // Init: A = song (0-based). Its SID writes land at machine time 0.
         player.call(init, subsong as u8, INIT_CAP)?;
         for w in &mut player.bus.writes {
+            w.cycle = 0;
+        }
+        for (_, w) in &mut player.bus.extra.writes {
             w.cycle = 0;
         }
         player.bus.restart_time();
@@ -231,6 +256,7 @@ impl PsidPlayer {
         // Let the local chip's envelopes/oscillators run up to the frame boundary so
         // OSC3/ENV3 reads inside the play call see live values.
         self.bus.advance_sid_to(self.frame_start);
+        self.bus.extra.begin_frame();
         // Machine time inside the call = frame start + cycles consumed in the call.
         let cap = self.frame_cycles * PLAY_CAP_FRAMES;
         self.bus.time_offset = self.frame_start as i64 - self.cpu.cycles as i64;
@@ -248,6 +274,11 @@ impl PsidPlayer {
                 w.cycle = end - 1;
             }
         }
+        for (_, w) in &mut self.bus.extra.writes {
+            if w.cycle >= end {
+                w.cycle = end - 1;
+            }
+        }
         self.frame_start = end;
         // CIA-timed songs FOLLOW the latch live: players reprogram it during play
         // (multispeed, tempo ramps). Found on Wizball: the engine sets its rate from
@@ -260,6 +291,14 @@ impl PsidPlayer {
             }
         }
         Ok(out)
+    }
+
+    /// The writes to the tune's second and third SID since the last call, in order:
+    /// (chip, write), chip 1 the second SID. [PsidPlayer::play_frame] returns the first
+    /// chip's alone. Take them after every frame; left alone, all but the last frame's
+    /// are dropped.
+    pub fn take_extra_writes(&mut self) -> Vec<(u8, RegWrite)> {
+        self.bus.extra.take()
     }
 
     /// JSR-like call: fake return address to the sentinel, run until PC reaches it.

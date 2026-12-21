@@ -96,6 +96,10 @@ Non-obvious traps in the SID crates and the harness, with the symptom that revea
   in the die literature supports, rescore its tune under the current stick and model, and
   look for a tune that uses the same register in another way.
 
+- **A trace of a multi-SID tune cached before 2026-12-21 holds every chip's writes
+  folded onto one.** `psid_trace` now writes the first chip's alone. Delete such a
+  trace in `.soasc/harness/` before measuring with it; none is in the manifest today.
+
 - **A silent RSID tune is usually waiting, not broken.** It sits in a loop on a register
   the machine did not model: the time-of-day clock (Platform Hopping), `$D011` bit 7, a
   timer value. Sample `RsidPlayer::cpu_state()` after each frame and `peek` the bytes

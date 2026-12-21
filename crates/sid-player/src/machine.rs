@@ -16,6 +16,85 @@ use sid_core::Readback;
 /// half of it that a tune does not write still holds.
 pub const CIA_DEFAULT_LATCH: u16 = 0x4025;
 
+/// The second and third SID of a tune written for more than one. Their writes are kept
+/// apart from the first chip's, so that everything that reads a tune as one chip's
+/// register stream (the harness, the extraction) still gets exactly that.
+#[derive(Default)]
+pub(crate) struct ExtraSids {
+    /// Base address, a chip for register reads, and the machine time it has reached.
+    chips: Vec<(u16, Readback, u64)>,
+    /// (chip, write): chip 1 is the second SID.
+    pub(crate) writes: Vec<(u8, RegWrite)>,
+    /// Writes before this index are from before the last [ExtraSids::begin_frame].
+    mark: usize,
+}
+
+impl ExtraSids {
+    pub(crate) fn new(bases: impl Iterator<Item = u16>) -> Self {
+        ExtraSids { chips: bases.map(|base| (base, Readback::new(), 0)).collect(), writes: Vec::new(), mark: 0 }
+    }
+
+    /// Whether the tune has any.
+    #[inline]
+    pub(crate) fn any(&self) -> bool {
+        !self.chips.is_empty()
+    }
+
+    /// Which of them `addr` is in, if any: 32 bytes from each base.
+    fn at(&self, addr: u16) -> Option<usize> {
+        self.chips.iter().position(|chip| addr & 0xFFE0 == chip.0)
+    }
+
+    fn advance(chip: &mut (u16, Readback, u64), now: u64) {
+        chip.1.advance(now.saturating_sub(chip.2));
+        chip.2 = chip.2.max(now);
+    }
+
+    /// A write at machine time `now`; false when `addr` is none of these chips.
+    pub(crate) fn write(&mut self, now: u64, addr: u16, val: u8) -> bool {
+        let Some(index) = self.at(addr) else { return false };
+        let reg = (addr & 0x1F) as u8;
+        self.writes.push((index as u8 + 1, RegWrite { cycle: now, addr: reg, val }));
+        let chip = &mut self.chips[index];
+        Self::advance(chip, now);
+        chip.1.write(reg, val);
+        true
+    }
+
+    pub(crate) fn read(&mut self, now: u64, addr: u16) -> Option<u8> {
+        let index = self.at(addr)?;
+        let chip = &mut self.chips[index];
+        Self::advance(chip, now);
+        Some(chip.1.read((addr & 0x1F) as u8))
+    }
+
+    /// The volume a host turns on before init, on each chip.
+    pub(crate) fn turn_on(&mut self, volume: u8) {
+        for index in 0..self.chips.len() {
+            let base = self.chips[index].0;
+            self.write(0, base + 0x18, volume);
+        }
+    }
+
+    /// Before a frame's code runs. A caller that never takes the writes must not make
+    /// them pile up: those older than the frame before this one are dropped.
+    pub(crate) fn begin_frame(&mut self) {
+        self.writes.drain(..self.mark);
+        self.mark = self.writes.len();
+    }
+
+    pub(crate) fn take(&mut self) -> Vec<(u8, RegWrite)> {
+        self.mark = 0;
+        std::mem::take(&mut self.writes)
+    }
+
+    pub(crate) fn restart_time(&mut self) {
+        for chip in &mut self.chips {
+            chip.2 = 0;
+        }
+    }
+}
+
 pub struct C64Bus {
     ram: Box<[u8; 65536]>,
     /// Recorded SID writes (absolute machine-time cycles), drained per frame.
@@ -31,6 +110,7 @@ pub struct C64Bus {
     sid_cycle: u64,
     /// The machine: the raster's shape and the timer latch the KERNAL left.
     video: Video,
+    pub(crate) extra: ExtraSids,
 }
 
 impl C64Bus {
@@ -53,6 +133,7 @@ impl C64Bus {
             cia_latch: None,
             sid: Readback::new(),
             sid_cycle: 0,
+            extra: ExtraSids::default(),
         }
     }
 
@@ -73,6 +154,7 @@ impl C64Bus {
     pub fn restart_time(&mut self) {
         self.now = 0;
         self.sid_cycle = 0;
+        self.extra.restart_time();
     }
 
     /// Advance the local chip to machine time `t`.
@@ -90,6 +172,13 @@ impl Default for C64Bus {
 
 impl Bus for C64Bus {
     fn read(&mut self, addr: u16) -> u8 {
+        // Every access of every tune passes here: the check for the few tunes with more
+        // chips must cost the others nothing they can measure.
+        if addr >= 0xD400 && self.extra.any() {
+            if let Some(val) = self.extra.read(self.now, addr) {
+                return val;
+            }
+        }
         if (0xD400..0xD800).contains(&addr) {
             let reg = (addr & 0x1F) as u8;
             if reg == 0x1B || reg == 0x1C {
@@ -127,6 +216,9 @@ impl Bus for C64Bus {
     }
 
     fn write(&mut self, addr: u16, val: u8) {
+        if addr >= 0xD400 && self.extra.any() && self.extra.write(self.now, addr, val) {
+            return;
+        }
         match addr {
             0xD400..=0xD7FF => {
                 let reg = (addr & 0x1F) as u8;

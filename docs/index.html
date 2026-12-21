@@ -20,7 +20,7 @@
 <meta property="og:image:height" content="935">
 <meta property="og:image:alt" content="The player with a tune loaded: oscilloscope, piano roll of the three voices, and the filter state">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="style.css?v=20261220a">
+<link rel="stylesheet" href="style.css?v=20261221e">
 </head>
 <body>
 
@@ -84,6 +84,7 @@
         <div class="group">
           <label for="model">chip</label>
           <select id="model">
+            <option value="2">the file's chip</option>
             <option value="1">MOS 6581</option>
             <option value="0">MOS 8580</option>
           </select>
@@ -94,6 +95,17 @@
             <option value="0">as the file says</option>
             <option value="1">PAL</option>
             <option value="2">NTSC</option>
+          </select>
+        </div>
+        <div class="group">
+          <label for="speed">speed</label>
+          <select id="speed">
+            <option value="30">0.3x</option>
+            <option value="50">0.5x</option>
+            <option value="100" selected>1x</option>
+            <option value="200">2x</option>
+            <option value="400">4x</option>
+            <option value="800">8x</option>
           </select>
         </div>
         <div class="group vol">
@@ -109,11 +121,11 @@
       <canvas id="scope" width="800" height="110" role="img" aria-label="Oscilloscope of the output"></canvas>
 
       <canvas id="roll" width="800" height="260" role="img" aria-label="Piano roll of the three voices"></canvas>
-      <div class="voices" aria-hidden="true">
-        <div class="voice" data-v="0"><span class="n">V1</span><span class="note">---</span><span class="wave"></span></div>
-        <div class="voice" data-v="1"><span class="n">V2</span><span class="note">---</span><span class="wave"></span></div>
-        <div class="voice" data-v="2"><span class="n">V3</span><span class="note">---</span><span class="wave"></span></div>
-        <div class="voice" data-v="d"><span class="n">samples</span><span class="wave"></span></div>
+      <div class="voices">
+        <button class="voice" data-v="0" aria-pressed="false" aria-label="Mute voice 1" title="Mute voice 1 (key 1)"><span class="n">V1</span><span class="note">---</span><span class="wave"></span></button>
+        <button class="voice" data-v="1" aria-pressed="false" aria-label="Mute voice 2" title="Mute voice 2 (key 2)"><span class="n">V2</span><span class="note">---</span><span class="wave"></span></button>
+        <button class="voice" data-v="2" aria-pressed="false" aria-label="Mute voice 3" title="Mute voice 3 (key 3)"><span class="n">V3</span><span class="note">---</span><span class="wave"></span></button>
+        <div class="voice" data-v="d" aria-hidden="true"><span class="n">samples</span><span class="wave"></span></div>
       </div>
       <div class="filterline" id="filterline" aria-hidden="true">filter: off</div>
       </div>
@@ -126,6 +138,9 @@
       Fable 5.2, Kite Circuit by Codex with GPT-6. No other tunes are included. The
       <a href="https://www.hvsc.c64.org/">High Voltage SID Collection</a> has over 50,000.
       Space toggles playback and F toggles full screen. Changing the chip or the machine restarts the song.
+      Speed runs the tune's code faster or slower while the chip keeps its pitch, so
+      sampled sounds shift and some notes can misfire. Click a voice, or press its number, to mute it.
+      A tune for two or three SID chips gets a row of voices for each; on the roll the second chip is dashed and the third dotted.
     </p>
     <p class="hint">
       This is the command-line player compiled to WebAssembly, running on the audio thread.
@@ -243,13 +258,15 @@
       1,026 files were run for 20 seconds each: 408 tunes by five game composers from 1985
       to 1991, and 618 demo-scene files. 1,019 run without the CPU stopping. The other
       seven are BASIC programs. Only the tunes in the table above were compared with
-      recordings.
+      recordings. A later run of all 61,157 files in HVSC 85, 12 seconds each, left 589
+      BASIC programs and 12 other files that do not play.
     </p>
 
     <h3>Known gaps</h3>
     <ul>
       <li>6581 filter distortion. The model's cutoff now moves with the signal, as on the real chip, but its strength is fitted on few tunes, and the distortion at the filter's input is still the 8580's.</li>
-      <li>The unstable undocumented opcodes (ANE, LXA, SHA, SHX, SHY, TAS) stop the player. None of the 1,026 files used one.</li>
+      <li>The unstable undocumented opcodes (ANE, LXA, SHA, SHX, SHY, TAS) follow their published descriptions, which hold for the ways tunes use them. Where real chips differ from each other, the player picks one behaviour.</li>
+      <li>Files written for two or three SID chips are played with all of them, summed to one channel at a level that is a choice, not a measurement. The filter line and the sample lane show the first chip only.</li>
       <li>Tunes written in BASIC are not supported.</li>
       <li>NTSC tunes run on the NTSC clock and frame rate, but this has not been checked against a recording of an NTSC machine.</li>
     </ul>
@@ -278,7 +295,7 @@ const file = readFileSync(process.argv[2]);
 new Uint8Array(sid.memory.buffer, sid.web_in_ptr(), file.length).set(file);
 const rate = 48000;
 const song = -1;      // 0-based; -1 picks the tune's own start song
-const model = 1;      // 1 = MOS 6581, 0 = MOS 8580
+const model = 2;      // 2 = the chip the file names, 1 = MOS 6581, 0 = MOS 8580
 const clock = 0;      // 0 = the machine the file names, 1 = PAL, 2 = NTSC
 if (!sid.web_load(file.length, song, model, rate, clock)) throw new Error(text());
 const [name, author, released, songs, selected, host, playHz] = text().split('\n');
@@ -310,11 +327,17 @@ writeFileSync('out.f32', new Uint8Array(pcm.buffer));</code></pre>
           <tr><td><code>web_out_ptr()</code></td><td>the rendered samples, 32-bit float, mono</td></tr>
           <tr><td><code>web_text_ptr()</code>, <code>web_text_len()</code></td><td>UTF-8 text: tune details after a successful load, otherwise the error</td></tr>
           <tr><td><code>web_frames_ptr()</code>, <code>web_frames_take()</code></td><td>register snapshots for display, described below</td></tr>
+          <tr><td><code>web_extra_frames_ptr()</code></td><td>for a tune with more than one chip: 50 bytes per snapshot, the second chip's 25 registers and then the third's</td></tr>
+          <tr><td><code>web_set_muted(voices)</code></td><td>leave voices out of the mix: bit 0 is voice 1, a set bit is muted; bits 3 to 8 are the voices of a second and third chip</td></tr>
+          <tr><td><code>web_set_speed(percent)</code></td><td>run the tune's code at this speed, 25 to 800, 100 is normal; the chip's pitch does not change</td></tr>
+          <tr><td><code>web_tune_seconds()</code></td><td>seconds of the tune heard so far, a float; differs from the time rendered once the speed has been changed</td></tr>
+          <tr><td><code>web_osc3_env3()</code></td><td>voice 3's oscillator in the low byte and its envelope in the next, after the last rendered sample</td></tr>
         </tbody>
       </table>
     </div>
     <ul>
-      <li>After a successful <code>web_load</code> the text is eight lines: name, author, released, number of songs, selected song (0-based), host (<code>psid</code> or <code>rsid</code>), play rate in Hz, chip clock in Hz (985248 on PAL, 1022727 on NTSC).</li>
+      <li>After a successful <code>web_load</code> the text is ten lines: name, author, released, number of songs, selected song (0-based), host (<code>psid</code> or <code>rsid</code>), play rate in Hz, chip clock in Hz (985248 on PAL, 1022727 on NTSC), the first chip's model (<code>6581</code> or <code>8580</code>), and the number of SID chips the file is written for; all of them are played, summed to mono. Later versions may add lines at the end.</li>
+      <li>A load resets muting and speed. Set them again after each <code>web_load</code>.</li>
       <li>Sample rates from 8,000 to 192,000 Hz are accepted.</li>
       <li>Samples can exceed the range -1 to 1, because the chip's resonant filter can. Scale them down or clamp them before converting to integers.</li>
       <li>To change song, chip model or machine, call <code>web_load</code> again with the file still in the input buffer.</li>
@@ -333,7 +356,7 @@ writeFileSync('out.f32', new Uint8Array(pcm.buffer));</code></pre>
       <table>
         <thead><tr><th>Offset</th><th>Size</th><th>Content</th></tr></thead>
         <tbody>
-          <tr><td class="num">0</td><td class="num">8</td><td>chip cycle the call started at, little-endian; divide by 985,248 for seconds</td></tr>
+          <tr><td class="num">0</td><td class="num">8</td><td>chip cycle the call started at, little-endian; divide by the chip clock for seconds of the tune</td></tr>
           <tr><td class="num">8</td><td class="num">25</td><td>SID registers $D400 to $D418 after the call</td></tr>
           <tr><td class="num">33</td><td class="num">2</td><td>number of volume changes during the call, little-endian</td></tr>
           <tr><td class="num">35</td><td class="num">1</td><td>lowest volume value during the call</td></tr>
@@ -394,6 +417,6 @@ node scripts/serve.mjs                      # http://127.0.0.1:8000/</code></pre
   </div>
 </footer>
 
-<script src="player.js?v=20261220a" type="module"></script>
+<script src="player.js?v=20261221e" type="module"></script>
 </body>
 </html>

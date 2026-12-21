@@ -15,7 +15,7 @@ implementation from scratch, never an existing player. Timing traps are in
 | PSID host         | `src/lib.rs` (`PsidPlayer`), `src/machine.rs` | flat 64 KB machine, SID trap bus, frame/CIA scheduler                    |
 | RSID host         | `src/rsid.rs` (`RsidPlayer`)                  | enough of a C64 to run tunes that install their own interrupt handlers   |
 | host choice       | `src/lib.rs` (`Tune`)                         | the RSID host for an RSID file or a play address of 0, else the PSID host |
-| real-time pull    | `src/stream.rs` (`TuneStream`)                | samples on demand, for `sidterm`, the site and the synth. The tune's code runs up to `LOOKAHEAD` ahead of the sound, so `Frame::regs` is ahead too; `envelopes` is the chip at the last sample rendered |
+| real-time pull    | `src/stream.rs` (`TuneStream`)                | samples on demand, for `sidterm`, the site and the synth. The tune's code runs up to `LOOKAHEAD` ahead of the sound, so `Frame::regs` is ahead too; `envelopes` is the chip at the last sample rendered. Muting, speed and multi-SID: "The stream and the browser ABI" and "Tunes for two or three SIDs" |
 | display decoding  | `src/view.rs`                                 | registers to notes, waveforms, filter state                              |
 | instruments       | `src/patch.rs`, `src/extract.rs`              | `.sidpatch` programs, `PatchSynth`, `extract` and `Extractor`            |
 | notes             | `src/song.rs`, `Extractor::finish_song`       | a tune as notes with time, voice, pitch and patch; see [plan-song-export.md](plan-song-export.md) |
@@ -135,6 +135,62 @@ handler, a main loop or a BRK (Blood'n Guts, Jump, Prob2), a call into the KERNA
 undiagnosed. The list is in [findings-measurements.md](findings-measurements.md), "PSID
 bank, raster high bit, SHA/SHX/SHY/TAS". Judged not worth a fix each (2026-12-20):
 working around a rip's wrong entry point would change how every PSID is driven.
+
+## The stream and the browser ABI
+
+`TuneStream` (`src/stream.rs`) is what plays in real time; `crates/sid-web/src/lib.rs`
+exports it as `web_*`, and its module doc is the reference for each export. Added
+2026-12-21 for a host page other than this repo's site:
+
+- The header's chip (`Psid::model`) and SID count (`Psid::sids`). `web_load` takes model
+  2 for "as the file says" and reports the first chip's model and the count as fields
+  nine and ten. `TuneStream::with_models` takes `None` for the header's choice.
+- `set_muted`: a muted voice still runs, modulates its neighbour and feeds OSC3 and ENV3.
+- `osc3_env3`: the chip at the last sample rendered, behind `Frame::regs`.
+- `set_speed`: the tune's code runs faster or slower than the chip, with nothing
+  resampled. Machine cycles are mapped to chip cycles in stretches, one per speed set
+  (`Stretch`, `chip_cycle`); `tune_seconds` maps the sound's position back. Pitch and
+  envelope rates stay, notes get shorter or longer. Away from 100 %: volume-register
+  samples change pitch, cycle-exact envelope tricks (hard restarts) can misfire, and the
+  tune's own OSC3 and ENV3 reads follow machine time, not the chip heard. Never move the
+  chip's clock to change speed: that changes pitch and the filter.
+- At 100 % the mapping is the identity and the samples are bit-identical to a stream
+  that never had its speed set (tested).
+- Measured 2026-12-21 in Node, 128-sample blocks at 48 kHz (budget 2.67 ms): Platform
+  Hopping, a heavy RSID, takes 0.14 ms a block at 100 % and 0.43 ms at 800 %, worst
+  block 0.83 ms.
+- Always add `web_load` text fields at the end, and never change `FRAME_BYTES`: the
+  site's script and worklet, and pages outside this repo, read both by position.
+
+## Tunes for two or three SIDs
+
+364 files of HVSC 85 name a second or third chip in the header (`Psid::extra_sids`:
+address and model of each). Since 2026-12-21:
+
+- Both hosts send a write to the chip whose 32 bytes it falls in (`machine::ExtraSids`).
+  The first chip keeps every other address in `$D400-$D7FF`, mirrors included.
+- `play_frame` returns the first chip's writes only, as it always did. The others' come
+  from `take_extra_writes`, tagged with the chip. So the harness, `psid_trace`, the
+  `.regstream` format, the extraction and the song export see one chip's stream: of such
+  a tune they read the first chip and nothing else. Before, they read every chip's
+  writes folded onto one, which was no chip's stream. Never merge the lists.
+- `TuneStream` and `sid2wav` render a chip model for each and sum them, scaled by
+  `chip_mix_gain` (1/sqrt(chips), PROVISIONAL: a machine with two chips has an output
+  for each, and no recording of one is in the manifest). `Frame::regs`, `envelopes` and
+  `osc3_env3` are the first chip's. `set_muted` takes three bits a chip.
+- Each extra chip has its own `Readback` for register reads, and gets the host's
+  volume write as the first does.
+- `C64Bus::read` and `write` are passed by every access of every PSID tune. The check
+  for extra chips there is one comparison and a flag (`ExtraSids::any`); measured
+  2026-12-21 on Commando, 30 minutes of tune: 512 to 518 ms before, 524 to 528 ms after.
+  Never put more than that in front of the single-chip path.
+- Checked 2026-12-21: all 364 such files of HVSC 85 render 12 s through `sid2wav`
+  with no error and none silent.
+- `Frame::extra_regs` has the other chips' registers; `web_extra_frames_ptr` exports
+  them beside the 37-byte frames, which are unchanged. The site draws all chips on one
+  roll: the second dashed, the third dotted, cut in tune time.
+- Not done: `sidterm` draws the first chip only; the site's filter line and sample lane
+  too; stereo; extraction of the other chips' instruments.
 
 ## PAL and NTSC
 

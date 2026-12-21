@@ -1030,3 +1030,27 @@ Still failing, BASIC aside: 10 with an error and 2 silent.
 now runs past its TAS and stops at a JAM, its stack pointer falling frame by frame. HBFS
 waits in a loop that compares two reads of CIA 1 timer A nine cycles apart and never
 matches with the default latch: undiagnosed.
+
+## Stream options and multi-SID playback (2026-12-21)
+
+A player change; no chip parameter moved and no harness ratio is affected (the traces of
+the manifest's tunes are single-chip and unchanged).
+
+Speed (`TuneStream::set_speed`), per 128-sample block at 48 kHz in Node, budget 2.67 ms:
+
+| Tune                          | 100 %   | 800 %   | Worst block at 800 % |
+|-------------------------------|---------|---------|----------------------|
+| Clean Room (PSID)             | 0.08 ms | 0.09 ms | 0.17 ms              |
+| Platform Hopping (heavy RSID) | 0.14 ms | 0.43 ms | 0.83 ms              |
+
+At 100 % the samples are bit-identical to a stream whose speed was never set.
+
+Multi-SID: 364 files of HVSC 85 name a second chip in the header, 27 of them a third.
+All 364 render 12 s through `sid2wav` with every chip, no error and none silent. Peak
+before normalisation, summed at `chip_mix_gain`: median 1.00, 90th percentile 1.59,
+highest 3.37 (Eviltwin). The first chip's stream is now that chip's alone: Honey Pie has
+6,426 writes in 20 s where the folded stream had 10,696, Acid Storm 24,071 where it had
+72,193. A two-chip file's worst block in Node: 1.4 ms.
+
+Cost to single-chip tunes of the check in the PSID bus: Commando, 30 minutes of tune
+through `psid_trace`, 512 to 518 ms before and 524 to 528 ms after (best three of eight).

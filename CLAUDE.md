@@ -27,7 +27,7 @@ which owns its own plan.
 | `crates/sid-core/examples/` | `render_trace` (trace to WAV), `soasc_compare` (the metric harness), `gen_fixtures`                      |
 | `crates/sid-core/tools/`    | `gen_resample_tables.py`, the generator for `src/resample_tables.rs`                                     |
 | `crates/mos6502/`           | the CPU core. `testdata/` is fetched GPL-3.0 test data, gitignored                                       |
-| `crates/sid-player/`        | `psid.rs` (loader), `machine.rs` (flat 64 KB machine), `rsid.rs` (RSID host), `song.rs` (a tune as notes: time, voice, pitch and instrument of each), `midi.rs` (a song as a Standard MIDI File), `recon.rs` (a song replayed and compared with the tune's own registers; the tune's volume-register samples on their own), `patch.rs` + `extract.rs` (instrument patches, each a register program read from a note's gate-on to the end of its release, with the envelope cut that ends it: `extract` in one call, `Extractor` in steps for a caller that must keep drawing; PSID or RSID host as `Tune` picks it), `stream.rs` (`TuneStream`: pull samples in real time; used by `sidterm` and `sid-web`), `view.rs` (registers decoded to notes, waveforms, filter state for display), `src/bin/sid2wav.rs`, `src/bin/sidterm.rs` (terminal player), examples (`psid_trace` is the harness's trace generator; `compose` writes the original demo tune `clean_room.sid` with its own assembled 6502 player) |
+| `crates/sid-player/`        | `psid.rs` (loader), `machine.rs` (flat 64 KB machine), `rsid.rs` (RSID host), `song.rs` (a tune as notes: time, voice, pitch and instrument of each), `midi.rs` (a song as a Standard MIDI File), `recon.rs` (a song replayed and compared with the tune's own registers; the tune's volume-register samples on their own), `patch.rs` + `extract.rs` (instrument patches, each a register program read from a note's gate-on to the end of its release, with the envelope cut that ends it: `extract` in one call, `Extractor` in steps for a caller that must keep drawing; PSID or RSID host as `Tune` picks it), `stream.rs` (`TuneStream`: pull samples in real time, with voice muting, the tune's speed, and every chip of a tune written for two or three; used by `sidterm` and `sid-web`), `view.rs` (registers decoded to notes, waveforms, filter state for display), `src/bin/sid2wav.rs`, `src/bin/sidterm.rs` (terminal player), examples (`psid_trace` is the harness's trace generator; `compose` writes the original demo tune `clean_room.sid` with its own assembled 6502 player) |
 | `crates/sid-instrument/`    | a playable instrument over `sid-core`: notes, voice allocation, `Patch` (with vibrato, pulse-width sweep and arpeggio stepped 50 times a second, or an optional `Program`: a fixed-size per-note register program that takes their place, with a pitch table, its own tick speed, its own gate length and an envelope cut), ring modulation and hard sync with a pitch sweep, tied notes, note timing past the envelope's rate-counter delay (`set_tight`), pitch bend, register scheduling into a `SidRunner`. No allocation after construction. The engine of the VST3 plugin in `undead-sid-synth`; `examples/render_chord.rs` renders a scripted phrase |
 | `crates/sid-web/`           | the browser ABI (`web_*` exports) over `sid-player` + `sid-core`, built to `docs/sid_web.wasm`            |
 | `docs/`                     | the static showcase site: `index.html`, `style.css`, `player.js` (UI), `sid-worklet.js` (audio thread), `sid_web.wasm` (committed build product), `logo.svg`, `player.png` (README screenshot and link-preview image), `tunes/` (the two original demo tunes) |
@@ -103,6 +103,9 @@ Technical rules.
 - The `ev_*` wasm ABI (`crates/sid-core/src/wasm_abi.rs`) and the snapshot format (`snap.rs`,
   `SidRunner::snapshot`/`restore`) are contracts with external consumers. Never change either
   without telling the user.
+- The `web_*` ABI (`crates/sid-web/src/lib.rs`) is used by pages outside this repo too.
+  Only ever add to it: new exports, new text fields at the end. Never change what an
+  existing export or field means without telling the user.
 - Faithful means inside the variance envelope of real chips, per revision, not bit-exact to
   any emulator. The digital core is the exception: bit-exact to the die-documented logic.
 - Never change `Cfg::soasc()` or the harness defaults casually. Every recorded ratio in the
@@ -128,6 +131,9 @@ Technical rules.
   restored with `stty`. Never add an audio or terminal crate for it without the user.
 - Register decoding for display lives in `crates/sid-player/src/view.rs`. The site's `player.js`
   still has its own copy; change both, or move the site onto the Rust one.
+- A tune for two or three SID chips: `play_frame` returns the first chip's writes and
+  `take_extra_writes` the others'. Never merge them into one stream: the harness, the
+  trace format and the extraction each read one chip.
 - Never bundle third-party tunes with the site. It plays files the visitor supplies. The
   exception is `docs/tunes/`: original tunes written for this project (`clean_room.sid` is
   the output of the `compose` example; copy it there again after changing the example).

@@ -187,13 +187,13 @@ impl SidRunner {
         self.sid.set_noise_floor(peak);
     }
 
-    /// Leave voices out of the mix ([Sid::set_muted]). Takes effect at the next cycle
-    /// clocked, and survives [Self::restore].
     /// [Sid::clear_envelopes], at the cycle the runner has reached.
     pub fn clear_envelopes(&mut self) {
         self.sid.clear_envelopes();
     }
 
+    /// Leave voices out of the mix ([Sid::set_muted]). Takes effect at the next cycle
+    /// clocked, and survives [Self::restore].
     pub fn set_muted(&mut self, voices: u8) {
         self.muted = voices;
         self.sid.set_muted(voices);

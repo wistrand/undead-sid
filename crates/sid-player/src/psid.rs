@@ -2,6 +2,8 @@
 //! [Psid::parse_any] reads either; [Psid::parse] rejects what the PSID subset cannot host
 //! (RSID, play address 0: those go to rsid.rs).
 
+use sid_core::ChipModel;
+
 /// The machine a tune was written for: it sets the chip's clock and the frame length.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Video {
@@ -86,6 +88,22 @@ pub struct Psid {
     /// The machine the header names (v2 and later, flag bits 2 and 3). NTSC only when the
     /// header says NTSC alone: unknown and "either" are PAL, as are v1 files.
     pub video: Video,
+    /// The chip the header asks for (v2 and later, flag bits 4 and 5). `None` when it
+    /// says unknown or either, and for v1 files.
+    pub model: Option<ChipModel>,
+    /// How many SID chips the file is written for: 1, 2 (v3) or 3 (v4).
+    pub sids: u32,
+    /// The second and third chip: where each sits (`$D420` to `$D7E0`, `$DE00` to
+    /// `$DFE0`) and the model the header asks for it (flag bits 6 and 7, 8 and 9), `None`
+    /// for "as the first".
+    pub extra_sids: Vec<(u16, Option<ChipModel>)>,
+}
+
+/// Whether a header's second or third SID address byte names one: even, and in
+/// `$42..=$7E` (`$D420` to `$D7E0`) or `$E0..=$FE` (`$DE00` to `$DFE0`), as the SID file
+/// format has it.
+fn sid_address(byte: u8) -> bool {
+    byte & 1 == 0 && ((0x42..=0x7E).contains(&byte) || (0xE0..=0xFE).contains(&byte))
 }
 
 impl Psid {
@@ -129,6 +147,29 @@ impl Psid {
         let basic = rsid && bytes.len() >= 0x78 && u16be(0x76) & 0x02 != 0;
         let ntsc_only = version >= 2 && bytes.len() >= 0x78 && (u16be(0x76) >> 2) & 0x03 == 0x02;
         let video = if ntsc_only { Video::Ntsc } else { Video::Pal };
+        let model = match if version >= 2 && bytes.len() >= 0x78 { (u16be(0x76) >> 4) & 0x03 } else { 0 } {
+            1 => Some(ChipModel::Mos6581),
+            2 => Some(ChipModel::Mos8580),
+            _ => None,
+        };
+        let second = version >= 3 && bytes.len() >= 0x7C && sid_address(bytes[0x7A]);
+        let third = version >= 4 && bytes.len() >= 0x7C && sid_address(bytes[0x7B]) && bytes[0x7B] != bytes[0x7A];
+        let sids = 1 + second as u32 + third as u32;
+        let chip = |byte: u8, shift: u32| {
+            let model = match (u16be(0x76) >> shift) & 0x03 {
+                1 => Some(ChipModel::Mos6581),
+                2 => Some(ChipModel::Mos8580),
+                _ => None,
+            };
+            (0xD000 | (byte as u16) << 4, model)
+        };
+        let mut extra_sids = Vec::new();
+        if second {
+            extra_sids.push(chip(bytes[0x7A], 6));
+        }
+        if third {
+            extra_sids.push(chip(bytes[0x7B], 8));
+        }
         let mut data_offset = header_data_offset;
         if data_offset >= bytes.len() {
             return Err("data offset beyond end of file".into());
@@ -164,6 +205,9 @@ impl Psid {
             rsid,
             basic,
             video,
+            model,
+            sids,
+            extra_sids,
         })
     }
 
@@ -218,6 +262,46 @@ mod tests {
             let hz = video.clock_hz() as f64 / (video.cia_default_latch() as f64 + 1.0);
             assert!((hz - 60.0).abs() < 0.01, "{} {hz}", video.name());
         }
+    }
+
+    #[test]
+    fn the_header_names_the_chip_and_counts_the_chips() {
+        // Flag bits 4 and 5: 0 unknown, 1 6581, 2 8580, 3 either.
+        for (bits, model) in [(0u16, None), (1, Some(ChipModel::Mos6581)), (2, Some(ChipModel::Mos8580)), (3, None)] {
+            let mut b = header(b"PSID", 0x1000, 0x1000, 0x1003, 1, 0, &[0xEA]);
+            b[0x76..0x78].copy_from_slice(&(bits << 4).to_be_bytes());
+            assert_eq!(Psid::parse(&b).unwrap().model, model, "flag bits {bits}");
+            // A v1 file has no flags, whatever the bytes there say.
+            b[4..6].copy_from_slice(&1u16.to_be_bytes());
+            assert_eq!(Psid::parse(&b).unwrap().model, None);
+        }
+        // (version, second address, third address) -> chips.
+        for (version, second, third, sids) in [
+            (2u16, 0x42u8, 0x44u8, 1), // v2 has no such fields
+            (3, 0x00, 0x00, 1),
+            (3, 0x42, 0x44, 2), // the third is a v4 field
+            (3, 0x43, 0x00, 1), // odd
+            (3, 0x40, 0x00, 1), // $D400 itself
+            (3, 0x80, 0x00, 1), // $D800: the colour RAM
+            (3, 0xE0, 0x00, 2),
+            (4, 0x42, 0x44, 3),
+            (4, 0x42, 0x42, 2), // the same address twice
+            (4, 0x00, 0x50, 2),
+            (4, 0x7E, 0xFE, 3),
+        ] {
+            let mut b = header(b"PSID", 0x1000, 0x1000, 0x1003, 1, 0, &[0xEA]);
+            b[4..6].copy_from_slice(&version.to_be_bytes());
+            (b[0x7A], b[0x7B]) = (second, third);
+            assert_eq!(Psid::parse(&b).unwrap().sids, sids, "v{version} {second:02X} {third:02X}");
+        }
+        // Where the other chips sit, and their models: 6581, then "as the first".
+        let mut b = header(b"PSID", 0x1000, 0x1000, 0x1003, 1, 0, &[0xEA]);
+        b[4..6].copy_from_slice(&4u16.to_be_bytes());
+        (b[0x7A], b[0x7B]) = (0x42, 0xE0);
+        b[0x76..0x78].copy_from_slice(&(0x02u16 << 4 | 0x01 << 6).to_be_bytes());
+        let head = Psid::parse(&b).unwrap();
+        assert_eq!(head.model, Some(ChipModel::Mos8580));
+        assert_eq!(head.extra_sids, [(0xD420, Some(ChipModel::Mos6581)), (0xDE00, None)]);
     }
 
     #[test]

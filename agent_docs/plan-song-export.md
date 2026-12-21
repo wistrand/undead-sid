@@ -883,6 +883,11 @@ has another cause.
 
 ## Known limits, stated up front
 
+- A tune written for two or three SID chips (364 files of HVSC 85) is extracted and
+  exported from its first chip alone: three voices, and the parts the other chips play
+  are missing. Until 2026-12-21 every chip's writes were folded onto one, which gave
+  notes and instruments of no chip. Open: an export with a set of voices per chip, and
+  what the plugin plays it on.
 - A vibrato that the player does not restart with the note is replayed from the
   note-on, so it can be out of phase with the tune by up to its depth (Hawkeye).
 - A tied note changes the pitch movement only. If the tune changed waveform, pulse or

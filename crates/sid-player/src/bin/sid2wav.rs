@@ -145,6 +145,8 @@ fn run(a: &Args) -> Result<(), String> {
 
     let target = (a.secs * clock as f64).round() as u64;
     let mut writes = Vec::new();
+    // A tune for two or three SID chips: the others' writes, a list for each.
+    let mut extra: Vec<Vec<trace::RegWrite>> = vec![Vec::new(); head.extra_sids.len()];
     let mut frames = 0u64;
     let mut faulted = false;
     // Loop on machine time, not a frame count: CIA-timed songs retune their rate live.
@@ -152,6 +154,9 @@ fn run(a: &Args) -> Result<(), String> {
         match player.play_frame() {
             Ok(w) => {
                 writes.extend(w);
+                for (chip, w) in player.take_extra_writes() {
+                    extra[chip as usize - 1].push(w);
+                }
                 frames += 1;
             }
             // A player that runs away or faults still yields the audio up to that point.
@@ -174,6 +179,19 @@ fn run(a: &Args) -> Result<(), String> {
         cycles = cycles.max(target);
     }
     let mut samples = trace::render_clocked(a.model, &writes, cycles, a.rate, a.hiss, clock);
+    if !extra.is_empty() {
+        eprintln!("{} SID chips, summed to one channel", 1 + extra.len());
+        let gain = sid_player::chip_mix_gain(1 + extra.len());
+        for writes in &extra {
+            let other = trace::render_clocked(a.model, writes, cycles, a.rate, a.hiss, clock);
+            for (sum, sample) in samples.iter_mut().zip(&other) {
+                *sum += *sample;
+            }
+        }
+        for sum in &mut samples {
+            *sum *= gain;
+        }
+    }
     if a.c64 {
         OutputPath::c64(a.rate as f64).process_buf(&mut samples);
     }

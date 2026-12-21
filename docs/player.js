@@ -4,16 +4,24 @@ const $ = (id) => document.getElementById(id);
 const el = {
   player: $('player'), file: $('file'), title: $('title'), by: $('by'), tags: $('tags'),
   play: $('playBtn'), prev: $('prevBtn'), next: $('nextBtn'), song: $('song'),
-  model: $('model'), clock: $('clock'), vol: $('vol'), time: $('time'), scope: $('scope'), roll: $('roll'),
+  model: $('model'), clock: $('clock'), speed: $('speed'), vol: $('vol'), time: $('time'), scope: $('scope'), roll: $('roll'),
   filter: $('filterline'), status: $('status'), viz: $('viz'), fs: $('fsBtn'), fsTitle: $('fsTitle'),
 };
-const voices = [...document.querySelectorAll('.voice')].map((v) => ({
-  row: v, note: v.querySelector('.note'), wave: v.querySelector('.wave'),
-}));
+// The voice rows: three in the page, three more for each further SID chip of a tune
+// (setChips). voices[v] is voice v of the tune: 0 to 2 the first chip, 3 to 5 the second.
+const voiceRow = (v) => ({ row: v, note: v.querySelector('.note'), wave: v.querySelector('.wave') });
+let voices = [...document.querySelectorAll('button.voice')].map(voiceRow);
+let chips = 1;
+let muted = 0;   // bit 0 is voice 1; kept across tunes
+// How the roll tells the chips apart: the first draws solid, the second in dashes, the
+// third in dots. Seconds of tune per dash, and the part of it drawn.
+const CHIP_DASH = [null, [0.16, 0.6], [0.08, 0.3]];
+const CHIP_MARK = ['', ' ╌', ' ┈'];
 
 // Changed whenever player.js, sid-worklet.js or sid_web.wasm change together, so a browser
 // or a host that caches them never pairs a new script with an old worklet or wasm.
-const BUILD = '20261220a';
+const BUILD = '20261221e';
+const EXTRA_BYTES = 50;      // a second and third chip's registers per frame, from the wasm
 const PAL_CLOCK = 985248;
 let chipClock = PAL_CLOCK;   // chip cycles per second of the loaded tune's machine (the wasm reports it)
 const FRAME_BYTES = 37;      // per-frame record from the wasm; layout in crates/sid-web/src/lib.rs
@@ -40,7 +48,8 @@ let now = 0;
 // Tune time against the audio clock: at audio-clock time `at`, `seconds` of the tune had
 // been handed to the output. The roll's "now" is read off this every frame, so it scrolls smoothly
 // instead of stepping when a message arrives.
-let clock = { seconds: 0, at: 0 };
+// rate is the tune's speed, 1 normally: tune seconds per second of sound.
+let clock = { seconds: 0, at: 0, rate: 1 };
 let raf = 0;   // the pending animation frame, 0 when none
 
 // How long rendered audio takes to the speakers, in seconds. Firefox is never asked: reading
@@ -62,7 +71,7 @@ function outputDelay() {
 // later, so the display is held back by that much.
 function heardNow() {
   const running = playing ? ctx.currentTime - clock.at : 0;
-  return Math.max(0, clock.seconds + running - outputDelay());
+  return Math.max(0, clock.seconds + (running - outputDelay()) * clock.rate);
 }
 
 function setStatus(text) { el.status.textContent = text || ''; el.status.title = text || ''; }
@@ -92,6 +101,9 @@ function audio() {
     gain.connect(analyser);
     analyser.connect(ctx.destination);
     node.port.onmessage = (e) => onWorklet(e.data);
+    // Set before the first tune was opened: the worklet did not exist yet.
+    node.port.postMessage({ type: 'speed', percent: Number(el.speed.value) });
+    node.port.postMessage({ type: 'muted', voices: muted });
     await new Promise((resolve) => {
       const first = (e) => { if (e.data.type === 'ready') { node.port.removeEventListener('message', first); resolve(); } };
       node.port.addEventListener('message', first);
@@ -125,32 +137,37 @@ function onWorklet(m) {
       updateButtons();
       return;
     }
-    const [name, author, released, count, sel, host, hz, clockHz] = m.text.split('\n');
+    const [name, author, released, count, sel, host, hz, clockHz, chip, chipCount] = m.text.split('\n');
     songs = Number(count); song = Number(sel);
     chipClock = Number(clockHz) || PAL_CLOCK;
     el.title.textContent = name || fileName;
     el.title.title = el.title.textContent;
     el.fsTitle.textContent = [el.title.textContent, author].filter(Boolean).join(' · ');
     el.by.textContent = [author, released].filter(Boolean).join(' · ');
-    el.tags.replaceChildren(...[host.toUpperCase() + ' host', hz + ' Hz play rate', chipClock === PAL_CLOCK ? 'PAL' : 'NTSC', el.model.selectedOptions[0].textContent]
+    el.tags.replaceChildren(...[host.toUpperCase() + ' host', hz + ' Hz play rate', chipClock === PAL_CLOCK ? 'PAL' : 'NTSC', 'MOS ' + chip]
       .map((t) => Object.assign(document.createElement('span'), { className: 'tag', textContent: t })));
     el.song.textContent = (song + 1) + '/' + songs;
     el.time.textContent = '0:00';
     roll = []; now = 0;
-    clock = { seconds: 0, at: ctx.currentTime };
+    clock = { seconds: 0, at: ctx.currentTime, rate: Number(el.speed.value) / 100 };
     setPlaying(true);
     updateButtons();
+    // A file for two or three chips: all are played, summed to one channel.
+    setChips(Number(chipCount) || 1);
+    if (chips > 1) setStatus('This file is written for ' + chips + ' SID chips, played together. On the roll the second is dashed' + (chips > 2 ? ' and the third dotted.' : '.'));
   } else if (m.type === 'frames') {
     // seconds is how much audio has been rendered; each frame carries its own time.
     // A worklet script from before `at` existed (a stale cached copy) sends none; without
     // the fallback the clock would be NaN and the roll would stop drawing.
-    clock = { seconds: m.seconds, at: Number.isFinite(m.at) ? m.at : ctx.currentTime };
+    clock = { seconds: m.seconds, at: Number.isFinite(m.at) ? m.at : ctx.currentTime, rate: (m.speed || 100) / 100 };
     const view = new DataView(m.frames.buffer);
     for (let i = 0; i < m.count; i++) {
       const at = i * FRAME_BYTES;
       const cycle = view.getUint32(at, true) + view.getUint32(at + 4, true) * 4294967296;
       const digi = { changes: view.getUint16(at + 33, true), min: m.frames[at + 35], max: m.frames[at + 36] };
-      showState(m.frames.subarray(at + 8, at + 33), cycle / chipClock, digi);
+      const regs = [m.frames.subarray(at + 8, at + 33)];
+      for (let c = 1; c < chips && m.extra; c++) regs.push(m.extra.subarray(i * EXTRA_BYTES + (c - 1) * 25, i * EXTRA_BYTES + c * 25));
+      showState(regs, cycle / chipClock, digi);
     }
     const s = Math.floor(m.seconds);
     el.time.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
@@ -166,7 +183,7 @@ function setPlaying(on) {
   playing = on;
   el.play.textContent = on ? 'Pause' : 'Play';
   if (on) schedule();
-  else voices.forEach((v) => v.row.classList.remove('on'));
+  else { voices.forEach((v) => v.row.classList.remove('on')); digiUi.row.classList.remove('on'); }
 }
 
 function updateButtons() {
@@ -179,22 +196,54 @@ function toggle() {
   if (!loaded || !node) return;
   ctx.resume();
   // Freeze or restart the display clock where it is: while paused no messages arrive.
-  clock = { seconds: clock.seconds + (playing ? ctx.currentTime - clock.at : 0), at: ctx.currentTime };
+  clock = { seconds: clock.seconds + (playing ? ctx.currentTime - clock.at : 0) * clock.rate, at: ctx.currentTime, rate: clock.rate };
   node.port.postMessage({ type: 'play', on: !playing });
   setPlaying(!playing);
 }
 
-// One call of the tune's play routine: r is the 25 registers after it, seconds when it ran.
-function showState(r, seconds, digi) {
+// The rows for a tune's chips: the page has the first chip's, the others' are made here.
+function setChips(n) {
+  if (n === chips) return;
+  chips = n;
+  const box = document.querySelector('.voices');
+  for (const v of voices.splice(3)) v.row.remove();
+  for (const gap of box.querySelectorAll('.gap')) gap.remove();
+  for (let v = 3; v < 3 * n; v++) {
+    const row = voices[v % 3].row.cloneNode(true);
+    row.classList.remove('on', 'muted');
+    row.classList.add('more');
+    row.querySelector('.n').textContent = 'V' + (v + 1) + CHIP_MARK[Math.floor(v / 3)];
+    row.setAttribute('aria-label', 'Mute voice ' + (v + 1));
+    row.title = 'Mute voice ' + (v + 1) + ' (key ' + (v + 1) + '), chip ' + (Math.floor(v / 3) + 1);
+    // Three to a line under the first chip's: on a wide screen the fourth column, where
+    // the samples row is, gets an empty cell (hidden where the rows stack: style.css).
+    if (v > 3 && v % 3 === 0) box.append(Object.assign(document.createElement('div'), { className: 'gap' }));
+    box.append(row);
+    voices.push(voiceRow(row));
+    row.addEventListener('click', () => { row.blur(); toggleMute(v); });
+  }
+  // Mutes of chips this tune does not have are dropped.
+  muted &= (1 << (3 * n)) - 1;
+  voices.forEach((voice, v) => showMute(v));
+  if (node) node.port.postMessage({ type: 'muted', voices: muted });
+}
+
+// One call of the tune's play routine: regs is the 25 registers of each chip after it,
+// seconds when it ran.
+function showState(regs, seconds, digi) {
+  const r = regs[0];
   // d: the volume register's range during this call when it was playing samples.
   const sampled = digi.changes >= DIGI_MIN_CHANGES;
-  const entry = { t: seconds, p: [null, null, null], z: [false, false, false], d: sampled ? [digi.min, digi.max] : null };
+  const entry = { t: seconds, p: new Array(voices.length).fill(null), z: new Array(voices.length).fill(false), d: sampled ? [digi.min, digi.max] : null };
   const prev = roll[roll.length - 1];
   digiUi.row.classList.toggle('on', sampled);
+  // As heard: the tune's own seconds pass faster or slower than the sound's.
   digiUi.rate.textContent = sampled && prev && seconds > prev.t
-    ? (digi.changes / (seconds - prev.t) / 1000).toFixed(1) + ' kHz' : '';
-  for (let v = 0; v < 3; v++) {
-    const b = v * 7;
+    ? (digi.changes / (seconds - prev.t) * clock.rate / 1000).toFixed(1) + ' kHz' : '';
+  for (let v = 0; v < voices.length; v++) {
+    const r = regs[Math.floor(v / 3)];
+    if (!r) break;
+    const b = (v % 3) * 7;
     const hz = (r[b] | (r[b + 1] << 8)) * chipClock / 16777216;
     const ctl = r[b + 4];
     const ui = voices[v];
@@ -271,16 +320,19 @@ function drawRoll() {
   }
   g.lineWidth = 3 * dpr;
   g.lineCap = 'round';
-  for (let v = 0; v < 3; v++) {
-    g.strokeStyle = css.getPropertyValue('--v' + (v + 1));
+  for (let v = 0; v < voices.length; v++) {
+    g.strokeStyle = css.getPropertyValue('--v' + (v % 3 + 1));
+    const dash = CHIP_DASH[Math.floor(v / 3)];
     for (let i = 1; i < roll.length; i++) {
       const a = roll[i - 1], b = roll[i];
-      if (b.p[v] === null) continue;
+      if (b.p[v] == null) continue;
+      // Dashes are cut in tune time, so they move along with the notes.
+      if (dash && (b.t / dash[0]) % 1 > dash[1]) continue;
       g.globalAlpha = b.z[v] ? 0.35 : 1;
       g.beginPath();
       // A jump of more than a semitone is a new note (or an arpeggio step), drawn as a
       // step; anything smaller is vibrato or a slide, drawn as a slope.
-      const from = a.p[v] !== null && Math.abs(a.p[v] - b.p[v]) < 1 ? a.p[v] : b.p[v];
+      const from = a.p[v] != null && Math.abs(a.p[v] - b.p[v]) < 1 ? a.p[v] : b.p[v];
       g.moveTo(x(a.t), y(from));
       g.lineTo(x(b.t), y(b.p[v]));
       g.stroke();
@@ -396,6 +448,27 @@ el.prev.addEventListener('click', () => load(song - 1));
 el.next.addEventListener('click', () => load(song + 1));
 el.model.addEventListener('change', () => { if (sid) load(song); });
 el.clock.addEventListener('change', () => { if (sid) load(song); });
+// Speed and muting act on the playing tune; the worklet keeps both for the next one.
+el.speed.addEventListener('change', () => {
+  el.speed.blur();
+  if (!node) return;
+  // The display clock goes on from where it is, at the new rate, until the worklet's
+  // next message says exactly where the tune is.
+  const rate = Number(el.speed.value) / 100;
+  clock = { seconds: clock.seconds + (playing ? ctx.currentTime - clock.at : 0) * clock.rate, at: ctx.currentTime, rate };
+  node.port.postMessage({ type: 'speed', percent: Number(el.speed.value) });
+});
+function showMute(v) {
+  voices[v].row.classList.toggle('muted', (muted >> v & 1) === 1);
+  voices[v].row.setAttribute('aria-pressed', String((muted >> v & 1) === 1));
+}
+function toggleMute(v) {
+  if (v >= voices.length) return;
+  muted ^= 1 << v;
+  showMute(v);
+  if (node) node.port.postMessage({ type: 'muted', voices: muted });
+}
+voices.forEach((voice, v) => voice.row.addEventListener('click', () => { voice.row.blur(); toggleMute(v); }));
 el.vol.addEventListener('input', () => { if (gain) gain.gain.value = el.vol.value / 100; });
 
 for (const type of ['dragenter', 'dragover']) {
@@ -426,7 +499,9 @@ document.addEventListener('keydown', (e) => {
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag)) return;
   // Space on a focused button or link is that control's own key; F belongs to no control.
   if (e.code === 'Space' && !/^(BUTTON|A)$/.test(tag)) { e.preventDefault(); toggle(); }
-  else if (e.code === 'KeyF' && !e.ctrlKey && !e.metaKey && !e.altKey) toggleFullscreen();
+  else if (e.ctrlKey || e.metaKey || e.altKey) return;
+  else if (e.code === 'KeyF') toggleFullscreen();
+  else if (/^Digit[1-9]$/.test(e.code)) toggleMute(Number(e.code[5]) - 1);
 });
 
 if (location.protocol === 'file:') {

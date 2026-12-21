@@ -97,6 +97,9 @@ few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
   neither does Kentilla (1.28 on the 6581), so look outside the filter first.
 - Why RoboCop 3's one-frame noise burst after a test-bit frame is silent on the chip:
   open since the drain that explained it was removed.
+- Multi-SID playback (2026-12-21) sums the chips to one channel at `chip_mix_gain`,
+  PROVISIONAL. Open: stereo, a chip to each side as the hardware has it, and a
+  recording of such a machine to set the level by.
 - Twelve HVSC files besides the BASIC programs do not play (2026-12-20), six of them
   undiagnosed: "What does not play" in [architecture-player.md](architecture-player.md).
   Not planned: each is its own case.
