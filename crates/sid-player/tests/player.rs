@@ -582,6 +582,8 @@ fn a_song_has_the_notes_of_every_sid_and_one_list_of_instruments() {
             let name = &song.patches[0].name;
             let by_patch = to_midi(&song, Layout::ByPatch);
             let by_voice = to_midi(&song, Layout::ByVoice);
+            assert_eq!(by_patch.patches, vec![Some(0); chips as usize]);
+            assert_eq!(by_voice.patches, vec![None; chips as usize * 3]);
             if chips == 1 {
                 assert_eq!(by_patch.tracks, [name.clone()]);
                 assert_eq!(by_voice.tracks, ["voice 1", "voice 2", "voice 3"]);

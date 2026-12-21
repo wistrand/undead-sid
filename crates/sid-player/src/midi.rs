@@ -43,6 +43,10 @@ pub struct MidiFile {
     /// The chip each of those tracks plays, 0 the first: what one instance of an
     /// instrument, being one chip, is given.
     pub chips: Vec<u8>,
+    /// The instrument each of those tracks plays, as an index into [Song::patches]. None
+    /// for a track that is not one instrument's: the track of notes with no instrument,
+    /// and every track of [Layout::ByVoice].
+    pub patches: Vec<Option<usize>>,
     /// Notes that are not in the file because they have no pitch MIDI can name.
     pub left_out: usize,
 }
@@ -202,7 +206,7 @@ pub fn to_midi(song: &Song, layout: Layout) -> MidiFile {
     for track in tracks {
         bytes.extend(track.chunk(end_tick));
     }
-    MidiFile { bytes, tracks: names, chips: slots.iter().map(|&(chip, _)| chip).collect(), left_out }
+    MidiFile { bytes, tracks: names, chips: slots.iter().map(|&(chip, _)| chip).collect(), patches: slots.iter().map(|&(_, slot)| Some(slot).filter(|&slot| layout == Layout::ByPatch && slot < song.patches.len())).collect(), left_out }
 }
 
 /// A reader for what [to_midi] writes, for tests: every track's name, text events and
@@ -364,6 +368,7 @@ mod tests {
         let midi = to_midi(&song(), Layout::ByPatch);
         assert_eq!(midi.left_out, 1);
         assert_eq!(midi.tracks, ["bass-1", "lead-2", UNCLASSIFIED]);
+        assert_eq!((midi.patches, midi.chips), (vec![Some(0), Some(1), None], vec![0, 0, 0]));
         let file = read::file(&midi.bytes);
         assert_eq!((file.format, file.division), (1, 1000));
         assert_eq!(file.tracks.len(), 4);
@@ -406,6 +411,26 @@ mod tests {
         assert_eq!(file.tracks[16].notes[0].0, 15);
         assert_eq!(file.tracks[17].notes[0].0, 0);
         assert_eq!(file.tracks[18].name, "tone-18");
+    }
+
+    #[test]
+    fn a_track_of_a_song_for_several_chips_says_its_chip_and_instrument() {
+        let mut song = song();
+        song.chips = 3;
+        // The lead on the third chip too, and the bass nowhere but the first.
+        let on = |note: SongNote, chip| SongNote { chip, ..note };
+        song.notes.push(on(note(100, 200, 0, Some(60), Some(1)), 2));
+        song.notes.push(on(note(300, 400, 1, Some(62), None), 2));
+        let midi = to_midi(&song, Layout::ByPatch);
+        assert_eq!(midi.tracks, ["sid 1: bass-1", "sid 1: lead-2", "sid 1: unclassified", "sid 3: lead-2", "sid 3: unclassified"]);
+        assert_eq!(midi.chips, [0, 0, 0, 2, 2]);
+        assert_eq!(midi.patches, [Some(0), Some(1), None, Some(1), None]);
+        // Every pitched note is in the track of its chip and instrument, and only there.
+        let file = read::file(&midi.bytes);
+        for (track, (chip, patch)) in midi.chips.iter().zip(&midi.patches).enumerate() {
+            let notes = song.notes.iter().filter(|note| note.root.is_some() && note.chip == *chip && note.patch == *patch).count();
+            assert_eq!(file.tracks[track + 1].notes.len(), notes, "track {track}");
+        }
     }
 
     #[test]

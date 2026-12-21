@@ -159,7 +159,8 @@ each with its chip, and one bank.
   a patch index means the same in each.
 - `Layout::ByPatch`: the first chip's tracks, then the second's, then the third's. For
   each chip one track for every instrument it plays, in bank order, named
-  `sid 2: lead-3`. `MidiFile::chips` has each track's chip. With several chips track N
+  `sid 2: lead-3`. `MidiFile::chips` has each track's chip and `MidiFile::patches` its instrument, for
+  a consumer that builds one player a track: never read either from the name. With several chips track N
   is no longer line N of the bank: the name carries the instrument, whose number is its
   line. Channel is the instrument's index modulo 16, as for one chip.
 - `Layout::ByVoice`: three tracks a chip, named `sid 2 voice 1`, on channels 0 to 2,
