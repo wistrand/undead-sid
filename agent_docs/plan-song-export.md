@@ -174,8 +174,10 @@ each with its chip, and one bank.
   files the first chip's gate, waveform and pitch agreement (`song_check`, 60 s) is
   the same to 0.1 of a percentage point, though the bank is now shared with the other
   chips. Pulse width and cutoff error moved in 8 files, by under half a point of full
-  scale except Jump, whose pulse width error went from 1.0 % to 5.7 %: a note of one
-  chip joined to an instrument whose pulse program was read from the other's.
+  scale except Jump, whose pulse width error went from 1.0 % to 5.7 %: a cluster's
+  pulse width is the median over its notes (`merge`), and the other chip plays the same
+  instrument at another width. The cost of one bank, as designed: pulse width is kept
+  as a property of the instrument, not of the note.
   Acid Storm's first chip agrees on pitch in 77 % of frames either way: that is the
   tune (106 instruments in a minute), not the other chips.
 - Checked: all 364 files export without error; 6 of them have notes on one chip only
