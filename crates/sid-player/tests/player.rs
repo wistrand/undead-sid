@@ -563,3 +563,47 @@ fn a_stream_plays_every_sid_of_the_tune() {
     let fast = power(&rendered(&mut stream, 24_000)[12_000..]);
     assert!((fast / sound(2, 0) - 1.0).abs() < 0.05, "{fast}");
 }
+
+#[test]
+fn a_song_has_the_notes_of_every_sid_and_one_list_of_instruments() {
+    use sid_player::midi::{to_midi, Layout};
+    for magic in [b"PSID", b"RSID"] {
+        for chips in 1..=3u8 {
+            let bytes = many_sids(magic, chips as usize);
+            let song = sid_player::extract::extract_song(&bytes, 0, 2.0).unwrap();
+            assert_eq!(song.chips, chips);
+            // Init starts one sawtooth on each chip, a fifth above the one before.
+            let heard: Vec<_> = song.notes.iter().map(|note| (note.chip, note.voice, note.patch)).collect();
+            assert_eq!(heard, (0..chips).map(|chip| (chip, 0, Some(0))).collect::<Vec<_>>(), "{chips} chips");
+            assert_eq!(song.patches.len(), 1, "the same sound on every chip is one instrument");
+            let roots: Vec<u8> = song.notes.iter().map(|note| note.root.unwrap()).collect();
+            assert!(roots.windows(2).all(|pair| pair[1] == pair[0] + 7), "{roots:?}");
+
+            let name = &song.patches[0].name;
+            let by_patch = to_midi(&song, Layout::ByPatch);
+            let by_voice = to_midi(&song, Layout::ByVoice);
+            if chips == 1 {
+                assert_eq!(by_patch.tracks, [name.clone()]);
+                assert_eq!(by_voice.tracks, ["voice 1", "voice 2", "voice 3"]);
+            } else {
+                assert_eq!(by_patch.tracks, (1..=chips).map(|sid| format!("sid {sid}: {name}")).collect::<Vec<_>>());
+                assert_eq!(by_patch.chips, (0..chips).collect::<Vec<_>>());
+                assert_eq!(by_voice.tracks.len(), chips as usize * 3);
+                assert_eq!(by_voice.tracks[3], "sid 2 voice 1");
+                assert_eq!(by_voice.chips[3..6], [1, 1, 1]);
+            }
+            // One chip's notes are a song for one chip, with the same instruments.
+            for chip in 0..chips {
+                let part = song.of_chip(chip);
+                assert_eq!((part.chips, part.notes.len(), part.notes[0].chip, part.notes[0].root), (1, 1, 0, Some(roots[chip as usize])));
+                assert_eq!(part.patches, song.patches);
+                // Replayed, it sets the gate the tune set on that chip.
+                let replayed = sid_player::recon::replay(&part);
+                assert!(replayed.iter().any(|w| w.addr == 0x04 && w.val & 0x21 == 0x21), "chip {chip}");
+            }
+            let originals = sid_player::recon::original_chips(&bytes, 0, song.duration_cycles).unwrap();
+            assert_eq!(originals.len(), chips as usize);
+            assert!(originals.iter().all(|writes| writes.iter().any(|w| w.addr == 0x04 && w.val == 0x21)));
+        }
+    }
+}

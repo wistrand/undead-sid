@@ -30,8 +30,23 @@ struct VState {
     seen: u16,
 }
 
+/// What is followed of one SID chip: its registers, and its notes not yet closed.
+#[derive(Default)]
+struct Chip {
+    // Per-frame voice states + global filter state, built from the write stream.
+    vs: [VState; 3],
+    fc: u16,
+    res_filt: u8,
+    mode: u8,
+    open: [Option<Note>; 3],
+    /// Writes of a call that had not ended when its frame did.
+    pending: Vec<crate::RegWrite>,
+}
+
 struct Note {
-    /// The physical voice, 0 to 2.
+    /// The chip, 0 for the first: more than one in a tune written for two or three.
+    chip: u8,
+    /// The physical voice of that chip, 0 to 2.
     voice: u8,
     /// Cycle of the write that set the gate.
     start_cycle: u64,
@@ -74,7 +89,7 @@ enum Host {
 impl Host {
     /// On the machine the file's header names: an NTSC tune's registers are for the NTSC
     /// clock and its player is called 60 times a second.
-    fn load(bytes: &[u8], subsong: u32) -> Result<(Host, crate::Video), String> {
+    fn load(bytes: &[u8], subsong: u32) -> Result<(Host, crate::Video, usize), String> {
         // As [crate::Tune::load_as] chooses: a PSID with no play address installs its own
         // interrupt handler too.
         let head = crate::psid::Psid::parse_any(bytes)?;
@@ -83,7 +98,7 @@ impl Host {
         } else {
             PsidPlayer::load_as(bytes, subsong, head.video).map(Host::Psid)
         };
-        Ok((host?, head.video))
+        Ok((host?, head.video, head.sids.clamp(1, 3) as usize))
     }
 
     fn machine_time(&self) -> u64 {
@@ -97,6 +112,14 @@ impl Host {
         match self {
             Host::Psid(player) => player.play_frame(),
             Host::Rsid(player) => player.play_frame(),
+        }
+    }
+
+    /// The frame's writes to the tune's second and third chip.
+    fn take_extra_writes(&mut self) -> Vec<(u8, crate::RegWrite)> {
+        match self {
+            Host::Psid(player) => player.take_extra_writes(),
+            Host::Rsid(player) => player.take_extra_writes(),
         }
     }
 
@@ -136,17 +159,12 @@ pub struct Extractor {
     /// window holds at the shortest frame a host produces. It is here so that a host
     /// whose time stopped advancing would end the run instead of hanging the caller.
     frames_left: u64,
-    // Per-frame voice states + global filter state, built from the write stream.
-    vs: [VState; 3],
-    fc: u16,
-    res_filt: u8,
-    mode: u8,
+    /// One for each SID the tune is written for. Their notes share one list, so that
+    /// an instrument played on two chips is found once.
+    chips: Vec<Chip>,
     notes: Vec<Note>,
-    open: [Option<Note>; 3],
     /// How long each frame played took, in cycles.
     frame_lengths: Vec<u32>,
-    /// Writes of a call that had not ended when its frame did.
-    pending: Vec<crate::RegWrite>,
     /// When the tune's handler was last entered.
     last_call: Option<u64>,
     /// How long before that the call before it was.
@@ -155,7 +173,7 @@ pub struct Extractor {
 
 impl Extractor {
     pub fn new(sid_bytes: &[u8], subsong: u32, secs: f64, max_patches: usize) -> Result<Extractor, String> {
-        let (player, video) = Host::load(sid_bytes, subsong)?;
+        let (player, video, chips) = Host::load(sid_bytes, subsong)?;
         let target_cycles = (secs * video.clock_hz() as f64) as u64;
         Ok(Extractor {
             player,
@@ -164,14 +182,9 @@ impl Extractor {
             max_patches,
             played: false,
             frames_left: target_cycles / crate::MIN_FRAME_CYCLES + 1,
-            vs: [VState::default(); 3],
-            fc: 0,
-            res_filt: 0,
-            mode: 0,
+            chips: (0..chips).map(|_| Chip::default()).collect(),
             notes: Vec::new(),
-            open: [None, None, None],
             frame_lengths: Vec::new(),
-            pending: Vec::new(),
             last_call: None,
             last_wait: None,
         })
@@ -206,8 +219,14 @@ impl Extractor {
         };
         let frame_end = self.player.machine_time();
         let calls = self.player.calls();
-        self.pending.extend(writes);
-        let writes = std::mem::take(&mut self.pending);
+        self.chips[0].pending.extend(writes);
+        for (chip, write) in self.player.take_extra_writes() {
+            if let Some(chip) = self.chips.get_mut(chip as usize) {
+                chip.pending.push(write);
+            }
+        }
+        // Each chip's writes apart: a register number means a chip's own register.
+        let writes: Vec<Vec<crate::RegWrite>> = self.chips.iter_mut().map(|chip| std::mem::take(&mut chip.pending)).collect();
         // A tune that runs its player from its own timer is observed call by call, not
         // frame by frame: the two drift, and a frame then holds two calls or none. A
         // handler entered more often than a player would be is something else (sample
@@ -228,16 +247,21 @@ impl Extractor {
             // The waits are still followed, so that the next frame is judged by them.
             (self.last_call, self.last_wait) = (last, waited);
             self.frame_lengths.push(frame_end.saturating_sub(frame_start).min(u32::MAX as u64) as u32);
-            self.apply(&writes);
+            for (chip, writes) in writes.iter().enumerate() {
+                self.apply(chip, writes);
+            }
             self.observe(frame_end);
             return;
         }
-        let mut from = 0;
+        let mut from = vec![0; writes.len()];
         for call in calls {
             // What was written before this call is what the call before it left.
-            let until = from + writes[from..].iter().position(|w| w.cycle >= call).unwrap_or(writes.len() - from);
-            self.apply(&writes[from..until]);
-            from = until;
+            for (chip, writes) in writes.iter().enumerate() {
+                let start = from[chip];
+                let until = start + writes[start..].iter().position(|w| w.cycle >= call).unwrap_or(writes.len() - start);
+                self.apply(chip, &writes[start..until]);
+                from[chip] = until;
+            }
             if let Some(last) = self.last_call {
                 self.last_wait = Some(call.saturating_sub(last));
                 self.frame_lengths.push(call.saturating_sub(last).min(u32::MAX as u64) as u32);
@@ -245,16 +269,20 @@ impl Extractor {
             }
             self.last_call = Some(call);
         }
-        self.pending.extend_from_slice(&writes[from..]);
+        for (chip, writes) in writes.iter().enumerate() {
+            self.chips[chip].pending.extend_from_slice(&writes[from[chip]..]);
+        }
     }
 
-    fn apply(&mut self, writes: &[crate::RegWrite]) {
+    fn apply(&mut self, chip: usize, writes: &[crate::RegWrite]) {
+        let Extractor { chips, notes, .. } = self;
+        let c = &mut chips[chip];
         for w in writes {
             let a = w.addr as usize;
             match a {
                 0x00..=0x14 => {
                     let v = a / 7;
-                    let s = &mut self.vs[v];
+                    let s = &mut c.vs[v];
                     match a % 7 {
                         0 => (s.freq, s.freq_cycle) = ((s.freq & 0xFF00) | w.val as u16, w.cycle),
                         1 => (s.freq, s.freq_cycle) = ((s.freq & 0x00FF) | ((w.val as u16) << 8), w.cycle),
@@ -265,16 +293,17 @@ impl Extractor {
                             let gate_off = w.val & 1 == 0 && s.ctrl & 1 == 1;
                             (s.ctrl, s.ctrl_cycle) = (w.val, w.cycle);
                             if gate_off {
-                                if let Some(n) = self.open[v].as_mut() {
+                                if let Some(n) = c.open[v].as_mut() {
                                     n.gate_off = Some(w.cycle);
                                 }
                             }
                             if gate_on {
-                                if let Some(mut n) = self.open[v].take() {
+                                if let Some(mut n) = c.open[v].take() {
                                     n.end_cycle = n.gate_off.unwrap_or(w.cycle);
-                                    self.notes.push(n);
+                                    notes.push(n);
                                 }
-                                self.open[v] = Some(Note {
+                                c.open[v] = Some(Note {
+                                    chip: chip as u8,
                                     voice: v as u8,
                                     start_cycle: w.cycle,
                                     end_cycle: w.cycle,
@@ -290,9 +319,9 @@ impl Extractor {
                                     struck_at: Vec::new(),
                                     pw: Vec::new(),
                                     routed: false,
-                                    mode: self.mode,
-                                    fc: self.fc,
-                                    res: self.res_filt >> 4,
+                                    mode: c.mode,
+                                    fc: c.fc,
+                                    res: c.res_filt >> 4,
                                 });
                             }
                         }
@@ -300,10 +329,10 @@ impl Extractor {
                         _ => (s.adsr, s.adsr_cycle) = ((s.adsr & 0xFF00) | w.val as u16, w.cycle),
                     }
                 }
-                0x15 => self.fc = (self.fc & 0x7F8) | (w.val & 7) as u16,
-                0x16 => self.fc = (self.fc & 0x007) | ((w.val as u16) << 3),
-                0x17 => self.res_filt = w.val,
-                0x18 => self.mode = w.val & 0x70,
+                0x15 => c.fc = (c.fc & 0x7F8) | (w.val & 7) as u16,
+                0x16 => c.fc = (c.fc & 0x007) | ((w.val as u16) << 3),
+                0x17 => c.res_filt = w.val,
+                0x18 => c.mode = w.val & 0x70,
                 _ => {}
             }
         }
@@ -312,44 +341,47 @@ impl Extractor {
     /// One call of the player has ended at `frame_end`: append state to each open note;
     /// close on gate-off.
     fn observe(&mut self, frame_end: u64) {
-        for v in 0..3 {
-            let (state, res_filt) = (self.vs[v], self.res_filt);
-            self.vs[v].seen = state.freq;
-            let Some(n) = self.open[v].as_mut() else { continue };
-            if n.ctrl.is_empty() {
-                // ADSR from the END of the gate-on frame: players write it in the
-                // same frame as the gate, in either order.
-                n.adsr = state.adsr;
-            }
-            n.ctrl.push(state.ctrl);
-            n.freq.push(state.freq);
-            n.freq_at.push(state.freq_cycle);
-            n.struck_at.push((state.ctrl_cycle, state.adsr));
-            n.pw.push(state.pw);
-            let released = state.ctrl & 1 == 0;
-            // The filter is the note's while its gate is set: later it is another's.
-            if !released || n.ctrl.len() == 1 {
-                n.routed |= res_filt & (1 << v) != 0;
-                if res_filt & (1 << v) != 0 {
-                    n.mode = self.mode;
-                    n.fc = self.fc;
-                    n.res = res_filt >> 4;
+        let Extractor { chips, notes, .. } = self;
+        for c in chips.iter_mut() {
+            for v in 0..3 {
+                let (state, res_filt) = (c.vs[v], c.res_filt);
+                c.vs[v].seen = state.freq;
+                let Some(n) = c.open[v].as_mut() else { continue };
+                if n.ctrl.is_empty() {
+                    // ADSR from the END of the gate-on frame: players write it in the
+                    // same frame as the gate, in either order.
+                    n.adsr = state.adsr;
                 }
-            }
-            if released {
-                // The note ends where its gate is cleared, and is read on from there:
-                // a drum is often one gated frame and all its sound after it.
-                let tail = n.ctrl.iter().rev().take_while(|&&c| c & 1 == 0).count();
-                if tail == 1 {
-                    n.end_cycle = n.gate_off.unwrap_or(frame_end);
+                n.ctrl.push(state.ctrl);
+                n.freq.push(state.freq);
+                n.freq_at.push(state.freq_cycle);
+                n.struck_at.push((state.ctrl_cycle, state.adsr));
+                n.pw.push(state.pw);
+                let released = state.ctrl & 1 == 0;
+                // The filter is the note's while its gate is set: later it is another's.
+                if !released || n.ctrl.len() == 1 {
+                    n.routed |= res_filt & (1 << v) != 0;
+                    if res_filt & (1 << v) != 0 {
+                        n.mode = c.mode;
+                        n.fc = c.fc;
+                        n.res = res_filt >> 4;
+                    }
                 }
-                // A faster release written after the gate ends the sound. Any other
-                // change is the next note's envelope, written ahead of its gate.
-                if n.cut.is_none() && state.adsr != n.adsr && state.adsr & 0x0F < n.adsr & 0x0F {
-                    n.cut = Some((tail - 1, state.adsr, state.adsr_cycle));
-                }
-                if tail >= TAIL_FRAMES {
-                    self.notes.extend(self.open[v].take());
+                if released {
+                    // The note ends where its gate is cleared, and is read on from there:
+                    // a drum is often one gated frame and all its sound after it.
+                    let tail = n.ctrl.iter().rev().take_while(|&&c| c & 1 == 0).count();
+                    if tail == 1 {
+                        n.end_cycle = n.gate_off.unwrap_or(frame_end);
+                    }
+                    // A faster release written after the gate ends the sound. Any other
+                    // change is the next note's envelope, written ahead of its gate.
+                    if n.cut.is_none() && state.adsr != n.adsr && state.adsr & 0x0F < n.adsr & 0x0F {
+                        n.cut = Some((tail - 1, state.adsr, state.adsr_cycle));
+                    }
+                    if tail >= TAIL_FRAMES {
+                        notes.extend(c.open[v].take());
+                    }
                 }
             }
         }
@@ -358,16 +390,17 @@ impl Extractor {
     /// Every note of what was played so far, in the order the notes stopped being
     /// observed. A note still sounding ends where the run ended.
     fn close(self) -> (Vec<Note>, u64, u32) {
-        let Extractor { player, video, mut notes, open, mut frame_lengths, .. } = self;
+        let Extractor { player, video, mut notes, chips, mut frame_lengths, .. } = self;
         let now = player.machine_time();
-        for mut n in open.into_iter().flatten() {
+        let voices = chips.len() * 3;
+        for mut n in chips.into_iter().flat_map(|chip| chip.open).flatten() {
             if n.ctrl.last().is_none_or(|&c| c & 1 == 1) {
                 n.end_cycle = n.gate_off.unwrap_or(now);
             }
             notes.push(n);
         }
-        for voice in 0..3u8 {
-            let mut of_voice: Vec<usize> = (0..notes.len()).filter(|&i| notes[i].voice == voice).collect();
+        for voice in 0..voices {
+            let mut of_voice: Vec<usize> = (0..notes.len()).filter(|&i| notes[i].chip as usize * 3 + notes[i].voice as usize == voice).collect();
             of_voice.sort_by_key(|&i| notes[i].start_cycle);
             for pair in of_voice.windows(2) {
                 notes[pair[0]].next_freq = notes[pair[1]].freq.first().copied();
@@ -396,7 +429,8 @@ impl Extractor {
     }
 
     /// What was played so far as notes: when each began and ended, on which voice, at
-    /// which pitch, and which instrument played it. A gate held over several notes
+    /// which pitch, and which instrument played it. A tune for two or three chips gives
+    /// the notes of all of them ([SongNote::chip]) and one list of instruments. A gate held over several notes
     /// gives the first of them and the rest tied to it ([cuts]). Every instrument is in the song,
     /// whatever `max_patches` this extractor was made with. They are fewer than
     /// [Extractor::finish] finds and can count from another pitch: a song's instruments
@@ -404,6 +438,7 @@ impl Extractor {
     /// notes are named after the pitch they settle on ([settled]).
     pub fn finish_song(self) -> Result<Song, String> {
         let video = self.video;
+        let chips = self.chips.len() as u8;
         let (notes, duration_cycles, frame_cycles) = self.close();
         let mut notes: Vec<Note> = notes.into_iter().flat_map(|n| struck_again(n, frame_cycles, video.frame_cycles())).collect();
         notes.iter_mut().for_each(pass_over_silence);
@@ -433,6 +468,7 @@ impl Extractor {
                     start_cycle: starts_at(index),
                     end_cycle: if index + 1 == parts.len() { end } else { starts_at(index + 1) },
                     voice: n.voice,
+                    chip: n.chip,
                     root: pitch.map(|(root, _)| root),
                     tuning_cents: pitch.map_or(0, |(_, cents)| cents),
                     patch: part.patch,
@@ -442,8 +478,8 @@ impl Extractor {
                 });
             }
         }
-        song_notes.sort_by_key(|n| (n.start_cycle, n.voice));
-        Ok(Song { clock_hz, frame_cycles, duration_cycles, patches: ranked.into_iter().map(|(patch, _)| patch).collect(), notes: song_notes })
+        song_notes.sort_by_key(|n| (n.start_cycle, n.chip, n.voice));
+        Ok(Song { clock_hz, frame_cycles, duration_cycles, chips, patches: ranked.into_iter().map(|(patch, _)| patch).collect(), notes: song_notes })
     }
 }
 
@@ -719,6 +755,7 @@ struct Part {
 /// Frames `from..until` of a note as a note of their own.
 fn slice(n: &Note, from: usize, until: usize) -> Note {
     Note {
+        chip: n.chip,
         voice: n.voice,
         start_cycle: n.start_cycle,
         end_cycle: n.end_cycle,

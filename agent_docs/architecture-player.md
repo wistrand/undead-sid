@@ -171,9 +171,10 @@ address and model of each). Since 2026-12-21:
   The first chip keeps every other address in `$D400-$D7FF`, mirrors included.
 - `play_frame` returns the first chip's writes only, as it always did. The others' come
   from `take_extra_writes`, tagged with the chip. So the harness, `psid_trace`, the
-  `.regstream` format, the extraction and the song export see one chip's stream: of such
-  a tune they read the first chip and nothing else. Before, they read every chip's
-  writes folded onto one, which was no chip's stream. Never merge the lists.
+  `.regstream` format see one chip's stream: of such
+  a tune the harness and a trace hold the first chip and nothing else. Before, they
+  held every chip's writes folded onto one, which was no chip's stream. Never merge
+  the lists.
 - `TuneStream` and `sid2wav` render a chip model for each and sum them, scaled by
   `chip_mix_gain` (1/sqrt(chips), PROVISIONAL: a machine with two chips has an output
   for each, and no recording of one is in the manifest). `Frame::regs`, `envelopes` and
@@ -186,11 +187,13 @@ address and model of each). Since 2026-12-21:
   Never put more than that in front of the single-chip path.
 - Checked 2026-12-21: all 364 such files of HVSC 85 render 12 s through `sid2wav`
   with no error and none silent.
+- Extraction and song export read every chip: a note has its chip, and the bank is one.
+  See "Tunes for several chips" in [plan-song-export.md](plan-song-export.md).
 - `Frame::extra_regs` has the other chips' registers; `web_extra_frames_ptr` exports
   them beside the 37-byte frames, which are unchanged. The site draws all chips on one
   roll: the second dashed, the third dotted, cut in tune time.
 - Not done: `sidterm` draws the first chip only; the site's filter line and sample lane
-  too; stereo; extraction of the other chips' instruments.
+  too; stereo.
 
 ## PAL and NTSC
 

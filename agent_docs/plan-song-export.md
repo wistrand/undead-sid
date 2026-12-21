@@ -80,6 +80,7 @@ pub struct SongNote {
     pub start_cycle: u64,   // the gate-on write's own cycle, not the frame boundary
     pub end_cycle: u64,     // the gate-off write's cycle; the envelope cut's for a briefly gated note
     pub voice: u8,          // 0..3, the physical voice
+    pub chip: u8,           // the SID chip, 0 the first
     pub root: Option<u8>,   // MIDI note number
     pub tuning_cents: i16,  // root's offset from A = 440 Hz; up to 100, the root being on the tune's own scale
     pub patch: Option<usize>, // index into Song::patches
@@ -91,6 +92,7 @@ pub struct Song {
     pub clock_hz: u32,
     pub frame_cycles: u32,    // between two calls of the tune's player
     pub duration_cycles: u64,
+    pub chips: u8,            // how many SID chips the tune is written for
     pub patches: Vec<Patch>,
     pub notes: Vec<SongNote>,
 }
@@ -108,7 +110,9 @@ Decisions:
   `finish` result returns.
 - A note that cannot be classified is kept with no patch, not dropped. In the file it is
   on the `midi::UNCLASSIFIED` track.
-- No chip index. A second chip is not modeled anywhere; add the field when it is.
+- The chip is kept on every note, next to the voice, since 2026-12-21. A voice number is
+  a voice of that chip: never fold the two into one index, and never move a note to
+  another chip, whose filter and neighbouring voices are not its own.
 - The clock is a field. Since 2026-12-18 the extractor runs a tune on the machine its
   header names, so an NTSC tune's song has the NTSC clock, 60 frames a second and note
   names from that clock (before, they came out about 65 cents flat and 17 % slow). What
@@ -123,6 +127,7 @@ Decisions:
 - Default: one track per patch, in bank order, so track N plays line N of the `.sidpatch`
   file and no mapping file is needed to use the pair. Track names are the patch names.
 - Alternative: one track per physical voice, for fidelity work.
+- A song for several chips: "Tunes for several chips" below.
 - Timing is absolute and unquantized: a fixed tempo and a tick resolution chosen so one
   tick is a millisecond. Cycle-to-tick conversion uses integer arithmetic with one
   rounding rule. Tempo inference is a later, separate feature.
@@ -137,6 +142,47 @@ Decisions:
   held note with an arpeggio patch, not a stream of notes. Never export the same
   modulation both as notes and in the patch.
 - Program changes are not written until the plugin defines a bank mapping.
+
+## Tunes for several chips
+
+Built 2026-12-21. A tune for two or three SID chips is one song: the notes of every chip,
+each with its chip, and one bank.
+
+- One bank, because composers use an instrument on more than one chip. Measured on all
+  364 such files of HVSC 85, 60 s each: 233 have an instrument that two chips play, and
+  2,575 of the 17,816 instruments found are shared. A bank per chip would list those
+  twice under different numbers.
+- The extractor follows each chip's registers on their own (`Chip` in `extract.rs`) and
+  clusters the notes of all chips together.
+- An instrument is one chip, so each chip's notes are for an instance of their own.
+  `Song::of_chip` gives one chip's notes as a song for one chip, with the whole bank, so
+  a patch index means the same in each.
+- `Layout::ByPatch`: the first chip's tracks, then the second's, then the third's. For
+  each chip one track for every instrument it plays, in bank order, named
+  `sid 2: lead-3`. `MidiFile::chips` has each track's chip. With several chips track N
+  is no longer line N of the bank: the name carries the instrument, whose number is its
+  line. Channel is the instrument's index modulo 16, as for one chip.
+- `Layout::ByVoice`: three tracks a chip, named `sid 2 voice 1`, on channels 0 to 2,
+  3 to 5 and 6 to 8.
+- A song for one chip is written exactly as before.
+- `recon::replay` and `recon::compare` take one chip's worth: of a song for several
+  chips the first chip's notes. `song_check` runs them on `Song::of_chip` for each chip
+  against `recon::original_chips` and prints a report a chip.
+- `with_chords_as_notes` keeps a chord's notes on their chip.
+- Checked against the code before it, which read the first chip alone: on 61 of the
+  files the first chip's gate, waveform and pitch agreement (`song_check`, 60 s) is
+  the same to 0.1 of a percentage point, though the bank is now shared with the other
+  chips. Pulse width and cutoff error moved in 8 files, by under half a point of full
+  scale except Jump, whose pulse width error went from 1.0 % to 5.7 %: a note of one
+  chip joined to an instrument whose pulse program was read from the other's.
+  Acid Storm's first chip agrees on pitch in 77 % of frames either way: that is the
+  tune (106 instruments in a minute), not the other chips.
+- Checked: all 364 files export without error; 6 of them have notes on one chip only
+  in their first minute. Honey Pie: gate, waveform and filter routing agree on 100 % of
+  frames on both chips, pitch on 99.4 % and 100 %.
+- Not done: the mix. Each instance has its own output and the level and panning between
+  them are the user's. Open, with the plugin: how an instance is told which chip it is,
+  and whether one instance should hold several chips.
 
 ## Reconstruction check
 
@@ -883,11 +929,9 @@ has another cause.
 
 ## Known limits, stated up front
 
-- A tune written for two or three SID chips (364 files of HVSC 85) is extracted and
-  exported from its first chip alone: three voices, and the parts the other chips play
-  are missing. Until 2026-12-21 every chip's writes were folded onto one, which gave
-  notes and instruments of no chip. Open: an export with a set of voices per chip, and
-  what the plugin plays it on.
+- A tune written for two or three SID chips (364 files of HVSC 85) needs an instrument
+  for each chip to be played back: see "Tunes for several chips". Its volume-register
+  samples (`recon::samples`, `samples.wav`) are the first chip's only.
 - A vibrato that the player does not restart with the note is replayed from the
   note-on, so it can be out of phase with the tune by up to its depth (Hawkeye).
 - A tied note changes the pitch movement only. If the tune changed waveform, pulse or

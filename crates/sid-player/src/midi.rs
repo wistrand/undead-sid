@@ -9,6 +9,7 @@
 //! key however much its pitch moved.
 
 use crate::song::{Song, SongNote};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const TICKS_PER_SECOND: u64 = 1000;
 /// How many ticks a note runs on into a note tied to it ([SongNote::tied]).
@@ -23,9 +24,15 @@ pub enum Layout {
     /// One track per instrument, in the order of [Song::patches], so track N plays line N
     /// of the song's .sidpatch bank. Channel is the instrument's index modulo 16. The
     /// physical voice of a note is not in the file.
+    ///
+    /// A song for several chips has the first chip's tracks, then the second's, then
+    /// the third's: for each chip one track per instrument it plays, in bank order,
+    /// named `sid 2: lead-3`. The bank is one, so the name's instrument is the same
+    /// line of it on every chip.
     ByPatch,
     /// One track and channel per physical voice. A text event names the instrument
-    /// wherever it changes on that voice.
+    /// wherever it changes on that voice. A song for several chips has three tracks a
+    /// chip, named `sid 2 voice 1`, on channels 0 to 2, 3 to 5 and 6 to 8.
     ByVoice,
 }
 
@@ -33,6 +40,9 @@ pub struct MidiFile {
     pub bytes: Vec<u8>,
     /// Names of the note tracks, in file order (track 0, the tempo track, is not listed).
     pub tracks: Vec<String>,
+    /// The chip each of those tracks plays, 0 the first: what one instance of an
+    /// instrument, being one chip, is given.
+    pub chips: Vec<u8>,
     /// Notes that are not in the file because they have no pitch MIDI can name.
     pub left_out: usize,
 }
@@ -116,17 +126,42 @@ fn variable_length(out: &mut Vec<u8>, value: u64) {
 pub fn to_midi(song: &Song, layout: Layout) -> MidiFile {
     let clock = song.clock_hz;
     let mut left_out = 0;
-    let mut tracks: Vec<Track> = match layout {
-        Layout::ByPatch => song.patches.iter().enumerate().map(|(i, patch)| Track::new(&patch.name, (i % 16) as u8)).collect(),
-        Layout::ByVoice => (0..3).map(|voice| Track::new(&format!("voice {}", voice + 1), voice)).collect(),
+    let chips = song.notes.iter().map(|note| note.chip as usize + 1).max().unwrap_or(1).max(song.chips as usize);
+    let patch_of = |note: &SongNote| note.patch.filter(|&i| i < song.patches.len());
+    // Every track as (chip, slot): a slot is an instrument's index, the count of
+    // instruments for notes with none, or a voice. In file order.
+    let slots: BTreeSet<(u8, usize)> = match layout {
+        // One chip: every instrument has its track, so that track N is line N.
+        Layout::ByPatch => (0..song.patches.len())
+            .filter(|_| chips == 1)
+            .map(|slot| (0, slot))
+            .chain(song.notes.iter().filter(|note| note.root.is_some() && (chips > 1 || patch_of(note).is_none())).map(|note| (note.chip, patch_of(note).unwrap_or(song.patches.len()))))
+            .collect(),
+        Layout::ByVoice => (0..chips as u8).flat_map(|chip| (0..3).map(move |voice| (chip, voice))).collect(),
     };
-    let mut last_patch: [Option<Option<usize>>; 3] = [None; 3];
+    let track_of: BTreeMap<(u8, usize), usize> = slots.iter().enumerate().map(|(index, &slot)| (slot, index)).collect();
+    let mut tracks: Vec<Track> = slots
+        .iter()
+        .map(|&(chip, slot)| {
+            let sid = chip as usize + 1;
+            match layout {
+                Layout::ByPatch => {
+                    let name = song.patches.get(slot).map_or(UNCLASSIFIED, |patch| patch.name.as_str());
+                    let name = if chips > 1 { format!("sid {sid}: {name}") } else { name.to_string() };
+                    Track::new(&name, (slot % 16) as u8)
+                }
+                Layout::ByVoice if chips > 1 => Track::new(&format!("sid {sid} voice {}", slot + 1), chip * 3 + slot as u8),
+                Layout::ByVoice => Track::new(&format!("voice {}", slot + 1), slot as u8),
+            }
+        })
+        .collect();
+    let mut last_patch: Vec<Option<Option<usize>>> = vec![None; chips * 3];
     for (index, note) in song.notes.iter().enumerate() {
         // A note runs on into the one tied to it, the way a legato line is written. Not
         // into one that starts a pitch movement of its own: an instrument that plays a
         // legato line would carry the old movement on, and the new one is worth the
         // attack that a note-on of its own gives it.
-        let next = song.notes[index + 1..].iter().find(|later| later.voice == note.voice);
+        let next = song.notes[index + 1..].iter().find(|later| later.voice == note.voice && later.chip == note.chip);
         let overlap = match next {
             Some(later) if later.tied && !later.restarts && later.root.is_some() && later.root != note.root => TIE_OVERLAP_TICKS,
             _ => 0,
@@ -135,26 +170,20 @@ pub fn to_midi(song: &Song, layout: Layout) -> MidiFile {
             left_out += 1;
             continue;
         };
-        let patch = note.patch.filter(|&i| i < song.patches.len());
+        let patch = patch_of(note);
+        let chip = note.chip.min(chips as u8 - 1);
         match layout {
-            Layout::ByPatch => {
-                let index = patch.unwrap_or_else(|| {
-                    // Notes with no instrument share one more track, made when needed.
-                    if tracks.len() == song.patches.len() {
-                        tracks.push(Track::new(UNCLASSIFIED, (song.patches.len() % 16) as u8));
-                    }
-                    song.patches.len()
-                });
-                tracks[index].note(note, key, clock, overlap);
-            }
+            Layout::ByPatch => tracks[track_of[&(chip, patch.unwrap_or(song.patches.len()))]].note(note, key, clock, overlap),
             Layout::ByVoice => {
                 let voice = (note.voice as usize).min(2);
-                if last_patch[voice] != Some(patch) {
-                    last_patch[voice] = Some(patch);
+                let track = &mut tracks[track_of[&(chip, voice)]];
+                let last = &mut last_patch[chip as usize * 3 + voice];
+                if *last != Some(patch) {
+                    *last = Some(patch);
                     let name = patch.map_or(UNCLASSIFIED, |i| song.patches[i].name.as_str());
-                    tracks[voice].text(cycle_to_tick(note.start_cycle, clock), name);
+                    track.text(cycle_to_tick(note.start_cycle, clock), name);
                 }
-                tracks[voice].note(note, key, clock, overlap);
+                track.note(note, key, clock, overlap);
             }
         }
     }
@@ -173,7 +202,7 @@ pub fn to_midi(song: &Song, layout: Layout) -> MidiFile {
     for track in tracks {
         bytes.extend(track.chunk(end_tick));
     }
-    MidiFile { bytes, tracks: names, left_out }
+    MidiFile { bytes, tracks: names, chips: slots.iter().map(|&(chip, _)| chip).collect(), left_out }
 }
 
 /// A reader for what [to_midi] writes, for tests: every track's name, text events and
@@ -287,12 +316,12 @@ mod tests {
 
     fn note(start_ms: u64, end_ms: u64, voice: u8, root: Option<u8>, patch: Option<usize>) -> SongNote {
         let cycle = |ms: u64| ms * CLOCK as u64 / 1000;
-        SongNote { start_cycle: cycle(start_ms), end_cycle: cycle(end_ms), voice, root, tuning_cents: 0, patch, tied: false, restarts: false, restruck: false }
+        SongNote { start_cycle: cycle(start_ms), end_cycle: cycle(end_ms), voice, chip: 0, root, tuning_cents: 0, patch, tied: false, restarts: false, restruck: false }
     }
 
     fn song() -> Song {
         Song {
-            clock_hz: CLOCK, frame_cycles: 19_656,
+            clock_hz: CLOCK, frame_cycles: 19_656, chips: 1,
             duration_cycles: 3 * CLOCK as u64,
             patches: vec![patch("bass-1"), patch("lead-2")],
             notes: vec![
@@ -381,7 +410,7 @@ mod tests {
 
     #[test]
     fn an_empty_song_is_still_a_valid_file() {
-        let empty = Song { clock_hz: CLOCK, frame_cycles: 19_656, duration_cycles: 0, patches: Vec::new(), notes: Vec::new() };
+        let empty = Song { clock_hz: CLOCK, frame_cycles: 19_656, duration_cycles: 0, chips: 1, patches: Vec::new(), notes: Vec::new() };
         for layout in [Layout::ByPatch, Layout::ByVoice] {
             let file = read::file(&to_midi(&empty, layout).bytes);
             assert!(file.tracks.iter().all(|track| track.notes.is_empty() && track.end_tick == 0));

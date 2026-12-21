@@ -7,7 +7,8 @@
 //! The sound figure is the band distance of `specmetric` between the two register
 //! streams rendered on the same chip model, with no alignment (both start at cycle 0).
 //! For scale it prints the same distance between the tune on a 6581 and on an 8580.
-//! These are not harness ratios and are never compared with them.
+//! These are not harness ratios and are never compared with them. A tune for two or
+//! three SID chips gets a report for each chip, and the sound is all chips summed.
 //!
 //! --wav writes original.wav and replay.wav (8580) into DIR. They are derived from the
 //! tune: never write them into this repository.
@@ -51,21 +52,35 @@ fn main() {
     }
     let bytes = std::fs::read(&paths[0]).unwrap_or_else(|e| fail(&format!("{}: {e}", paths[0])));
     let song = sid_player::extract::extract_song(&bytes, subsong, secs).unwrap_or_else(|e| fail(&e));
-    let original = recon::original(&bytes, subsong, song.duration_cycles).unwrap_or_else(|e| fail(&e));
-    let replayed = recon::replay(&song);
-    let report = recon::compare(&song, &original, &replayed);
+    let originals = recon::original_chips(&bytes, subsong, song.duration_cycles).unwrap_or_else(|e| fail(&e));
+    // Each chip's notes replayed on a chip of their own, as the tune has them.
+    let parts: Vec<_> = (0..originals.len()).map(|chip| song.of_chip(chip as u8)).collect();
+    let replays: Vec<_> = parts.iter().map(recon::replay).collect();
 
     // A part of the result that the agreement below does not show: an instrument for
     // every odd note raises it.
     let rare = song.note_counts().iter().filter(|&&notes| notes <= 2).count();
     println!("{} instruments, {rare} of them for one or two notes, {:.1} s", song.patches.len(), song.duration_cycles as f64 / song.clock_hz as f64);
-    println!("{report}");
+    for (chip, part) in parts.iter().enumerate() {
+        if parts.len() > 1 {
+            println!("SID {}:", chip + 1);
+        }
+        println!("{}", recon::compare(part, &originals[chip], &replays[chip]));
+    }
 
     // The harness's framing, read only: the numbers below are on no harness scale.
     let cfg = specmetric::Cfg::soasc();
     // On a chip of the song's own clock: an NTSC tune's registers are for the NTSC one.
-    let sound = |model, writes: &[sid_core::trace::RegWrite]| render_clocked(model, writes, song.duration_cycles, cfg.rate, false, song.clock_hz);
-    let (tune_8580, tune_6581, replay_8580) = (sound(ChipModel::Mos8580, &original), sound(ChipModel::Mos6581, &original), sound(ChipModel::Mos8580, &replayed));
+    let sound = |model, chips: &[Vec<sid_core::trace::RegWrite>]| {
+        let mut sum = vec![0.0f32; 0];
+        for writes in chips {
+            let one = render_clocked(model, writes, song.duration_cycles, cfg.rate, false, song.clock_hz);
+            sum.resize(sum.len().max(one.len()), 0.0);
+            sum.iter_mut().zip(&one).for_each(|(sum, sample)| *sum += sample * sid_player::chip_mix_gain(chips.len()));
+        }
+        sum
+    };
+    let (tune_8580, tune_6581, replay_8580) = (sound(ChipModel::Mos8580, &originals), sound(ChipModel::Mos6581, &originals), sound(ChipModel::Mos8580, &replays));
     let distance = cfg.band_log_distance(&replay_8580, &tune_8580);
     let scale = cfg.band_log_distance(&tune_6581, &tune_8580);
     println!("sound          {distance:5.2} dB from the tune (the tune on the other chip model: {scale:.2} dB)");

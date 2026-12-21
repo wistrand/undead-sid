@@ -13,16 +13,26 @@ use crate::{RegWrite, Tune, PAL_FRAME_CYCLES};
 use std::fmt;
 
 /// The tune's own register writes over the first `duration_cycles`: what a [Song] of
-/// that duration was extracted from.
+/// that duration was extracted from. The first chip's, of a tune for several.
 pub fn original(sid_bytes: &[u8], subsong: u32, duration_cycles: u64) -> Result<Vec<RegWrite>, String> {
+    Ok(original_chips(sid_bytes, subsong, duration_cycles)?.swap_remove(0))
+}
+
+/// [original] for every chip of the tune, the first chip's writes first.
+pub fn original_chips(sid_bytes: &[u8], subsong: u32, duration_cycles: u64) -> Result<Vec<Vec<RegWrite>>, String> {
     // On the machine the header names, as the extractor runs it.
-    let video = crate::psid::Psid::parse_any(sid_bytes)?.video;
-    let mut tune = Tune::load_as(sid_bytes, subsong, video)?;
-    let mut writes = Vec::new();
+    let head = crate::psid::Psid::parse_any(sid_bytes)?;
+    let mut tune = Tune::load_as(sid_bytes, subsong, head.video)?;
+    let mut writes = vec![Vec::new(); head.sids.clamp(1, 3) as usize];
     while tune.machine_time() < duration_cycles {
         match tune.play_frame() {
-            Ok(frame) => writes.extend(frame),
+            Ok(frame) => writes[0].extend(frame),
             Err(_) => break, // the extractor stops there too
+        }
+        for (chip, write) in tune.take_extra_writes() {
+            if let Some(of_chip) = writes.get_mut(chip as usize) {
+                of_chip.push(write);
+            }
         }
     }
     Ok(writes)
@@ -76,6 +86,8 @@ fn video_frame(song: &Song) -> u64 {
 
 /// The song played back: every note that has a pitch and a patch, on its own voice, with
 /// its own tuning. Writes are stamped with the start of the frame they belong to.
+/// One chip's worth: of a song for several chips the first chip's notes, and
+/// [Song::of_chip] gives the others'.
 pub fn replay(song: &Song) -> Vec<RegWrite> {
     let mut writes = Vec::new();
     if song.patches.is_empty() {
@@ -85,7 +97,7 @@ pub fn replay(song: &Song) -> Vec<RegWrite> {
     let frame_of = |cycle: u64| cycle / frame_cycles;
     // (frame, 0 = off / 1 = on, note index); offs first within a frame.
     let mut events: Vec<(u64, u8, usize)> = Vec::new();
-    let playable = |note: &crate::song::SongNote| note.root.is_some() && note.patch.is_some() && note.voice <= 2;
+    let playable = |note: &crate::song::SongNote| note.root.is_some() && note.patch.is_some() && note.voice <= 2 && note.chip == 0;
     for (index, note) in song.notes.iter().enumerate() {
         if !playable(note) {
             continue;
@@ -93,7 +105,7 @@ pub fn replay(song: &Song) -> Vec<RegWrite> {
         let start = frame_of(note.start_cycle);
         events.push((start, 1, index));
         // A note that the next on its voice is tied to has no end of its own.
-        let next = song.notes[index + 1..].iter().find(|later| later.voice == note.voice);
+        let next = song.notes[index + 1..].iter().find(|later| later.voice == note.voice && later.chip == note.chip);
         if !next.is_some_and(|later| later.tied && playable(later)) {
             // A note is held for at least one frame.
             events.push((frame_of(note.end_cycle).max(start + 1), 0, index));
@@ -251,14 +263,15 @@ impl fmt::Display for Report {
 /// frames: what is heard of a release. PROVISIONAL: a choice, not a measurement.
 const AFTER_GATE: usize = 8;
 
-/// Compares two register streams of the same song over its duration.
+/// Compares two register streams of the same song over its duration: one chip's, as
+/// [replay] plays one chip's.
 pub fn compare(song: &Song, original: &[RegWrite], replayed: &[RegWrite]) -> Report {
     let ours = frames(replayed, song.duration_cycles, video_frame(song));
     let theirs = frames(original, song.duration_cycles, video_frame(song));
     let mut report = Report {
         frames: theirs.len(),
-        notes: song.notes.len(),
-        notes_played: song.notes.iter().filter(|note| note.root.is_some() && note.patch.is_some()).count(),
+        notes: song.notes.iter().filter(|note| note.chip == 0).count(),
+        notes_played: song.notes.iter().filter(|note| note.chip == 0 && note.root.is_some() && note.patch.is_some()).count(),
         ..Report::default()
     };
     let mut cents: Vec<f64> = Vec::new();
@@ -311,7 +324,8 @@ pub fn compare(song: &Song, original: &[RegWrite], replayed: &[RegWrite]) -> Rep
     report
 }
 
-/// Extract, replay and compare in one call: the song and its report.
+/// Extract, replay and compare in one call: the song and its report, which is of the
+/// first chip.
 pub fn check(sid_bytes: &[u8], subsong: u32, secs: f64) -> Result<(Song, Report), String> {
     let song = crate::extract::extract_song(sid_bytes, subsong, secs)?;
     let report = compare(&song, &original(sid_bytes, subsong, song.duration_cycles)?, &replay(&song));
@@ -441,7 +455,7 @@ mod tests {
 
     #[test]
     fn a_song_with_nothing_to_play_replays_as_silence() {
-        let empty = Song { clock_hz: 985_248, frame_cycles: PAL_FRAME_CYCLES as u32, duration_cycles: 10 * PAL_FRAME_CYCLES, patches: Vec::new(), notes: Vec::new() };
+        let empty = Song { clock_hz: 985_248, frame_cycles: PAL_FRAME_CYCLES as u32, duration_cycles: 10 * PAL_FRAME_CYCLES, chips: 1, patches: Vec::new(), notes: Vec::new() };
         assert!(replay(&empty).is_empty());
         let report = compare(&empty, &[], &[]);
         assert_eq!((report.frames, report.gate.fraction(), report.pitch.fraction()), (10, 1.0, 1.0));

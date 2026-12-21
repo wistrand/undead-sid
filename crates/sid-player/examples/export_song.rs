@@ -5,10 +5,13 @@
 //!                    [--chords-as-notes] [--samples] [--model 6581|8580]
 //!
 //! Writes <out-dir>/song.mid and <out-dir>/song.sidpatch. By default the file has one
-//! track per instrument, and track N plays line N of the bank; --by-voice gives one
+//! track per instrument, and track N plays line N of the bank (of a tune for one chip); --by-voice gives one
 //! track per chip voice instead. --chords-as-notes writes a chord that a voice steps
 //! through as one note per pitch, on an instrument without the arpeggio: for editing the
-//! harmony or for other synthesizers, as the arpeggio is then lost. --samples adds samples.wav if the tune plays digitized
+//! harmony or for other synthesizers, as the arpeggio is then lost. A tune for two or
+//! three SID chips gives one bank and, in song.mid, each chip's tracks after the other's
+//! (named "sid 2: ..."): an instrument is one chip, so each chip's tracks go to an
+//! instance of their own. --samples adds samples.wav if the tune plays digitized
 //! sound through the volume register: that sound alone, without the three voices, on
 //! the chip --model names (6581 if not given), from the start of the tune so that it
 //! lines up with song.mid.
@@ -69,6 +72,10 @@ fn main() {
     let midi = to_midi(&song, layout);
 
     let mut bank = format!("# sidpatch v0: the instruments of {} (subsong {subsong}, {secs}s), in the track order of song.mid\n", paths[0]);
+    if song.chips > 1 {
+        // Track N is line N for one chip only.
+        bank.push_str(&format!("# the tune is for {} SID chips: in song.mid a track named \"sid 2: lead-3\" is the second chip playing the instrument of that name below\n", song.chips));
+    }
     if chords {
         bank.push_str("# chords are written as notes: the instruments that played them have no arpeggio here\n");
     }
@@ -96,6 +103,9 @@ fn main() {
 
     let seconds = song.duration_cycles as f64 / song.clock_hz as f64;
     println!("{} notes, {} instruments, {seconds:.1} s, {} ticks a second", song.notes.len(), song.patches.len(), TICKS_PER_SECOND);
+    if song.chips > 1 {
+        println!("{} SID chips: each chip's tracks are for an instrument of its own", song.chips);
+    }
     for (index, name) in midi.tracks.iter().enumerate() {
         println!("  track {}: {name}", index + 1);
     }

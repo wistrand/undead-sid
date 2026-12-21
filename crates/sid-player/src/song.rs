@@ -22,8 +22,12 @@ pub struct SongNote {
     /// For a note cut short, the cycle of what cut it: the end of the run, or the next
     /// gate-on on the voice.
     pub end_cycle: u64,
-    /// The physical voice, 0 to 2.
+    /// The physical voice, 0 to 2, of the chip the note is on.
     pub voice: u8,
+    /// The SID chip, 0 for the first. Above 0 only in a tune written for two or three
+    /// chips. A chip's three voices belong together: they share its filter, and ring
+    /// modulation and sync couple them. Never move a note to another chip's voice.
+    pub chip: u8,
     /// MIDI note number. None if the voice's frequency register was zero for the whole
     /// note, or the pitch is outside MIDI's range.
     pub root: Option<u8>,
@@ -59,13 +63,24 @@ pub struct Song {
     pub frame_cycles: u32,
     /// How much of the tune was played.
     pub duration_cycles: u64,
+    /// How many SID chips the tune is written for, 1 to 3. The notes of all of them are
+    /// in [Song::notes], and they share [Song::patches].
+    pub chips: u8,
     /// Every instrument found, most used first.
     pub patches: Vec<Patch>,
-    /// In order of start, then voice.
+    /// In order of start, then chip, then voice.
     pub notes: Vec<SongNote>,
 }
 
 impl Song {
+    /// What one chip plays, as a song for one chip (its notes have chip 0), for whatever
+    /// plays or checks a single chip. The instruments are all kept, so a patch index
+    /// means the same in every chip's song.
+    pub fn of_chip(&self, chip: u8) -> Song {
+        let notes = self.notes.iter().filter(|note| note.chip == chip).map(|note| SongNote { chip: 0, ..note.clone() }).collect();
+        Song { chips: 1, patches: self.patches.clone(), notes, ..*self }
+    }
+
     /// How many notes each of [Song::patches] plays, tied notes included.
     pub fn note_counts(&self) -> Vec<usize> {
         let mut counts = vec![0; self.patches.len()];
@@ -123,10 +138,10 @@ impl Song {
         let mut notes: Vec<SongNote> = Vec::with_capacity(self.notes.len());
         // Per voice: where the pitch program in play started, and whether the last note
         // was a chord. A note cannot be tied to one.
-        let mut began = [0u64; 3];
-        let mut after_chord = [false; 3];
+        let mut began = [0u64; 9];
+        let mut after_chord = [false; 9];
         for note in &self.notes {
-            let voice = (note.voice as usize).min(2);
+            let voice = (note.chip as usize * 3 + note.voice as usize).min(8);
             if !note.tied || note.restarts {
                 began[voice] = note.start_cycle;
             }
@@ -145,7 +160,7 @@ impl Song {
                 _ => notes.push(single),
             }
         }
-        notes.sort_by_key(|note| (note.start_cycle, note.voice));
+        notes.sort_by_key(|note| (note.start_cycle, note.chip, note.voice));
 
         let with_chords: BTreeSet<usize> = (0..self.patches.len()).filter(|&i| chords[i].is_some()).map(|i| rank_of[joined[i]]).collect();
         Song { patches, notes: one_at_a_time(notes, &with_chords, call), ..*self }
@@ -194,15 +209,15 @@ fn chord(patch: &Patch) -> Option<Chord> {
     Some(Chord { from: *from, offsets: pitches.into_iter().collect(), runs_on: patch.wave.iter().any(|(control, _)| control & 1 == 0) })
 }
 
-/// No key of `patches` held twice: where a note starts on a key that another voice holds
+/// No key of `patches` held twice on a chip: where a note starts on a key that another voice holds
 /// with the same patch, the earlier one ends and the later one is held for as long as
 /// either was. Two that start within a player call of each other are one note.
 fn one_at_a_time(notes: Vec<SongNote>, patches: &BTreeSet<usize>, call: u64) -> Vec<SongNote> {
     let mut out: Vec<SongNote> = Vec::with_capacity(notes.len());
-    let mut held: HashMap<(usize, u8), usize> = HashMap::new();
+    let mut held: HashMap<(u8, usize, u8), usize> = HashMap::new();
     for mut note in notes {
         if let (Some(patch), Some(root)) = (note.patch.filter(|patch| patches.contains(patch)), note.root) {
-            if let Some(before) = held.get(&(patch, root)).map(|&at| &mut out[at]).filter(|before| before.end_cycle > note.start_cycle) {
+            if let Some(before) = held.get(&(note.chip, patch, root)).map(|&at| &mut out[at]).filter(|before| before.end_cycle > note.start_cycle) {
                 let end = before.end_cycle.max(note.end_cycle);
                 if note.start_cycle - before.start_cycle < call {
                     before.end_cycle = end;
@@ -211,7 +226,7 @@ fn one_at_a_time(notes: Vec<SongNote>, patches: &BTreeSet<usize>, call: u64) -> 
                 before.end_cycle = note.start_cycle;
                 note.end_cycle = end;
             }
-            held.insert((patch, root), out.len());
+            held.insert((note.chip, patch, root), out.len());
         }
         out.push(note);
     }
@@ -241,13 +256,13 @@ mod tests {
 
     /// A note of `patch` from one player call to another.
     fn note(voice: u8, from: u64, to: u64, root: u8, patch: usize) -> SongNote {
-        SongNote { start_cycle: from * CALL, end_cycle: to * CALL, voice, root: Some(root), tuning_cents: 0, patch: Some(patch), tied: false, restarts: false, restruck: false }
+        SongNote { start_cycle: from * CALL, end_cycle: to * CALL, voice, chip: 0, root: Some(root), tuning_cents: 0, patch: Some(patch), tied: false, restarts: false, restruck: false }
     }
 
     /// Patches are given as what follows the name in a bank's line.
     fn song(patches: &[&str], notes: Vec<SongNote>) -> Song {
         let patches = patches.iter().enumerate().map(|(i, line)| Patch::parse_line(&format!("patch arp-{} {line}", i + 1)).unwrap().unwrap()).collect();
-        Song { clock_hz: 985_248, frame_cycles: CALL as u32, duration_cycles: 1000 * CALL, patches, notes }
+        Song { clock_hz: 985_248, frame_cycles: CALL as u32, duration_cycles: 1000 * CALL, chips: 1, patches, notes }
     }
 
     fn table(steps: &[i16], end: TableEnd) -> PitchProg {

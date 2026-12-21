@@ -1054,3 +1054,7 @@ highest 3.37 (Eviltwin). The first chip's stream is now that chip's alone: Honey
 
 Cost to single-chip tunes of the check in the PSID bus: Commando, 30 minutes of tune
 through `psid_trace`, 512 to 518 ms before and 524 to 528 ms after (best three of eight).
+
+Song export of the same 364 files, 60 s each (`export_song`), with every chip's notes
+and one bank: no error. 17,816 instruments in all, 2,575 of them played on more than one
+chip, in 233 of the files. Six files have notes on one chip only in that minute.
