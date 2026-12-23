@@ -1,0 +1,2 @@
+rule: JSON: UTF-8 with no byte order mark
+error

@@ -1,0 +1,18 @@
+{
+  "rule": "Call 0: the modulator sets the voice before the note's (the third before the first) if that voice holds no note, and ends what was there",
+  "chip": "pal",
+  "calls": 12,
+  "bank": {"sidpatch": 1, "patches": [
+    {"id": "bell", "name": "bell", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 0, "release": 9}, "wave": [{"control": ["gate", "ring", "triangle"]}], "modulator": {"pitch": {"kind": "interval", "cents": 1902}}},
+    {"id": "sync", "name": "sync", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 0, "release": 9}, "wave": [{"control": ["gate", "sync", "saw"]}], "modulator": {"pitch": {"kind": "register", "value": 4660}}},
+    {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 1000, "step": 100}}
+  ]},
+  "events": [
+    {"call": 0, "voice": 0, "on": "bell", "note": 60},
+    {"call": 2, "voice": 1, "on": "lead", "note": 72},
+    {"call": 4, "voice": 2, "on": "sync", "note": 48},
+    {"call": 6, "voice": 1, "off": true},
+    {"call": 8, "voice": 2, "on": "bell", "note": 55},
+    {"call": 10, "voice": 1, "on": "sync", "note": 60}
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "rule": "pitch, kind chords: a note plays the table of the chord it names, and the first if it names none or one the patch has not",
+  "chip": "pal",
+  "calls": 10,
+  "bank": {"sidpatch": 1, "patches": [
+    {"id": "arp", "name": "arp", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pitch": {"kind": "chords", "chords": [{"steps": [0, 400, 700], "end": {"kind": "loop"}}, {"steps": [1200, 0, 300, 700], "end": {"kind": "loop", "from": 1}}, {"steps": [{"register": 4660}, 500], "end": {"kind": "hold"}}]}}
+  ]},
+  "events": [
+    {"call": 0, "voice": 0, "on": "arp", "note": 60},
+    {"call": 0, "voice": 1, "on": "arp", "note": 60, "chord": 1},
+    {"call": 0, "voice": 2, "on": "arp", "note": 60, "chord": 2},
+    {"call": 6, "voice": 2, "on": "arp", "note": 72, "chord": 3},
+    {"call": 7, "voice": 0, "on": "arp", "note": 48, "chord": 1}
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "rule": "Later calls: the pulse width of a sweep stops at 0 and 4095, of a wrap goes round, of a swing turns at its ends and starts where start says",
+  "chip": "pal",
+  "calls": 24,
+  "bank": {"sidpatch": 1, "patches": [
+    {"id": "sweep", "name": "sweep", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 3900, "step": 60}},
+    {"id": "wrap", "name": "wrap", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "wrap", "start": 3900, "step": 60}},
+    {"id": "swing", "name": "swing", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "swing", "low": 256, "high": 300, "step": 16, "start": 280}},
+    {"id": "down", "name": "down", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 100, "step": -30}}
+  ]},
+  "events": [
+    {"call": 0, "voice": 0, "on": "sweep", "note": 60},
+    {"call": 0, "voice": 1, "on": "wrap", "note": 60},
+    {"call": 0, "voice": 2, "on": "swing", "note": 60},
+    {"call": 12, "voice": 0, "on": "down", "note": 60},
+    {"call": 18, "voice": 2, "off": true}
+  ]
+}

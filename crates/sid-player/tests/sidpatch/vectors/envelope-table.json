@@ -1,0 +1,18 @@
+{
+  "rule": "Later calls: an envelope table step is written at its call while the note is held, and not after the note-off; the cut",
+  "chip": "pal",
+  "calls": 16,
+  "bank": {"sidpatch": 1, "patches": [
+    {"id": "drum", "name": "drum", "envelope": {"kind": "table", "attack": 0, "decay": 8, "sustain": 15, "release": 5, "steps": [{"at": 2, "attack": 0, "decay": 8, "sustain": 9, "release": 6}, {"at": 5, "attack": 3, "decay": 3, "sustain": 3, "release": 3}]}, "wave": [{"control": ["gate", "noise"]}], "cut": {"kind": "envelope", "after": 2, "attack": 0, "decay": 0, "sustain": 0, "release": 0}},
+    {"id": "short", "name": "short", "envelope": {"kind": "table", "attack": 1, "decay": 1, "sustain": 1, "release": 1, "steps": [{"at": 6, "attack": 9, "decay": 9, "sustain": 9, "release": 9}]}, "wave": [{"control": ["gate", "saw"]}]},
+    {"id": "now", "name": "now", "envelope": {"kind": "fixed", "attack": 2, "decay": 4, "sustain": 6, "release": 8}, "wave": [{"control": ["gate", "saw"]}], "cut": {"kind": "envelope", "after": 0, "attack": 0, "decay": 0, "sustain": 15, "release": 1}}
+  ]},
+  "events": [
+    {"call": 0, "voice": 0, "on": "drum", "note": 60},
+    {"call": 0, "voice": 1, "on": "short", "note": 60},
+    {"call": 0, "voice": 2, "on": "now", "note": 60},
+    {"call": 4, "voice": 1, "off": true},
+    {"call": 7, "voice": 2, "off": true},
+    {"call": 9, "voice": 0, "off": true}
+  ]
+}

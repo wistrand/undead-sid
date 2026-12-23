@@ -1058,3 +1058,296 @@ through `psid_trace`, 512 to 518 ms before and 524 to 528 ms after (best three o
 Song export of the same 364 files, 60 s each (`export_song`), with every chip's notes
 and one bank: no error. 17,816 instruments in all, 2,575 of them played on more than one
 chip, in 233 of the files. Six files have notes on one chip only in that minute.
+
+## The envelope in the replay check (2026-12-22)
+
+Not a chip-model change and no harness ratio. `recon::compare` now counts the voice-frames
+on which tune and replay have the same four envelope values, under the gate and in the
+frames after it. Before, it compared no envelope register: with every patch's attack at
+15, Clean Room's replay is 20 dB quieter and every other line of the report is the same
+(`a_replay_with_another_envelope_is_told_apart`).
+
+First run, `song_check`, 60 s, the first chip of each tune:
+
+| Tunes                                                 | Under the gate                     | After the gate                     |
+|-------------------------------------------------------|------------------------------------|------------------------------------|
+| `clean_room.sid`                                      | 100.0 %                            | 100.0 %                            |
+| `kite_circuit.sid`                                    | 90.9 %                             | 73.4 %                             |
+| the ten fetched tunes of `tests/song_real.rs`         | 100 % for nine; Comic Bakery 85.8 % | 99.3 % or more for nine; Monty on the Run 57.5 % |
+| 31 tunes for several chips (every twelfth of the 364) | 100 % for 24; lowest 45.1 % (Guilty Pleasures) | 100 % for 13; lowest 0.0 % (Super Mario Bros) |
+
+What the misses are, where looked at:
+
+- Kite Circuit: its drums get a new envelope four calls into the note (`$0896` where the
+  patch has `$08F5`), 652 voice-frames in the minute. The tune writes the envelope under
+  the gate, and a patch has one envelope.
+- Comic Bakery: the envelope changes under a held gate (`$13DC` where the patch of the
+  tied note has `$C9DC`).
+- After the gate, not looked at tune by tune. Inferred: the next note's envelope written
+  ahead of its gate, which the replay writes at the note-on.
+
+So the envelope written under the gate is real in the repertoire and in one of the two
+original tunes: the measurement the `envelope` `kind` of
+[plan-sidpatch-v1.md](plan-sidpatch-v1.md) asked for, in a first form. Still to count:
+how many notes, over a few hundred tunes.
+
+## What a patch cannot hold: a survey (2026-12-22)
+
+Step 2 of [plan-sidpatch-v1.md](plan-sidpatch-v1.md). Not a chip-model change and no
+harness ratio. The `patch_survey` example on 406 tunes of HVSC 85 (every 150th file in
+byte order, 408 picked, 2 with an error), the first 60 s of each: 269,937 notes and
+9,061 instruments. Registers are read half a call after each call since the note's
+gate. An instrument is judged when it has 5 notes that qualify; "most" is 80 %.
+
+Cutoff, of instruments routed to the filter with a mode set (2,427 in 297 of the
+tunes). By how many calls of the note are compared:
+
+| The cutoff over the first calls of the instrument's notes               | 4 calls | 8 calls | 16 calls |
+|--------------------------------------------------------------------------|---------|---------|----------|
+| too few notes that long to say                                           | 384     | 655     | 1,026    |
+| stays where it is on most notes                                          | 152     | 113     | 49       |
+| one curve at the same values on most notes: it starts again with the note | 433     | 316     | 147      |
+| one curve from wherever the cutoff was on most notes                     | 42      | 30      | 4        |
+| moves, with no one curve                                                 | 309     | 206     | 94       |
+
+- At 8 calls 316 of the 665 instruments that can be judged (48 %) have a cutoff curve
+  that starts again with the note, in 147 of the 406 tunes. A patch holds one cutoff.
+- 206 (31 %) move with no one curve: the song's movement, or one this survey does not
+  see. They are in 94 tunes.
+- Overcounted by instrument, not by tune: the filter is one for the chip, so a curve
+  started by one voice's note is also seen by a note of another voice that starts with
+  it.
+
+Envelope written under the gate (notes of two calls or more whose gate is set):
+
+- 3,186 of 250,135 notes (1.3 %), in 49 of the tunes; in 19 of them 5 % of the notes
+  or more.
+- 64 of 4,641 judged instruments (1.4 %) change it the same way on most of their notes,
+  in 21 tunes; 36 more change it on a fifth of their notes or more with no one way.
+- The first change comes at call 1 for 133 notes, call 2 for 542, calls 3 to 4 for
+  1,313, calls 5 to 8 for 606, later for 592. 1,137 notes change it more than once.
+- A tied note with an envelope of its own: 10 of 29,311 tied notes. Not a case.
+
+Instruments that differ in their chord only (`Song::with_chords_as_notes`): 9,061
+instruments become 8,673 (4.3 % fewer). 106 of the tunes lose at least one, 18 lose a
+fifth or more.
+
+Kite Circuit, three minutes, as a check against the outside review's own count: six
+filtered instruments, five with one curve at 8 calls and one without. The same.
+
+## PatchSynth on the rules of version 1 (2026-12-22)
+
+`PatchSynth` now converts every patch to version 1 of the format when it is built
+(`bank::Patch::from_version0`) and plays by the rules of "Playing a patch" in
+`docs/sidpatch.md`: pitch from the cents above MIDI note 0 in integers
+(`bank::register`), the gate as the steps have it, the filter moved by the note that
+started last with a filter of its own, the pulse width written whatever the waveform.
+Its controls (bend, pressure, pedal, ties, voice allocation) are as they were.
+
+The replay check (`song_check`, 60 s, first chip) before and after, on the two original
+tunes and six of the fetched ones (Arkanoid, Crazy Comets, Warhawk, Last Ninja 3,
+Supremacy, Byterapers Introsound):
+
+- Gate, waveform, ring and sync, envelope, filter routing and mode, pulse-width and
+  cutoff error: the same figure on every tune.
+- Pitch within 50 cents: the same share on every tune. Median error lower on four
+  (Arkanoid 0.8 to 0.0 cents, Warhawk 0.4 to 0.3, Last Ninja 3 0.4 to 0.2, Supremacy 0.3
+  to 0.2), unchanged on the others: a step is now the nearest register value, where it
+  was the note's rounded register times a ratio with the fraction dropped.
+- Sound: within 0.11 dB of before on every tune, in both directions (Clean Room 2.69 to
+  2.66 dB, Kite Circuit 3.62 to 3.59, Arkanoid 3.52 to 3.63).
+
+The plugin repository (`fd4c344`) compiles against it unchanged (`cargo check`, into a
+scratch target directory).
+
+## The envelope and the cutoff of an instrument, extracted (2026-12-22)
+
+The extractor now reads, for every instrument, what its notes do alike under the gate
+(`under_the_gate` in `extract.rs`, constants `CUTOFF_FRAMES` and `CUTOFF_NOTES`): the
+envelope written again after the note-on, and the cutoff call by call from the note-on.
+Where four notes in five agree they go into the instrument's version 1 program
+(`Song::programs`) as an envelope table and a filter table, which the replay plays.
+The patches of version 0 are as they were.
+
+`song_check --plain` replays without them. With and without, 60 s, first chip:
+
+| Tune           | Envelope, gated      | Cutoff error        | Sound               |
+|----------------|----------------------|---------------------|---------------------|
+| Clean Room     | 100.0 % both         | 4.7 % to 1.6 %      | 2.66 to 2.65 dB     |
+| Kite Circuit   | 90.9 % to 100.0 %    | 9.4 % to 3.7 %      | 3.59 to 3.34 dB     |
+| Arkanoid       | 100.0 % both         | 12.9 % to 1.5 %     | 3.63 to 3.27 dB     |
+| Warhawk        | 77.3 % to 97.1 %     | unchanged           | 5.09 to 5.17 dB     |
+
+Kite Circuit's envelope after the gate went from 73.4 % to 80.4 %.
+
+On 85 tunes of HVSC (every 700th file from the 350th, the 85 of 87 that load):
+
+- Envelope under the gate: higher on 6, lower on none (ChechnoBankh 33.3 % to 100 %,
+  Church Bells 61.3 % to 99.8 %, Pinball Dreams Beatbox 90.8 % to 99.8 %).
+- Cutoff error: lower on 42 of the 60 tunes that use the filter, higher on 1 (Verdict
+  Intro 2, 16.6 % to 20.2 %, not looked into). Mean over the 60: 14.2 % to 11.5 %.
+  Largest: Gold 25.9 % to 2.9 %, Junglerock 17.4 % to 0.3 %, Best of 1993 12.0 % to 0.1 %.
+- Sound: lower by more than 0.05 dB on 18, higher on 1 (Believe.sid 4.02 to 4.1 dB); mean change -0.20 dB.
+- Gate, waveform and pitch: the same figure on every tune.
+
+Not done: a cutoff that moves with the song and not the note still plays as one value
+(the survey's 31 % of judged filtered instruments).
+
+### Vibrato in register units
+
+`in_register_units` in `extract.rs` (constants `VIBRATO_CENTS`, `VIBRATO_UNITS`) writes a
+pitch table as offsets in register units where an instrument's notes, over half an
+octave or more, all move by the same register values. On the same 85 tunes: 52 of
+2,249 instruments in 26 tunes. The replay check does not show a gain: pitch within 50
+cents moved on 3 of the 26 (Chicago Song 99.9 % to 100 %, Curvy Introtune 99.9 % to
+100 %, Metabolic Moog 78.1 % to 77.9 %), sound by 0.03 dB at most either way. That is
+expected of this check, which replays each note at the pitch the table was read from;
+the difference is at pitches the tune did not play. It is unmeasured there.
+
+## The song's filter, routed-only instruments and the modulator (2026-12-22)
+
+Three additions to the extractor, all in `under_the_gate` and its helpers in `extract.rs`:
+
+- `Song::filter`: every change of a chip's cutoff, resonance and modes, call by call.
+- An instrument that is routed through the filter, has no curve of its own and does
+  not stay on one cutoff in four calls of five is `Filter::Routed` in its program. While
+  the note last started with a filter is of such an instrument, `recon::replay` plays
+  the filter from `Song::filter` (`PatchSynth::set_filter`).
+- `modulator`: the pitch of the voice an instrument takes ring modulation or sync from,
+  where that voice has no gate and no waveform in four notes of five
+  (`MODULATOR_CENTS`).
+
+Same 85 HVSC tunes, 60 s, against the figures of the section before (with the envelope
+and cutoff tables and the register-unit vibrato):
+
+| What                                   | Before          | After           |
+|----------------------------------------|-----------------|-----------------|
+| Mean cutoff error, 57 tunes with a filter | 12.0 %          | 6.9 %           |
+| Cutoff error lower / higher            |                 | 42 / 0          |
+| Sound lower / higher by 0.05 dB or more |                | 32 / 2          |
+| Mean change of sound                   |                 | -0.31 dB        |
+
+Largest in sound: Chromosphere 12.53 to 7.24 dB, Zevraj Dobra 7.84 to 4.18, Cold 5.40 to
+2.71, Delicious tune 3 6.32 to 4.13. Higher: Pinball Dreams Beatbox 7.85 to 8.37 (not
+looked into), Here She Come 12.32 to 12.40. Routed-only: 276 of 620 filtered
+instruments, in 44 tunes. Clean Room, Kite Circuit and Arkanoid: cutoff error 1.6 %, 3.3 %
+and 0.8 % (were 1.6 %, 3.7 %, 1.5 %).
+
+The modulator: 1 of 172 instruments with ring modulation or sync (Ode to Xayne). A
+first rule that took any voice with its gate clear found 9 and was dropped: in Poland Is
+a Ukraine the voice was a note still in its release, and the patch's write of 0 to its
+control register cut it (sound 3.71 to 6.18 dB). With the rule as it is that tune is at
+3.71 dB. Most ring and sync sources in these tunes are voices playing notes of their
+own, which is the song's and not a patch's.
+
+A routed-only instrument has no cutoff, resonance or modes of its own in a version 1
+bank. A player without the song's filter (`Song::filter` is not in the MIDI file yet)
+plays it through whatever the filter was left at. `Song::patches` still has the one
+value version 0 held.
+
+## The chord kept on the note (2026-12-22)
+
+`Song::with_chords_on_notes` joins the instruments that differ only in the chord they
+arpeggiate (what `chord` in `song.rs` takes for one, and a program equal in everything
+but its pitch table). The instrument holds each chord as a table (pitch kind `chords`
+in version 1), `SongNote::chord` says which a note plays, and a MIDI file says it by
+the velocity. `song_check --chords-on-notes`, 60 s, on 93 tunes (the 85 of the sections
+above, the two demo tunes and the six fetched ones):
+
+| Measure                              | Default | Chords on notes |
+|--------------------------------------|---------|-----------------|
+| instruments, all tunes               | 2458    | 2356            |
+| tunes with fewer instruments         |         | 29              |
+| tunes with more than 16 instruments  | 56      | 55              |
+| tunes with any replay figure changed |         | 0               |
+
+Every line of the report (gate, waveform, envelope, pitch, pulse, filter, sound) is
+the same with and without, on all 93. Most saved: Kite Circuit 59 to 41, Bryllyant 42
+to 31, Stayin Alive 82 to 73, Dreamland 23 to 15, Junglerock 32 to 26.
+
+## A review of the version 1 work: the filter of a tied note (2026-12-23)
+
+Found by reading the code, fixed, and measured with `song_check`, 60 s, on the same 93
+tunes, before and after.
+
+- `recon::replay` decided whose the filter is from every note-on in the song, also a
+  note tied on under a held one. `PatchSynth` starts nothing for such a note
+  (`retune_voice`, `tie_voice`), so the two disagreed: a tie with a filter of its own
+  over a routed-only note stopped the song's filter and nothing moved the cutoff after
+  it. Now only a note that starts counts.
+
+| Tune                         | Cutoff error before | after | Sound before | after   |
+|------------------------------|---------------------|-------|--------------|---------|
+| Chromosphere                 | 0.2 %               | 0.0 % | 7.24 dB      | 6.87 dB |
+| Broken Circuits Part 1 short | 2.5 %               | 2.3 % | 9.89 dB      | 9.81 dB |
+| Rowman                       | 3.7 %               | 2.9 % | 6.46 dB      | 6.49 dB |
+
+  The other 90 reports are the same to the character.
+- `Song::with_chords_as_notes` rebuilt each program from its version 0 patch and so
+  dropped the modulator and a pitch table in register units. It keeps the program now,
+  without the pitch where the chord is written as notes.
+- `export_song --v1`: a call every fewer cycles than the format's least rate of 1000
+  (the hosts allow down to `MIN_FRAME_CYCLES`) is not written, the default is; a tune with no instruments gets no bank, not an error; an envelope write
+  later than call 65535 of a note is left out of the table.
+
+Checked again after the fixes: `with_chords_on_notes` leaves every line of the report
+the same on all 93 tunes (2458 to 2356 instruments, as before). The workspace tests
+pass in release and, for `sid-player` and `sid-instrument`, in a debug build, which
+checks integer overflow (the release run does not).
+
+## A tune that is not notes: GubbLIITCH (2026-12-23)
+
+`MUSICIANS/J/Jammer/GubbLIITCH.sid` (RSID) writes all 32 SID registers in a loop about
+1,400 times a second (45,000 writes a second, every register at the same rate), with
+counters and bit patterns for values: the control register steps through 00, 01, 02.
+The extractor takes each time bit 0 goes high for a note-on. `song_check`, 180 s:
+
+| Measure                               | GubbLIITCH       | Highest of the 93 tunes        |
+|---------------------------------------|------------------|--------------------------------|
+| notes a second                        | 357              | 33.5 (Jazzy Thing v2)          |
+| instruments                           | 4265             | 102 (Leccy Test)               |
+| of them for one or two notes          | 2429             |                                |
+| notes replayed                        | 27003 of 64289   |                                |
+| gate agreement                        | 62.9 %           | 99.7 % or more on 92 of the 93 |
+| sound, the replay against the tune    | 8.98 dB          |                                |
+| sound, the tune on the other chip     | 6.18 dB          |                                |
+
+The replay is further from the tune than the tune on the wrong chip model is. No patch
+shape holds this, and the format is not changed for it: as with volume-register
+samples, the register stream is the only faithful form.
+
+Built: `Song::too_many_notes` gives the notes a second for each chip where they pass
+`NOTES_A_SECOND_MAX` in `song.rs`, and `export_song` and `song_check` then print a
+warning. PROVISIONAL: the threshold is a choice between two measurements, from one
+tune of this kind. Open: Rave Mix has a gate agreement of 0 % among the 93 and has not
+been looked at.
+
+## Chords on notes by default (2026-12-23)
+
+The instrument's program holds the chords now (`Program::chords` in `sid-instrument`,
+13 beside the pitch table, 24 steps each), so `Song::with_chords_on_notes` joins at
+most 14 chords a sound (`CHORDS_MAX`, 28 before) and only chords of 24 steps or fewer
+(`CHORD_STEPS_MAX`). `song_check --chords-on-notes`, 60 s, the same 93 tunes:
+
+| Measure                              | 28 chords, any length | 14 chords of 24 steps |
+|--------------------------------------|-----------------------|-----------------------|
+| instruments, all tunes (2458 before) | 2356                  | 2357                  |
+| tunes with any replay figure changed | 0                     | 0                     |
+
+The one instrument more is in Gold (10 to 11).
+
+The plugin's own replay of an export (one instance a track, mixed; Kite Circuit, 60 s),
+with an instrument for each chord and with the chords on the notes, compared by a mean
+band difference (24 log-spaced bands, 2048-sample frames, levels matched, bands under
+30 dB left out; not the harness metric, so not comparable with its numbers):
+
+| Compared                                     | Mean band difference |
+|----------------------------------------------|----------------------|
+| the two replays                              | 0.38 dB              |
+| the tune, the replay with 59 instruments     | 2.68 dB              |
+| the tune, the replay with 41 instruments     | 2.68 dB              |
+
+Sample by sample the two replays differ (the oscillators of one instance are not where
+those of several were), which is why bands are compared. `export_song` joins by
+default from this date and writes version 1; `--chords-as-instruments` and `--v0` give
+what it wrote before.

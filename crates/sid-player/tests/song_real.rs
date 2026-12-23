@@ -85,8 +85,11 @@ fn checked(name: &str, bytes: &[u8]) -> (Song, Report) {
 
 #[test]
 fn the_original_tunes_keep_their_measured_reconstruction() {
-    // (file, notes in 30 s, floor for the share of pitched frames within 50 cents)
-    for (file, notes, pitch_floor) in [("clean_room.sid", 429, 0.99), ("kite_circuit.sid", 323, 0.99)] {
+    // (file, notes in 30 s, floor for the share of pitched frames within 50 cents, floors
+    // for the envelope under the gate and after it). Kite Circuit's drums get a new
+    // envelope four calls into the note, which a patch cannot hold yet
+    // (agent_docs/plan-sidpatch-v1.md): its floors are what it reached, 2026-12-22.
+    for (file, notes, pitch_floor, envelope_floor, after_floor) in [("clean_room.sid", 429, 0.99, 0.995, 0.995), ("kite_circuit.sid", 323, 0.99, 0.995, 0.70)] {
         let bytes = std::fs::read(root().join("docs/tunes").join(file)).unwrap();
         let (song, report) = checked(file, &bytes);
         assert_eq!(song.notes.len(), notes, "{file}");
@@ -94,6 +97,8 @@ fn the_original_tunes_keep_their_measured_reconstruction() {
         assert!(report.gate.fraction() > 0.995, "{file}\n{report}");
         assert!(report.waveform.fraction() > 0.995, "{file}\n{report}");
         assert!(report.ring_sync.fraction() > 0.995, "{file}\n{report}");
+        assert!(report.envelope.fraction() > envelope_floor, "{file}\n{report}");
+        assert!(report.after_envelope.fraction() > after_floor, "{file}\n{report}");
         assert!(report.pitch.fraction() > pitch_floor, "{file}\n{report}");
         assert!(report.pulse_error < 0.05, "{file}\n{report}");
         assert!(report.routing.fraction() > 0.92, "{file}\n{report}");
@@ -102,6 +107,51 @@ fn the_original_tunes_keep_their_measured_reconstruction() {
         let again = recon::check(&bytes, 0, SECONDS).unwrap();
         assert!(again.0 == song && again.1 == report, "{file}: not repeatable");
     }
+}
+
+/// A song's programs hold what its patches cannot: Kite Circuit's drums get a new
+/// envelope four calls into the note, and its bass a cutoff that falls from every
+/// note-on. Without them the replay is as far off as version 0 of the format left it.
+#[test]
+fn a_songs_programs_hold_the_envelope_and_cutoff_its_patches_cannot() {
+    use sid_player::bank::Filter;
+    let bytes = std::fs::read(root().join("docs/tunes/kite_circuit.sid")).unwrap();
+    let (song, report) = checked("kite_circuit.sid", &bytes);
+    assert_eq!(song.programs.len(), song.patches.len());
+    let tables = song.programs.iter().filter(|program| !program.envelope.steps.is_empty()).count();
+    let curves = song.programs.iter().filter(|program| matches!(program.filter, Some(Filter::Table { .. }))).count();
+    assert!(tables >= 1 && curves >= 1, "{tables} envelope tables, {curves} cutoff curves");
+    assert!(song.programs.iter().any(|program| program.envelope.steps.first().is_some_and(|&(at, _)| at == 4)), "the drums' envelope is written four calls in");
+
+    let mut plain = song.clone();
+    plain.programs.clear();
+    let original = recon::original(&bytes, 0, song.duration_cycles).unwrap();
+    let before = recon::compare(&plain, &original, &recon::replay(&plain));
+    assert!(before.envelope.fraction() < 0.95 && report.envelope.fraction() > 0.995, "{before}\n{report}");
+    assert!(report.cutoff_error < before.cutoff_error * 0.6, "{before}\n{report}");
+    assert_eq!((before.gate, before.waveform, before.pitch), (report.gate, report.waveform, report.pitch));
+    // And where a cutoff moves with the song, the instrument only routes its voice and
+    // the song has the filter.
+    assert!(song.programs.iter().any(|program| program.filter == Some(Filter::Routed)));
+    assert!(song.filter.len() > 10 && song.filter.windows(2).all(|pair| pair[0].cycle <= pair[1].cycle));
+}
+
+/// A replay with another envelope is no replay of the tune, and the report says so:
+/// with every attack at its slowest, nothing else in the report moves.
+#[test]
+fn a_replay_with_another_envelope_is_told_apart() {
+    let bytes = std::fs::read(root().join("docs/tunes/clean_room.sid")).unwrap();
+    let (song, report) = checked("clean_room.sid", &bytes);
+    let mut slow = song.clone();
+    // What is played is the song's programs.
+    for program in &mut slow.programs {
+        program.envelope.start.attack = 15;
+    }
+    let original = recon::original(&bytes, 0, song.duration_cycles).unwrap();
+    let changed = recon::compare(&slow, &original, &recon::replay(&slow));
+    assert!(report.envelope.fraction() > 0.995 && changed.envelope.fraction() < 0.05, "{report}\n{changed}");
+    assert!(changed.envelope.of == report.envelope.of && changed.envelope.of > 1000);
+    assert_eq!((changed.gate, changed.waveform, changed.pitch, changed.pulse_error), (report.gate, report.waveform, report.pitch, report.pulse_error));
 }
 
 #[test]
@@ -131,6 +181,9 @@ fn fetched_tunes_export_and_replay() {
         assert!(report.notes_played as f64 >= 0.98 * report.notes as f64, "{name}\n{report}");
         assert!(report.gate.fraction() > 0.99, "{name}\n{report}");
         assert!(report.waveform.fraction() > 0.99, "{name}\n{report}");
+        // Comic Bakery writes the envelope again under a held gate (85.8 %); the rest
+        // reach 100 %. After the gate there is no common floor: Monty on the Run 57.5 %.
+        assert!(report.envelope.fraction() > 0.84, "{name}\n{report}");
         assert!(report.filter_mode.fraction() > 0.99, "{name}\n{report}");
         assert!(report.pitch.fraction() > 0.95, "{name}\n{report}");
         assert!(report.routing.fraction() > 0.90, "{name}\n{report}");

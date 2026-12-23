@@ -2,7 +2,19 @@
 //! bank (a thin wrapper over `sid_player::extract::extract_song` and `sid_player::midi`).
 //!
 //! Usage: export_song <tune.sid> <out-dir> [--secs N] [--subsong N] [--by-voice]
-//!                    [--chords-as-notes] [--samples] [--model 6581|8580]
+//!                    [--chords-as-notes] [--chords-as-instruments] [--samples]
+//!                    [--model 6581|8580] [--v0]
+//!
+//! The bank is version 1 of the format (docs/sidpatch.md), and instruments that differ
+//! only in the chord they arpeggiate are one: the instrument holds every chord, and a
+//! note says which it plays by its velocity, 100 for the first and one more for each
+//! after it. The sound is unchanged; a player that does not read the velocity plays
+//! every note with the first chord. --chords-as-instruments keeps an instrument for
+//! each chord, as it was before 2026-12-23.
+//!
+//! --v0 writes the bank in version 0, the one-line text form, which cannot hold an
+//! envelope written under the gate, a cutoff that moves with the note or the chords:
+//! each chord is then an instrument.
 //!
 //! Writes <out-dir>/song.mid and <out-dir>/song.sidpatch. By default the file has one
 //! track per instrument, and track N plays line N of the bank (of a tune for one chip); --by-voice gives one
@@ -30,6 +42,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mut paths, mut secs, mut subsong, mut layout) = (Vec::new(), 180.0f64, 0u32, Layout::ByPatch);
     let (mut samples, mut chords, mut model) = (false, false, sid_core::ChipModel::Mos6581);
+    let (mut version1, mut on_notes) = (true, true);
     let mut i = 0;
     while i < args.len() {
         let value = |i: usize| args.get(i + 1).unwrap_or_else(|| fail(&format!("{} needs a value", args[i])));
@@ -44,6 +57,10 @@ fn main() {
             }
             "--by-voice" => layout = Layout::ByVoice,
             "--chords-as-notes" => chords = true,
+            "--chords-as-instruments" => on_notes = false,
+            "--v0" => version1 = false,
+            // What is done without them, since 2026-12-23.
+            "--chords-on-notes" | "--v1" => {}
             "--samples" => samples = true,
             "--model" => {
                 model = match value(i).as_str() {
@@ -59,11 +76,22 @@ fn main() {
         i += 1;
     }
     if paths.len() != 2 || !(secs > 0.0) {
-        eprintln!("usage: export_song <tune.sid> <out-dir> [--secs N] [--subsong N] [--by-voice] [--chords-as-notes] [--samples] [--model 6581|8580]");
+        eprintln!("usage: export_song <tune.sid> <out-dir> [--secs N] [--subsong N] [--by-voice] [--chords-as-notes] [--chords-as-instruments] [--samples] [--model 6581|8580] [--v0]");
         std::process::exit(2);
     }
+    // Only a version 1 bank holds an instrument's chords, and chords written as notes
+    // leave none to hold.
+    let on_notes = on_notes && version1 && !chords;
     let bytes = std::fs::read(&paths[0]).unwrap_or_else(|e| fail(&format!("{}: {e}", paths[0])));
     let mut song = sid_player::extract::extract_song(&bytes, subsong, secs).unwrap_or_else(|e| fail(&e));
+    if let Some(rate) = song.too_many_notes() {
+        eprintln!("warning: {rate:.0} notes a second on a chip, more than {}: this tune is not played with notes and instruments, and what is written here says little about it", sid_player::song::NOTES_A_SECOND_MAX);
+    }
+    if on_notes {
+        let before = song.patches.len();
+        song = song.with_chords_on_notes();
+        println!("chords on notes: {before} instruments are now {}", song.patches.len());
+    }
     if chords {
         let written = song.with_chords_as_notes();
         println!("chords as notes: {} notes and {} instruments are now {} and {}", song.notes.len(), song.patches.len(), written.notes.len(), written.patches.len());
@@ -71,32 +99,21 @@ fn main() {
     }
     let midi = to_midi(&song, layout);
 
-    let mut bank = format!("# sidpatch v0: the instruments of {} (subsong {subsong}, {secs}s), in the track order of song.mid\n", paths[0]);
-    if song.chips > 1 {
-        // Track N is line N for one chip only.
-        bank.push_str(&format!("# the tune is for {} SID chips: in song.mid a track named \"sid 2: lead-3\" is the second chip playing the instrument of that name below\n", song.chips));
-    }
-    if chords {
-        bank.push_str("# chords are written as notes: the instruments that played them have no arpeggio here\n");
-    }
-    let ntsc = song.clock_hz == sid_core::NTSC_CLOCK_HZ;
-    if ntsc {
-        // A patch line has no field for the clock: whoever plays these on a PAL chip
-        // must scale the register values by PAL clock / this clock.
-        bank.push_str(&format!("# clock {} Hz (NTSC): the register values below (=HHHH pitch steps, slide and swell steps) are for this clock, and a frame is {} cycles of it\n", song.clock_hz, sid_player::Video::Ntsc.frame_cycles()));
-    }
-    let video_frame = if ntsc { sid_player::Video::Ntsc.frame_cycles() } else { sid_player::PAL_FRAME_CYCLES };
-    if song.frame_cycles as u64 != video_frame {
-        bank.push_str(&format!("# the tune's player is called every {} cycles, not once a frame: the programs below step at that rate\n", song.frame_cycles));
-    }
-    for (index, patch) in song.patches.iter().enumerate() {
-        let notes = song.notes.iter().filter(|note| note.patch == Some(index)).count();
-        bank.push_str(&format!("{}   # {notes} notes\n", patch.to_line()));
+    // A version 1 bank holds at least one patch: of a tune with no instruments (samples
+    // alone, say) only the MIDI file is written.
+    let bank = match version1 {
+        true if song.patches.is_empty() => None,
+        true => Some(bank_v1(&song, &bytes, subsong, secs, chords, on_notes)),
+        false => Some(bank_v0(&song, &paths[0], subsong, secs, chords)),
+    };
+    if bank.is_none() {
+        println!("no instruments: no song.sidpatch is written");
     }
 
     let dir = Path::new(&paths[1]);
     std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("{}: {e}", dir.display())));
-    for (name, data) in [("song.mid", midi.bytes.as_slice()), ("song.sidpatch", bank.as_bytes())] {
+    for (name, data) in [("song.mid", Some(midi.bytes.as_slice())), ("song.sidpatch", bank.as_deref().map(str::as_bytes))] {
+        let Some(data) = data else { continue };
         let path = dir.join(name);
         std::fs::write(&path, data).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
     }
@@ -136,4 +153,62 @@ fn main() {
         sid_core::trace::write_wav(&file, RATE, &sound).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
         println!("wrote {}: samples in {} frames ({:.1} s of the {seconds:.1})", file.display(), found.frames, found.frames as f64 / 50.0);
     }
+}
+
+/// The bank as version 0 of the format: a line a patch, what version 1 adds left out.
+fn bank_v0(song: &sid_player::song::Song, path: &str, subsong: u32, secs: f64, chords: bool) -> String {
+    let mut bank = format!("# sidpatch v0: the instruments of {} (subsong {subsong}, {secs}s), in the track order of song.mid\n", path);
+    if song.chips > 1 {
+        // Track N is line N for one chip only.
+        bank.push_str(&format!("# the tune is for {} SID chips: in song.mid a track named \"sid 2: lead-3\" is the second chip playing the instrument of that name below\n", song.chips));
+    }
+    if chords {
+        bank.push_str("# chords are written as notes: the instruments that played them have no arpeggio here\n");
+    }
+    let ntsc = song.clock_hz == sid_core::NTSC_CLOCK_HZ;
+    if ntsc {
+        // A patch line has no field for the clock: whoever plays these on a PAL chip
+        // must scale the register values by PAL clock / this clock.
+        bank.push_str(&format!("# clock {} Hz (NTSC): the register values below (=HHHH pitch steps, slide and swell steps) are for this clock, and a frame is {} cycles of it\n", song.clock_hz, sid_player::Video::Ntsc.frame_cycles()));
+    }
+    let video_frame = if ntsc { sid_player::Video::Ntsc.frame_cycles() } else { sid_player::PAL_FRAME_CYCLES };
+    if song.frame_cycles as u64 != video_frame {
+        bank.push_str(&format!("# the tune's player is called every {} cycles, not once a frame: the programs below step at that rate\n", song.frame_cycles));
+    }
+    for (index, patch) in song.patches.iter().enumerate() {
+        let notes = song.notes.iter().filter(|note| note.patch == Some(index)).count();
+        bank.push_str(&format!("{}   # {notes} notes\n", patch.to_line()));
+    }
+    bank
+}
+
+/// The bank as version 1 of the format (docs/sidpatch.md): the song's programs, each
+/// with its place in the list as its id, which is also the number of its track.
+fn bank_v1(song: &sid_player::song::Song, bytes: &[u8], subsong: u32, secs: f64, chords: bool, on_notes: bool) -> String {
+    use sid_player::bank::{Bank, Clock, Slot};
+    let header = sid_player::psid::Psid::parse_any(bytes).unwrap_or_else(|e| fail(&e));
+    let clock = if song.clock_hz == sid_core::NTSC_CLOCK_HZ { Clock::Ntsc } else { Clock::Pal };
+    let text = |field: &str| Some(field.trim().to_string()).filter(|field| !field.is_empty());
+    let mut notice = format!("Derived from the tune {} by {} ({}). The rights to the tune stay with its original rights holders.", header.name.trim(), header.author.trim(), header.released.trim());
+    if chords {
+        notice.push_str(" Chords are written as notes: the instruments that played them have no arpeggio here.");
+    }
+    if on_notes {
+        notice.push_str(" In song.mid the velocity of a note says which chord of its instrument it plays: 100 the first, 101 the second and so on.");
+    }
+    let bank = Bank {
+        clock,
+        // The format's range of rates; a player called more often than that keeps the default.
+        rate: Some(song.frame_cycles).filter(|&rate| rate != clock.frame_cycles() && (1000..=100_000).contains(&rate)),
+        notice: Some(notice),
+        title: text(&header.name),
+        author: text(&header.author),
+        released: text(&header.released),
+        subsong: u16::try_from(subsong + 1).ok().filter(|&number| number <= 256),
+        seconds: Some(secs.round().clamp(0.0, 86400.0) as u32),
+        tool: Some("undead-sid export_song".to_string()),
+        patches: song.played().into_iter().zip(&song.patches).enumerate().map(|(place, (patch, old))| Slot { id: Some((place + 1).to_string()), name: old.name.chars().take(64).collect(), patch: Ok(patch) }).collect(),
+        ..Bank::default()
+    };
+    bank.to_json().unwrap_or_else(|e| fail(&e))
 }

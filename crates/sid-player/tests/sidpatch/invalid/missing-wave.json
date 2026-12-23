@@ -1,0 +1,5 @@
+{"sidpatch": 1, "patches": [
+  {"id": "1", "name": "1", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}]},
+  {"id": "2", "name": "no wave", "envelope": {"kind": "fixed", "attack": 0, "decay": 0, "sustain": 15, "release": 0}},
+  {"id": "3", "name": "3", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}]}
+]}

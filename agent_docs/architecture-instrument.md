@@ -82,6 +82,25 @@ Instrument::render(out)
   instrument plays. `Arp`, `Fall` and `Vibrato` stay: the plugin's stored format 1 has
   them. A register step ignores tuning and bend, as a drum's noise tick did in the tune.
   A `Program` is a few hundred bytes now, where it was forty.
+- **A program holds what version 1 of the patch format added** (2026-12-22): envelope
+  values written under a held gate (`Program::envelope`, `PROGRAM_ENVELOPE_STEPS`), a
+  cutoff table (`Program::cutoff`, `PROGRAM_CUTOFF_STEPS`, hold or loop) and
+  `PitchStep::Units`, a pitch step in register steps from the note. Still functions of
+  the note's age. A released note keeps the envelope it had reached, and its release
+  time is that envelope's (`Instrument::release_of`), or parking would cut the tail.
+  The chip has one filter, so the note started last moves the cutoff, and goes on
+  after its release, as `PatchSynth`'s filter owner does. Not held: the modulator, the
+  routed-only filter (resonance and modes stay the patch's knobs).
+- **A program can hold several chords** (2026-12-23): `Program::chords`, up to
+  `PROGRAM_CHORDS` pitch tables of `PROGRAM_CHORD_STEPS` steps beside the table in
+  `pitch`, for an instrument whose notes arpeggiate different chords
+  (`Song::with_chords_on_notes` in `sid-player`). `Instrument::note_on_chord` says which
+  a note plays; `note_on` is chord 0, the table in `pitch`, and so is a chord the
+  program has not. A tied note keeps the chord of the note it is tied to. The two
+  sizes are what keeps the plugin's saved program inside the bytes a published build
+  reads; `sid_player::song::CHORDS_MAX` and `CHORD_STEPS_MAX` are set to match, and a
+  change to one side is a change to both. Only a program whose pitch is a table reads
+  the chord.
 - **A tied note keeps no state but one flag.** `Voice::slide_over` ends a pitch table's
   slide when a note is tied on during it, as `PatchSynth::retune_voice` does; everything
   else is still a function of the note's age.

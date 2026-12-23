@@ -1,0 +1,3 @@
+﻿{"sidpatch": 1, "patches": [
+  {"id": "1", "name": "1", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}]}
+]}

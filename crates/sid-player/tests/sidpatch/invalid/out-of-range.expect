@@ -1,0 +1,5 @@
+rule: Numbers: a value out of its range makes the patch a placeholder
+1 placeholder 1?
+2 placeholder 2?
+3 placeholder 3?
+4 ok 4

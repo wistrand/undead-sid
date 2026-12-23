@@ -1,0 +1,880 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chip.undead-sid.org/sidpatch-1.schema.json",
+  "title": "sidpatch version 1",
+  "description": "A bank of SID chip instruments as register programs. DRAFT. The specification is sidpatch.md beside this file; it is the authority where the two differ. Unknown keys are allowed everywhere and ignored by readers.",
+  "type": "object",
+  "required": [
+    "sidpatch",
+    "patches"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "sidpatch": {
+      "const": 1
+    },
+    "clock": {
+      "$ref": "#/$defs/clock"
+    },
+    "rate": {
+      "$ref": "#/$defs/rate"
+    },
+    "model": {
+      "enum": [
+        "6581",
+        "8580"
+      ],
+      "description": "the chip the instruments were made on; a hint"
+    },
+    "notice": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "author": {
+      "type": "string"
+    },
+    "released": {
+      "type": "string"
+    },
+    "subsong": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 256,
+      "description": "which song of the tune was read, the first being 1"
+    },
+    "seconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 86400
+    },
+    "tool": {
+      "type": "string"
+    },
+    "patches": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/patch"
+      },
+      "description": "ids are unique in the file (not checked by the schema)"
+    }
+  },
+  "$defs": {
+    "nibble": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 15
+    },
+    "byte": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4095
+    },
+    "cutoff": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2047
+    },
+    "register": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "i16": {
+      "type": "integer",
+      "minimum": -32768,
+      "maximum": 32767
+    },
+    "cents": {
+      "type": "integer",
+      "minimum": -32000,
+      "maximum": 32000
+    },
+    "clock": {
+      "enum": [
+        "pal",
+        "ntsc"
+      ],
+      "description": "pal: 985248 Hz, a video frame of 19656 cycles. ntsc: 1022727 Hz, 17095 cycles. Default pal."
+    },
+    "rate": {
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 100000,
+      "description": "cycles of the clock between two calls of the player; default one video frame of the clock"
+    },
+    "patch": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "envelope",
+        "wave"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "clock": {
+          "$ref": "#/$defs/clock"
+        },
+        "rate": {
+          "$ref": "#/$defs/rate"
+        },
+        "envelope": {
+          "$ref": "#/$defs/envelope"
+        },
+        "wave": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 255,
+          "items": {
+            "$ref": "#/$defs/waveStep"
+          }
+        },
+        "wave_loop": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 254,
+          "description": "below the number of wave steps (not checked by the schema)"
+        },
+        "pulse": {
+          "$ref": "#/$defs/pulse"
+        },
+        "pitch": {
+          "$ref": "#/$defs/pitch"
+        },
+        "filter": {
+          "$ref": "#/$defs/filter"
+        },
+        "cut": {
+          "$ref": "#/$defs/cut"
+        },
+        "modulator": {
+          "$ref": "#/$defs/modulator"
+        }
+      }
+    },
+    "envelope": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "fixed"
+            },
+            "attack": {
+              "$ref": "#/$defs/nibble"
+            },
+            "decay": {
+              "$ref": "#/$defs/nibble"
+            },
+            "sustain": {
+              "$ref": "#/$defs/nibble"
+            },
+            "release": {
+              "$ref": "#/$defs/nibble"
+            }
+          },
+          "required": [
+            "attack",
+            "decay",
+            "sustain",
+            "release"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "table"
+            },
+            "attack": {
+              "$ref": "#/$defs/nibble"
+            },
+            "decay": {
+              "$ref": "#/$defs/nibble"
+            },
+            "sustain": {
+              "$ref": "#/$defs/nibble"
+            },
+            "release": {
+              "$ref": "#/$defs/nibble"
+            },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "items": {
+                "type": "object",
+                "required": [
+                  "at",
+                  "attack",
+                  "decay",
+                  "sustain",
+                  "release"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "attack": {
+                    "$ref": "#/$defs/nibble"
+                  },
+                  "decay": {
+                    "$ref": "#/$defs/nibble"
+                  },
+                  "sustain": {
+                    "$ref": "#/$defs/nibble"
+                  },
+                  "release": {
+                    "$ref": "#/$defs/nibble"
+                  }
+                }
+              }
+            }
+          },
+          "required": [
+            "attack",
+            "decay",
+            "sustain",
+            "release",
+            "steps"
+          ],
+          "description": "at rises from step to step (not checked by the schema)"
+        }
+      ]
+    },
+    "waveStep": {
+      "type": "object",
+      "required": [
+        "control"
+      ],
+      "properties": {
+        "control": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "gate",
+              "sync",
+              "ring",
+              "test",
+              "triangle",
+              "saw",
+              "pulse",
+              "noise"
+            ]
+          }
+        },
+        "frames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 255,
+          "default": 1
+        }
+      }
+    },
+    "pulse": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "fixed"
+            },
+            "width": {
+              "$ref": "#/$defs/width"
+            }
+          },
+          "required": [
+            "width"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "sweep"
+            },
+            "start": {
+              "$ref": "#/$defs/width"
+            },
+            "step": {
+              "$ref": "#/$defs/i16"
+            }
+          },
+          "required": [
+            "start",
+            "step"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "wrap"
+            },
+            "start": {
+              "$ref": "#/$defs/width"
+            },
+            "step": {
+              "$ref": "#/$defs/i16"
+            }
+          },
+          "required": [
+            "start",
+            "step"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "swing"
+            },
+            "low": {
+              "$ref": "#/$defs/width"
+            },
+            "high": {
+              "$ref": "#/$defs/width"
+            },
+            "step": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32767
+            },
+            "start": {
+              "$ref": "#/$defs/width"
+            }
+          },
+          "required": [
+            "low",
+            "high",
+            "step"
+          ],
+          "description": "low below high, start from low to high (not checked by the schema)"
+        }
+      ]
+    },
+    "pitchStep": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": -32000,
+          "maximum": 32000,
+          "description": "cents from the note"
+        },
+        {
+          "type": "object",
+          "required": [
+            "offset"
+          ],
+          "properties": {
+            "offset": {
+              "type": "integer",
+              "minimum": -65535,
+              "maximum": 65535
+            }
+          },
+          "description": "frequency register units from the note"
+        },
+        {
+          "type": "object",
+          "required": [
+            "register"
+          ],
+          "properties": {
+            "register": {
+              "$ref": "#/$defs/register"
+            }
+          },
+          "description": "a frequency register value, whatever the note"
+        }
+      ]
+    },
+    "tableEnd": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "hold"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "loop"
+            },
+            "from": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1023,
+              "default": 0,
+              "description": "below the number of steps (not checked by the schema)"
+            }
+          }
+        }
+      ]
+    },
+    "pitchEnd": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "hold"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "loop"
+            },
+            "from": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1023,
+              "default": 0,
+              "description": "below the number of steps (not checked by the schema)"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "slide"
+            },
+            "step": {
+              "$ref": "#/$defs/i16"
+            },
+            "frames": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            }
+          },
+          "required": [
+            "step",
+            "frames"
+          ]
+        }
+      ]
+    },
+    "pitch": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "steady"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "table"
+            },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1024,
+              "items": {
+                "$ref": "#/$defs/pitchStep"
+              }
+            },
+            "end": {
+              "$ref": "#/$defs/pitchEnd"
+            }
+          },
+          "required": [
+            "steps",
+            "end"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "swell"
+            },
+            "delay": {
+              "$ref": "#/$defs/byte"
+            },
+            "low": {
+              "type": "integer",
+              "minimum": -128,
+              "maximum": 127
+            },
+            "high": {
+              "type": "integer",
+              "minimum": -128,
+              "maximum": 127
+            },
+            "start": {
+              "$ref": "#/$defs/byte"
+            },
+            "depth": {
+              "$ref": "#/$defs/i16"
+            },
+            "growth": {
+              "type": "integer",
+              "minimum": -32752,
+              "maximum": 32752,
+              "description": "sixteenths of a frequency register step per call"
+            },
+            "frames": {
+              "$ref": "#/$defs/byte"
+            }
+          },
+          "required": [
+            "delay",
+            "low",
+            "high",
+            "start",
+            "depth",
+            "growth",
+            "frames"
+          ],
+          "description": "low below high (not checked by the schema)"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "chords"
+            },
+            "chords": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "steps": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 1024,
+                    "items": {
+                      "$ref": "#/$defs/pitchStep"
+                    }
+                  },
+                  "end": {
+                    "$ref": "#/$defs/pitchEnd"
+                  }
+                },
+                "required": [
+                  "steps",
+                  "end"
+                ]
+              }
+            }
+          },
+          "required": [
+            "chords"
+          ],
+          "description": "a table for each chord; the note says which it plays"
+        }
+      ]
+    },
+    "filter": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "fixed"
+            },
+            "modes": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "low",
+                  "band",
+                  "high"
+                ]
+              }
+            },
+            "resonance": {
+              "$ref": "#/$defs/nibble"
+            },
+            "cutoff": {
+              "$ref": "#/$defs/cutoff"
+            }
+          },
+          "required": [
+            "modes",
+            "resonance",
+            "cutoff"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "table"
+            },
+            "modes": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "low",
+                  "band",
+                  "high"
+                ]
+              }
+            },
+            "resonance": {
+              "$ref": "#/$defs/nibble"
+            },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 1024,
+              "items": {
+                "$ref": "#/$defs/cutoff"
+              }
+            },
+            "end": {
+              "$ref": "#/$defs/tableEnd"
+            }
+          },
+          "required": [
+            "modes",
+            "resonance",
+            "steps",
+            "end"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "sweep"
+            },
+            "modes": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "low",
+                  "band",
+                  "high"
+                ]
+              }
+            },
+            "resonance": {
+              "$ref": "#/$defs/nibble"
+            },
+            "start": {
+              "$ref": "#/$defs/cutoff"
+            },
+            "step": {
+              "$ref": "#/$defs/i16"
+            }
+          },
+          "required": [
+            "modes",
+            "resonance",
+            "start",
+            "step"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "wrap"
+            },
+            "modes": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "low",
+                  "band",
+                  "high"
+                ]
+              }
+            },
+            "resonance": {
+              "$ref": "#/$defs/nibble"
+            },
+            "start": {
+              "$ref": "#/$defs/cutoff"
+            },
+            "step": {
+              "$ref": "#/$defs/i16"
+            }
+          },
+          "required": [
+            "modes",
+            "resonance",
+            "start",
+            "step"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "routed"
+            }
+          },
+          "description": "the voice is routed and the patch writes nothing else"
+        }
+      ]
+    },
+    "cut": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "envelope"
+            },
+            "after": {
+              "$ref": "#/$defs/byte"
+            },
+            "attack": {
+              "$ref": "#/$defs/nibble"
+            },
+            "decay": {
+              "$ref": "#/$defs/nibble"
+            },
+            "sustain": {
+              "$ref": "#/$defs/nibble"
+            },
+            "release": {
+              "$ref": "#/$defs/nibble"
+            }
+          },
+          "required": [
+            "after",
+            "attack",
+            "decay",
+            "sustain",
+            "release"
+          ]
+        }
+      ]
+    },
+    "modulator": {
+      "type": "object",
+      "required": [
+        "pitch"
+      ],
+      "properties": {
+        "pitch": {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string"
+            }
+          },
+          "oneOf": [
+            {
+              "properties": {
+                "kind": {
+                  "const": "interval"
+                },
+                "cents": {
+                  "$ref": "#/$defs/cents"
+                }
+              },
+              "required": [
+                "cents"
+              ]
+            },
+            {
+              "properties": {
+                "kind": {
+                  "const": "register"
+                },
+                "value": {
+                  "$ref": "#/$defs/register"
+                }
+              },
+              "required": [
+                "value"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "rule": "Call 0, the note-on: every program at its first value, and of the registers the voices share only the patch's own bits",
+  "chip": "pal",
+  "calls": 3,
+  "bank": {"sidpatch": 1, "patches": [
+    {"id": "a", "name": "a", "envelope": {"kind": "fixed", "attack": 1, "decay": 2, "sustain": 3, "release": 4}, "wave": [{"control": ["gate", "saw"]}], "pulse": {"kind": "fixed", "width": 291}, "filter": {"kind": "fixed", "modes": ["band"], "resonance": 9, "cutoff": 1027}},
+    {"id": "b", "name": "b", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}]},
+    {"id": "c", "name": "c", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "filter": {"kind": "routed"}}
+  ]},
+  "events": [
+    {"call": 0, "poke": [23, 9]},
+    {"call": 0, "poke": [24, 155]},
+    {"call": 0, "voice": 1, "on": "a", "note": 69},
+    {"call": 1, "voice": 0, "on": "b", "note": 60},
+    {"call": 2, "voice": 2, "on": "c", "note": 48}
+  ]
+}

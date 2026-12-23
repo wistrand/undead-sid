@@ -1,0 +1,15 @@
+{
+  "rule": "Another clock: a patch for the NTSC clock on a PAL chip plays in its own terms, and each frequency value is converted where it is written",
+  "chip": "pal",
+  "calls": 10,
+  "bank": {"sidpatch": 1, "patches": [
+    {"id": "ntsc", "name": "ntsc", "clock": "ntsc", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pitch": {"kind": "table", "steps": [0, {"register": 10000}, {"offset": 100}, {"register": 65535}], "end": {"kind": "slide", "step": 1000, "frames": 3}}},
+    {"id": "pal", "name": "pal", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pitch": {"kind": "table", "steps": [0, {"register": 10000}, {"offset": 100}], "end": {"kind": "hold"}}},
+    {"id": "bell", "name": "bell", "clock": "ntsc", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 0, "release": 9}, "wave": [{"control": ["gate", "ring", "triangle"]}], "modulator": {"pitch": {"kind": "register", "value": 20000}}}
+  ]},
+  "events": [
+    {"call": 0, "voice": 0, "on": "ntsc", "note": 69},
+    {"call": 0, "voice": 1, "on": "pal", "note": 69},
+    {"call": 7, "voice": 0, "on": "bell", "note": 69}
+  ]
+}

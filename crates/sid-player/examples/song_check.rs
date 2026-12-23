@@ -2,7 +2,14 @@
 //! back, and report how far the result is from the tune itself, in registers
 //! (`sid_player::recon`) and in sound.
 //!
-//! Usage: song_check <tune.sid> [--secs N] [--subsong N] [--wav DIR]
+//! Usage: song_check <tune.sid> [--secs N] [--subsong N] [--wav DIR] [--plain] [--chords-on-notes]
+//!
+//! --chords-on-notes checks the song with the chords of its arpeggios kept on the notes
+//! (`Song::with_chords_on_notes`): fewer instruments, and the figures must not move.
+//!
+//! --plain replays the instruments as version 0 of the patch format holds them, without
+//! what the song's programs add (an envelope written under the gate, a cutoff that
+//! moves with the note): the figure to compare with.
 //!
 //! The sound figure is the band distance of `specmetric` between the two register
 //! streams rendered on the same chip model, with no alignment (both start at cycle 0).
@@ -25,6 +32,7 @@ fn fail(message: &str) -> ! {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mut paths, mut secs, mut subsong, mut wav) = (Vec::new(), 60.0f64, 0u32, None);
+    let (mut plain, mut on_notes) = (false, false);
     let mut i = 0;
     while i < args.len() {
         let value = |i: usize| args.get(i + 1).unwrap_or_else(|| fail(&format!("{} needs a value", args[i])));
@@ -41,17 +49,28 @@ fn main() {
                 wav = Some(value(i).clone());
                 i += 1;
             }
+            "--plain" => plain = true,
+            "--chords-on-notes" => on_notes = true,
             other if other.starts_with("--") => fail(&format!("unknown option {other}")),
             other => paths.push(other.to_string()),
         }
         i += 1;
     }
     if paths.len() != 1 || !(secs > 0.0) {
-        eprintln!("usage: song_check <tune.sid> [--secs N] [--subsong N] [--wav DIR]");
+        eprintln!("usage: song_check <tune.sid> [--secs N] [--subsong N] [--wav DIR] [--plain] [--chords-on-notes]");
         std::process::exit(2);
     }
     let bytes = std::fs::read(&paths[0]).unwrap_or_else(|e| fail(&format!("{}: {e}", paths[0])));
-    let song = sid_player::extract::extract_song(&bytes, subsong, secs).unwrap_or_else(|e| fail(&e));
+    let mut song = sid_player::extract::extract_song(&bytes, subsong, secs).unwrap_or_else(|e| fail(&e));
+    if let Some(rate) = song.too_many_notes() {
+        eprintln!("warning: {rate:.0} notes a second on a chip, more than {}: this tune is not played with notes and instruments, and what is written here says little about it", sid_player::song::NOTES_A_SECOND_MAX);
+    }
+    if plain {
+        song.programs.clear();
+    }
+    if on_notes {
+        song = song.with_chords_on_notes();
+    }
     let originals = recon::original_chips(&bytes, subsong, song.duration_cycles).unwrap_or_else(|e| fail(&e));
     // Each chip's notes replayed on a chip of their own, as the tune has them.
     let parts: Vec<_> = (0..originals.len()).map(|chip| song.of_chip(chip as u8)).collect();

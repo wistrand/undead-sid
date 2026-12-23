@@ -1,0 +1,4 @@
+rule: pitch, kind chords: 1 to 64 tables, each with steps and an end
+1 placeholder 1?
+2 placeholder 2?
+3 ok 3

@@ -5,6 +5,7 @@
 //! Tune-derived data, as patches are: never write a song made from a third-party tune
 //! into the repository.
 
+use crate::bank;
 use crate::extract::coarse_key;
 use crate::patch::{Patch, PitchProg, PitchStep, TableEnd};
 use std::collections::{BTreeSet, HashMap};
@@ -51,6 +52,22 @@ pub struct SongNote {
     /// under the gate and played the waveform from the start. Only the envelope runs on.
     /// [SongNote::tied] and [SongNote::restarts] are set too.
     pub restruck: bool,
+    /// Which of its instrument's chords the note plays, counted from 0, where the
+    /// instrument has several ([Song::with_chords_on_notes]); 0 everywhere else.
+    pub chord: u8,
+}
+
+/// A chip's filter at one moment of the tune: what all three voices share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilterMove {
+    /// When it was so, in a call of the tune's player.
+    pub cycle: u64,
+    pub chip: u8,
+    /// The 11-bit cutoff register.
+    pub cutoff: u16,
+    pub resonance: u8,
+    /// The mode bits of $D418: 0x10 low-pass, 0x20 band-pass, 0x40 high-pass.
+    pub modes: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +85,17 @@ pub struct Song {
     pub chips: u8,
     /// Every instrument found, most used first.
     pub patches: Vec<Patch>,
+    /// The same instruments as version 1 of the format has them (docs/sidpatch.md), one
+    /// for each of [Song::patches], with what those have no place for: an envelope
+    /// written again under the gate, a cutoff that moves with the note. What is played
+    /// and written to a version 1 bank. Empty in a song made by hand: [Song::played]
+    /// then converts the patches.
+    pub programs: Vec<bank::Patch>,
+    /// Every change of each chip's filter (cutoff, resonance, modes), call by call, in
+    /// order of time. What plays the filter while the note that has it is of an
+    /// instrument that only routes its voice (`bank::Filter::Routed`): the filter then
+    /// moves with the song, not with the note. Empty in a song made by hand.
+    pub filter: Vec<FilterMove>,
     /// In order of start, then chip, then voice.
     pub notes: Vec<SongNote>,
 }
@@ -78,7 +106,28 @@ impl Song {
     /// means the same in every chip's song.
     pub fn of_chip(&self, chip: u8) -> Song {
         let notes = self.notes.iter().filter(|note| note.chip == chip).map(|note| SongNote { chip: 0, ..note.clone() }).collect();
-        Song { chips: 1, patches: self.patches.clone(), notes, ..*self }
+        let filter = self.filter.iter().filter(|one| one.chip == chip).map(|one| FilterMove { chip: 0, ..*one }).collect();
+        Song { chips: 1, patches: self.patches.clone(), programs: self.programs.clone(), filter, notes, ..*self }
+    }
+
+    /// The instruments as they are played: [Song::programs], or where there are none
+    /// each of [Song::patches] converted. A patch that cannot be converted is the
+    /// format's placeholder.
+    pub fn played(&self) -> Vec<bank::Patch> {
+        if self.programs.len() == self.patches.len() {
+            return self.programs.clone();
+        }
+        self.patches.iter().map(|patch| bank::Patch::from_version0(patch).unwrap_or_else(|_| bank::Patch::placeholder())).collect()
+    }
+
+    /// Notes a second for each chip, if there are more than [NOTES_A_SECOND_MAX]: the
+    /// tune is then not played by a player with notes and instruments (it pours
+    /// patterns into the registers, say), and the song and its instruments say little
+    /// about it. None for a song that can be trusted that far.
+    pub fn too_many_notes(&self) -> Option<f64> {
+        let seconds = self.duration_cycles as f64 / self.clock_hz.max(1) as f64;
+        let rate = self.notes.len() as f64 / seconds.max(1.0) / self.chips.max(1) as f64;
+        Some(rate).filter(|&rate| rate > NOTES_A_SECOND_MAX)
     }
 
     /// How many notes each of [Song::patches] plays, tied notes included.
@@ -90,13 +139,76 @@ impl Song {
         counts
     }
 
+    /// The song with the chord of an arpeggio kept on the note: instruments that differ
+    /// in nothing but the chord they step through are one, which holds each chord as a
+    /// pitch table of its own (a pitch of kind "chords" in version 1 of the format,
+    /// most used first), and every note says which it plays ([SongNote::chord]). What is
+    /// played is unchanged, and [crate::recon] replays such a song as any other.
+    ///
+    /// A chord is what [Song::with_chords_as_notes] takes for one. An instrument holds
+    /// [CHORDS_MAX] of them; further ones stay instruments of their own. Only
+    /// [Song::programs] can hold the chords: of such an instrument [Song::patches] has
+    /// the first chord alone, so never write this song as a version 0 bank.
+    pub fn with_chords_on_notes(&self) -> Song {
+        let played = self.played();
+        // Each sound (a program without its pitch) with the instruments joined in it, and
+        // whether it takes chords at all.
+        let mut sounds: Vec<(bank::Patch, Vec<usize>, bool)> = Vec::new();
+        // For each instrument, its sound and its chord there.
+        let mut place: Vec<(usize, usize)> = Vec::with_capacity(played.len());
+        for (i, program) in played.iter().enumerate() {
+            let joins = self.patches.get(i).is_some_and(|patch| chord(patch).is_some()) && matches!(&program.pitch, Some(bank::Pitch::Table { steps, .. }) if steps.len() <= CHORD_STEPS_MAX);
+            let sound = bank::Patch { pitch: None, ..program.clone() };
+            match sounds.iter().position(|(one, members, takes)| joins && *takes && members.len() < CHORDS_MAX && *one == sound) {
+                Some(at) => {
+                    place.push((at, sounds[at].1.len()));
+                    sounds[at].1.push(i);
+                }
+                None => {
+                    place.push((sounds.len(), 0));
+                    sounds.push((sound, vec![i], joins));
+                }
+            }
+        }
+        // Most used first, as in any song.
+        let counts = self.note_counts();
+        let uses = |members: &[usize]| members.iter().map(|&i| counts[i]).sum::<usize>();
+        let mut order: Vec<usize> = (0..sounds.len()).collect();
+        order.sort_by_key(|&at| std::cmp::Reverse(uses(&sounds[at].1)));
+        let mut rank_of = vec![0; sounds.len()];
+        let (mut patches, mut programs) = (Vec::with_capacity(order.len()), Vec::with_capacity(order.len()));
+        for (rank, &at) in order.iter().enumerate() {
+            rank_of[at] = rank;
+            let members = &sounds[at].1;
+            let (mut patch, mut program) = (self.patches[members[0]].clone(), played[members[0]].clone());
+            let mut role = patch.name.rsplit_once('-').map_or(patch.name.as_str(), |(role, _)| role).to_string();
+            if members.len() > 1 {
+                let tables = members.iter().filter_map(|&i| played[i].pitch.as_ref()?.table(0)).map(|(steps, end)| (steps.to_vec(), *end));
+                program.pitch = Some(bank::Pitch::Chords(tables.collect()));
+                role = "chord".to_string();
+            }
+            patch.name = format!("{role}-{}", rank + 1);
+            patches.push(patch);
+            programs.push(program);
+        }
+        let notes = self.notes.iter().map(|note| match note.patch.and_then(|i| place.get(i)) {
+            // An instrument joined to none keeps what its notes said: it may have chords
+            // from an earlier joining.
+            Some(&(at, chord)) => SongNote { patch: Some(rank_of[at]), chord: if sounds[at].1.len() > 1 { chord as u8 } else { note.chord }, ..note.clone() },
+            None => note.clone(),
+        }).collect();
+        Song { patches, programs, filter: self.filter.clone(), notes, ..*self }
+    }
+
     /// The song with every chord a voice arpeggiates written as one note per pitch, for
     /// editing the harmony or for other synthesizers. Which notes are chords and what is
     /// lost is in agent_docs/design-arpeggio-chords.md.
     ///
     /// Several notes of one voice sound at once in it, which no other song has: never
     /// give it to [crate::recon]. Its patches are not those of `self`: a chord's has no
-    /// arpeggio left, and patches that differed in their chord only are one.
+    /// arpeggio left, and patches that differed in their chord only are one. Never call
+    /// it on a song from [Song::with_chords_on_notes]: it reads each instrument's chord
+    /// from its patch, which there has the first chord alone.
     pub fn with_chords_as_notes(&self) -> Song {
         let chords: Vec<Option<Chord>> = self.patches.iter().map(chord).collect();
         // What each patch sounds like without its chord, and the first patch, which is the
@@ -126,11 +238,20 @@ impl Song {
         order.sort_by_key(|&i| std::cmp::Reverse(uses[i]));
         let mut rank_of = vec![0; self.patches.len()];
         let mut patches = Vec::with_capacity(order.len());
+        let mut programs = Vec::new();
         for (rank, &i) in order.iter().enumerate() {
             rank_of[i] = rank;
             let mut patch = sounds[i].0.clone();
             let role = if chords[i].is_some() { "chord" } else { patch.name.rsplit_once('-').map_or(patch.name.as_str(), |(role, _)| role) };
             patch.name = format!("{role}-{}", rank + 1);
+            // What the patch has no place for goes with it.
+            if let (Some(old), true) = (self.programs.get(i), self.programs.len() == self.patches.len()) {
+                let mut program = old.clone();
+                if chords[i].is_some() {
+                    program.pitch = None;
+                }
+                programs.push(program);
+            }
             patches.push(patch);
         }
 
@@ -163,7 +284,7 @@ impl Song {
         notes.sort_by_key(|note| (note.start_cycle, note.chip, note.voice));
 
         let with_chords: BTreeSet<usize> = (0..self.patches.len()).filter(|&i| chords[i].is_some()).map(|i| rank_of[joined[i]]).collect();
-        Song { patches, notes: one_at_a_time(notes, &with_chords, call), ..*self }
+        Song { patches, programs, filter: self.filter.clone(), notes: one_at_a_time(notes, &with_chords, call), ..*self }
     }
 }
 
@@ -176,6 +297,20 @@ struct Chord {
     /// The instrument plays on after its gate, so a short note reaches the chord too.
     runs_on: bool,
 }
+
+/// The most notes a second on one chip that [Song::too_many_notes] takes for music
+/// with notes. PROVISIONAL: a choice between the 33.5 of the busiest of 93 tunes
+/// measured and the 357 of one that writes patterns to every register
+/// (findings-measurements.md, 2026-12-23).
+pub const NOTES_A_SECOND_MAX: f64 = 100.0;
+
+/// The most chords one instrument holds in [Song::with_chords_on_notes], and the most
+/// steps the pitch table of a chord may have to be joined: what the program of
+/// `sid-instrument` holds (`PROGRAM_CHORDS` and the table in `pitch`,
+/// `PROGRAM_CHORD_STEPS`). A MIDI file says a note's chord by its velocity,
+/// [crate::midi::VELOCITY] and up.
+pub const CHORDS_MAX: usize = 14;
+pub const CHORD_STEPS_MAX: usize = 24;
 
 /// How far a chord's pitch may be from a whole semitone, in cents.
 const CHORD_CENTS: i32 = 20;
@@ -256,13 +391,13 @@ mod tests {
 
     /// A note of `patch` from one player call to another.
     fn note(voice: u8, from: u64, to: u64, root: u8, patch: usize) -> SongNote {
-        SongNote { start_cycle: from * CALL, end_cycle: to * CALL, voice, chip: 0, root: Some(root), tuning_cents: 0, patch: Some(patch), tied: false, restarts: false, restruck: false }
+        SongNote { start_cycle: from * CALL, end_cycle: to * CALL, voice, chip: 0, root: Some(root), tuning_cents: 0, patch: Some(patch), tied: false, restarts: false, restruck: false, chord: 0 }
     }
 
     /// Patches are given as what follows the name in a bank's line.
     fn song(patches: &[&str], notes: Vec<SongNote>) -> Song {
         let patches = patches.iter().enumerate().map(|(i, line)| Patch::parse_line(&format!("patch arp-{} {line}", i + 1)).unwrap().unwrap()).collect();
-        Song { clock_hz: 985_248, frame_cycles: CALL as u32, duration_cycles: 1000 * CALL, chips: 1, patches, notes }
+        Song { clock_hz: 985_248, frame_cycles: CALL as u32, duration_cycles: 1000 * CALL, chips: 1, patches, programs: Vec::new(), filter: Vec::new(), notes }
     }
 
     fn table(steps: &[i16], end: TableEnd) -> PitchProg {
@@ -322,6 +457,57 @@ mod tests {
         // The second patch plays on after its gate, and reaches it there.
         let chords = with(song, 1, late).with_chords_as_notes();
         assert_eq!(plain(&chords).iter().map(|n| (n.1, n.3.unwrap())).collect::<Vec<_>>(), [(0, 60), (10, 60), (10, 65), (20, 60), (20, 65)]);
+    }
+
+    #[test]
+    fn chords_on_notes_join_the_instruments_and_number_the_chords() {
+        // A major and a minor arpeggio of one sound, a steady sound, and the major
+        // arpeggio on another waveform.
+        let lines = ["0088 21 const:430 tab:loop:0,4,7 -", "0088 21 const:430 tab:loop:0,3,7 -", "0088 41 const:800 steady -", "0088 11 const:430 tab:loop:0,4,7 -"];
+        let notes = vec![note(0, 0, 10, 60, 0), note(0, 10, 20, 62, 1), note(0, 20, 30, 64, 1), note(1, 0, 30, 36, 2), note(2, 0, 30, 48, 3)];
+        let plain = song(&lines, notes);
+        let joined = plain.with_chords_on_notes();
+        assert_eq!(joined.patches.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["chord-1", "arp-2", "arp-3"]);
+        assert_eq!(joined.programs.len(), 3);
+        let Some(bank::Pitch::Chords(chords)) = &joined.programs[0].pitch else { panic!("{:?}", joined.programs[0].pitch) };
+        let cents = |at: usize| chords[at].0.iter().map(|step| match step { bank::PitchStep::Cents(cents) => *cents, _ => 0 }).collect::<Vec<_>>();
+        assert_eq!((cents(0), cents(1)), (vec![0, 400, 700], vec![0, 300, 700]));
+        // The patch of a joined instrument has its first chord.
+        assert_eq!(joined.patches[0].pitch, plain.patches[0].pitch);
+        assert_eq!(joined.notes.iter().map(|n| (n.patch, n.chord)).collect::<Vec<_>>(), [(Some(0), 0), (Some(0), 1), (Some(0), 1), (Some(1), 0), (Some(2), 0)]);
+        // What is played is the same, register for register.
+        assert_eq!(crate::recon::replay(&joined), crate::recon::replay(&plain));
+        // Done again, nothing is left to join.
+        assert_eq!(joined.with_chords_on_notes().notes, joined.notes);
+    }
+
+    #[test]
+    fn a_song_with_more_notes_than_a_player_plays_says_so() {
+        // 1000 calls are 20 seconds. Three notes a call on three voices is 150 a second.
+        let busy: Vec<SongNote> = (0..1000).flat_map(|call| (0..3).map(move |voice| note(voice, call, call + 1, 60, 0))).collect();
+        let lines = ["0088 21 const:430 steady -"];
+        assert_eq!(song(&lines, busy.clone()).too_many_notes().map(|rate| rate.round()), Some(150.0));
+        // A note every fourth call on each voice is not too many.
+        let calm: Vec<SongNote> = busy.into_iter().filter(|note| note.start_cycle / CALL % 4 == 0).collect();
+        assert_eq!(song(&lines, calm).too_many_notes(), None);
+        // Two chips have twice the notes for the same rate.
+        let mut two = song(&lines, (0..1000).flat_map(|call| (0..3).map(move |voice| note(voice, call, call + 1, 60, 0))).collect());
+        two.chips = 2;
+        assert_eq!(two.too_many_notes(), None);
+    }
+
+    #[test]
+    fn chords_as_notes_keep_what_only_the_programs_hold() {
+        let lines = ["0088 21 const:430 tab:loop:0,4,7 -", "0088 15 - steady -"];
+        let mut plain = song(&lines, vec![note(0, 0, 10, 60, 0), note(1, 0, 10, 48, 1)]);
+        plain.programs = plain.played();
+        plain.programs[0].envelope.steps = vec![(2, bank::Adsr::from_word(0x08F6))];
+        plain.programs[1].modulator = Some(bank::Modulator::Interval(700));
+        let written = plain.with_chords_as_notes();
+        assert_eq!(written.programs.len(), written.patches.len());
+        let chord = written.patches.iter().position(|patch| patch.name.starts_with("chord")).unwrap();
+        assert_eq!((&written.programs[chord].pitch, written.programs[chord].envelope.steps.len()), (&None, 1));
+        assert_eq!(written.programs[1 - chord].modulator, Some(bank::Modulator::Interval(700)));
     }
 
     #[test]

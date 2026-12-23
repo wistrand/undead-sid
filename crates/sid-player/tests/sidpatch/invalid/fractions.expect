@@ -1,0 +1,5 @@
+rule: Numbers: 1.0 and 1e3 are integers, a number with a fractional part is not
+1 ok 1
+2 ok 2
+3 placeholder 3?
+4 placeholder 4?

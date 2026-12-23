@@ -1,0 +1,19 @@
+{
+  "rule": "Pitch, exactly, and later calls: a step in cents, as an offset in register units and as a register value; hold, loop and slide",
+  "chip": "pal",
+  "calls": 20,
+  "bank": {"sidpatch": 1, "patches": [
+    {"id": "cents", "name": "cents", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pitch": {"kind": "table", "steps": [1200, 700, -1, 0], "end": {"kind": "hold"}}},
+    {"id": "units", "name": "units", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pitch": {"kind": "table", "steps": [{"offset": 0}, {"offset": 12}, {"register": 4660}, {"offset": -12}], "end": {"kind": "loop", "from": 1}}},
+    {"id": "slide", "name": "slide", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pitch": {"kind": "table", "steps": [0, {"register": 65000}], "end": {"kind": "slide", "step": 300, "frames": 4}}},
+    {"id": "forever", "name": "forever", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pitch": {"kind": "table", "steps": [0], "end": {"kind": "slide", "step": -500, "frames": 0}}}
+  ]},
+  "events": [
+    {"call": 0, "voice": 0, "on": "cents", "note": 60},
+    {"call": 0, "voice": 1, "on": "units", "note": 69},
+    {"call": 0, "voice": 2, "on": "slide", "note": 72},
+    {"call": 8, "voice": 0, "on": "forever", "note": 24},
+    {"call": 9, "voice": 2, "on": "cents", "note": 127},
+    {"call": 12, "voice": 1, "off": true}
+  ]
+}

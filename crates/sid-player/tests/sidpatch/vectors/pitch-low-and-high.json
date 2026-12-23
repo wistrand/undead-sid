@@ -1,0 +1,17 @@
+{
+  "rule": "Pitch, exactly: the lowest notes, a pitch below note 0, and one above what the register holds",
+  "chip": "pal",
+  "calls": 6,
+  "bank": {"sidpatch": 1, "patches": [
+    {"id": "steady", "name": "steady", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}]},
+    {"id": "down", "name": "down", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pitch": {"kind": "table", "steps": [-32000, -12000, -2400], "end": {"kind": "hold"}}},
+    {"id": "up", "name": "up", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pitch": {"kind": "table", "steps": [4800, 32000], "end": {"kind": "hold"}}}
+  ]},
+  "events": [
+    {"call": 0, "voice": 0, "on": "steady", "note": 0},
+    {"call": 0, "voice": 1, "on": "down", "note": 12},
+    {"call": 0, "voice": 2, "on": "up", "note": 100},
+    {"call": 3, "voice": 0, "on": "steady", "note": 127},
+    {"call": 4, "voice": 0, "on": "steady", "note": 69}
+  ]
+}

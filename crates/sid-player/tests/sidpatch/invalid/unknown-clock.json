@@ -1,0 +1,5 @@
+{"sidpatch": 1, "clock": "secam", "patches": [
+  {"id": "1", "name": "1", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}]},
+  {"id": "2", "name": "2", "clock": "ntsc", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}]},
+  {"id": "3", "name": "3", "clock": "secam", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}]}
+]}

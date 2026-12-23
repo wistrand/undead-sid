@@ -1,0 +1,16 @@
+{
+  "rule": "A note lasts until the next note-on on its voice, which ends everything the note before had running or waiting: its programs, its envelope table, its cut",
+  "chip": "pal",
+  "calls": 14,
+  "bank": {"sidpatch": 1, "patches": [
+    {"id": "first", "name": "first", "envelope": {"kind": "table", "attack": 0, "decay": 0, "sustain": 15, "release": 15, "steps": [{"at": 6, "attack": 7, "decay": 7, "sustain": 7, "release": 7}]}, "wave": [{"control": ["gate", "noise"]}, {"control": ["gate", "saw"], "frames": 9}, {"control": ["gate", "triangle"]}], "pulse": {"kind": "sweep", "start": 0, "step": 64}, "pitch": {"kind": "table", "steps": [0], "end": {"kind": "slide", "step": 100, "frames": 0}}, "cut": {"kind": "envelope", "after": 4, "attack": 0, "decay": 0, "sustain": 0, "release": 0}},
+    {"id": "second", "name": "second", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}]}
+  ]},
+  "events": [
+    {"call": 0, "voice": 0, "on": "first", "note": 60},
+    {"call": 2, "voice": 0, "off": true},
+    {"call": 4, "voice": 0, "on": "second", "note": 62},
+    {"call": 0, "voice": 1, "on": "first", "note": 60},
+    {"call": 5, "voice": 1, "on": "second", "note": 62}
+  ]
+}

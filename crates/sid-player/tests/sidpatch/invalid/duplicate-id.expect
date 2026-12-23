@@ -1,0 +1,4 @@
+rule: id: of two patches with the same id the first keeps it
+a ok a
+- ok a
+A ok A

@@ -18,6 +18,7 @@ implementation from scratch, never an existing player. Timing traps are in
 | real-time pull    | `src/stream.rs` (`TuneStream`)                | samples on demand, for `sidterm`, the site and the synth. The tune's code runs up to `LOOKAHEAD` ahead of the sound, so `Frame::regs` is ahead too; `envelopes` is the chip at the last sample rendered. Muting, speed and multi-SID: "The stream and the browser ABI" and "Tunes for two or three SIDs" |
 | display decoding  | `src/view.rs`                                 | registers to notes, waveforms, filter state                              |
 | instruments       | `src/patch.rs`, `src/extract.rs`              | `.sidpatch` programs, `PatchSynth`, `extract` and `Extractor`            |
+| the format, v1    | `src/json.rs`, `src/bank.rs`, `src/play.rs`   | `.sidpatch` version 1 ([plan-sidpatch-v1.md](plan-sidpatch-v1.md)): JSON with exact integers; a bank read, written and converted from version 0, `bank::register` for pitch; `play::Player`, the spec's rules to the letter |
 | notes             | `src/song.rs`, `Extractor::finish_song`       | a tune as notes with time, voice, pitch and patch; see [plan-song-export.md](plan-song-export.md) |
 | MIDI              | `src/midi.rs`, the `export_song` example      | a song as a Standard MIDI File, paired with its `.sidpatch` bank         |
 | reconstruction    | `src/recon.rs`, the `song_check` example      | a song replayed through `PatchSynth` and compared with the tune's registers |
@@ -248,6 +249,43 @@ KERNAL leaves. `Psid::video` is NTSC only when the header's flag says NTSC alone
 `extract` turns a tune's register programs into ranked `.sidpatch` instruments;
 `PatchSynth` is a 3-voice mapper that plays them, stepped once per call of the tune's
 player (`Song::frame_cycles`; once a frame for most tunes).
+
+- `PatchSynth` plays by the rules of version 1 of the format ("Playing a patch" in
+  `docs/sidpatch.md`), whatever it was given: a `patch::Patch` is converted to a
+  `bank::Patch` when the synth is built, a bank is taken as it is
+  (`PatchSynth::from_bank`). `play::Player` is the same rules with nothing added, and
+  `tests/sidpatch_play.rs` holds the two to the same registers. Always change a rule in
+  both and in the spec. What `PatchSynth` adds is a performer's: bend, pressure, pedal,
+  ties, voice allocation, and the master volume it sets to 15.
+- A song has each instrument twice: `Song::patches`, which version 0 of the format
+  holds, and `Song::programs`, the same as a `bank::Patch` with what version 0 has no
+  place for (`under_the_gate` in `extract.rs`: the envelope written again under the
+  gate, the cutoff moved alike from every note-on, and through `in_register_units` a
+  vibrato that adds the same register values at every pitch). `Song::played` is what a replay
+  plays. Always keep the two lists the same length and order: a note's `patch` indexes
+  both.
+- `Song::filter` is each chip's filter call by call. An instrument whose cutoff moves
+  with the song and not the note is `Filter::Routed` in its program, and
+  `recon::replay` then plays the filter from the song (`PatchSynth::set_filter`), ahead
+  of the frame's note-ons, since a note-on's last pending write must stay the gate.
+  Whose the filter is follows the notes that start: a note tied on under a held one
+  starts nothing in `PatchSynth` and so brings no filter. Always keep the replay's
+  bookkeeping (`from_song` in `recon::replay`) to what `PatchSynth::start` does.
+- A program's `modulator` is read only where the voice before has no gate and no
+  waveform: the patch writes that voice's control register 0, which cuts a note still
+  in its release (measured, findings 2026-12-22).
+- `Song::with_chords_on_notes` moves the chord of an arpeggio from the instrument to
+  the note (`SongNote::chord`, pitch kind `chords`): see
+  [design-arpeggio-chords.md](design-arpeggio-chords.md). `PatchSynth::set_chord` is
+  taken by the next note-on or tie and then is 0 again; the replay clears it after a
+  note that only moved the pitch. An instrument holds `CHORDS_MAX` chords of
+  `CHORD_STEPS_MAX` steps, the sizes of `sid-instrument`'s program: never change one
+  without the other.
+- `Song::too_many_notes` says when a song has more notes a second than a player with
+  notes and instruments plays (`NOTES_A_SECOND_MAX`, PROVISIONAL): the tune is then
+  something else, and `export_song` and `song_check` warn (findings 2026-12-23).
+- The format's test vectors are in `crates/sid-player/tests/sidpatch/` (README there),
+  run by `tests/sidpatch_vectors.rs` on `play::Player`.
 
 - A patch's pitch program is a table (`PitchProg::Table`): one step a frame from the
   note-on, each cents from the note or a fixed register value, then held, looped or

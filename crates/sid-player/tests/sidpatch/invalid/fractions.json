@@ -1,0 +1,6 @@
+{"sidpatch": 1, "patches": [
+  {"id": "1", "name": "1", "envelope": {"kind": "fixed", "attack": 1.0, "decay": 0, "sustain": 0, "release": 0}, "wave": [{"control": ["gate", "saw"]}]},
+  {"id": "2", "name": "2", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "fixed", "width": 1e3}},
+  {"id": "3", "name": "3", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "fixed", "width": 2.5}},
+  {"id": "4", "name": "4", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "fixed", "width": "7"}}
+]}

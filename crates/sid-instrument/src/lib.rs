@@ -230,6 +230,16 @@ pub const PROGRAM_WAVE_STEPS: usize = 8;
 pub const PROGRAM_ARP_STEPS: usize = 8;
 /// The most steps a pitch table holds.
 pub const PROGRAM_PITCH_STEPS: usize = 64;
+/// The most envelope values a [Program] writes under a held note.
+pub const PROGRAM_ENVELOPE_STEPS: usize = 16;
+/// The most steps a cutoff table holds.
+pub const PROGRAM_CUTOFF_STEPS: usize = 64;
+/// The most chords a [Program] holds besides its own pitch table. With
+/// [PROGRAM_CHORD_STEPS] it keeps the plugin's saved program inside what a published
+/// build reads of a project; `sid_player::song::CHORDS_MAX` is one more.
+pub const PROGRAM_CHORDS: usize = 13;
+/// The most steps the pitch table of such a chord holds.
+pub const PROGRAM_CHORD_STEPS: usize = 24;
 /// [Program::speed] for one program tick a modulation tick.
 pub const PROGRAM_SPEED_ONE: u16 = 256;
 
@@ -241,6 +251,9 @@ pub enum PitchStep {
     /// A frequency register value, the same whatever the note, tuning or bend: the
     /// fixed-pitch noise tick of a drum.
     Register(u16),
+    /// From the note's own frequency register value (with tuning and bend), in register
+    /// steps: the vibrato of a player that added the same number whatever the note.
+    Units(i16),
 }
 
 /// What a pitch table does after its last step.
@@ -255,6 +268,20 @@ pub enum TableEnd {
     /// amount whatever the note. After `ticks` ticks it stays; 0 slides while the note
     /// is held.
     Slide { step: i16, ticks: u16 },
+}
+
+/// The pitch table of one more chord of a [Program] whose pitch is a table: the first
+/// `len` of `steps`, one a tick from the note-on, then `end`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ChordTable {
+    pub steps: [PitchStep; PROGRAM_CHORD_STEPS],
+    pub len: u8,
+    pub end: TableEnd,
+}
+
+impl ChordTable {
+    /// A table of one step at the note's own pitch: what fills the chords not in use.
+    pub const NONE: ChordTable = ChordTable { steps: [PitchStep::Offset(0); PROGRAM_CHORD_STEPS], len: 1, end: TableEnd::Hold };
 }
 
 /// What a [Program] does to the pulse width, per modulation tick.
@@ -331,12 +358,64 @@ pub struct Program {
     /// are written with this value (attack and decay in the high byte, sustain and
     /// release in the low) in place of the patch's. None: the patch's release runs.
     pub cut: Option<(u8, u16)>,
+    /// Envelope values written while the note is held, in place of the patch's: the
+    /// first `envelope_len` of (ticks since the note-on, value as in `cut`), the ticks
+    /// rising. Before the first the patch's envelope is written. A note released keeps
+    /// the last it reached, until `cut`.
+    pub envelope: [(u16, u16); PROGRAM_ENVELOPE_STEPS],
+    pub envelope_len: u8,
+    /// The filter cutoff register, one value a tick from the note-on, in place of
+    /// [Patch::cutoff]: the first `cutoff_len`, then the last is held, or with
+    /// `cutoff_loop` the table goes back to that step. 0 steps: the patch's cutoff.
+    /// The chip has one filter: the note started last moves it, and goes on moving it
+    /// after its release.
+    pub cutoff: [u16; PROGRAM_CUTOFF_STEPS],
+    pub cutoff_len: u8,
+    pub cutoff_loop: Option<u8>,
+    /// More pitch tables, for an instrument that arpeggiates several chords: a note
+    /// started with chord n ([Instrument::note_on_chord]) plays the n-th of the first
+    /// `chords_len`, counted from 1, in place of the table in `pitch`. Chord 0, a chord
+    /// past the last, and any program whose pitch is not a table: `pitch` itself.
+    pub chords: [ChordTable; PROGRAM_CHORDS],
+    pub chords_len: u8,
 }
 
 /// The control-register bits a program may set: the four waveforms, ring and sync.
 const PROGRAM_CTRL_MASK: u8 = 0xF6;
 
 impl Program {
+    /// The envelope registers a note held for `age` ticks has, or None for the patch's.
+    fn envelope_at(&self, age: u32) -> Option<u16> {
+        let len = (self.envelope_len as usize).min(PROGRAM_ENVELOPE_STEPS);
+        self.envelope[..len].iter().rev().find(|step| step.0 as u32 <= age).map(|step| step.1)
+    }
+
+    /// The cutoff register `age` ticks into a note, or None for the patch's.
+    fn cutoff_at(&self, age: u32) -> Option<u16> {
+        let (len, age) = ((self.cutoff_len as usize).min(PROGRAM_CUTOFF_STEPS), age as usize);
+        if len == 0 {
+            return None;
+        }
+        let index = match self.cutoff_loop {
+            _ if age < len => age,
+            Some(from) if (from as usize) < len => from as usize + (age - len) % (len - from as usize),
+            _ => len - 1,
+        };
+        Some(self.cutoff[index] & 0x07FF)
+    }
+
+    /// The pitch table a note with this chord plays, if the pitch is a table.
+    fn table(&self, chord: u8) -> Option<(&[PitchStep], usize, TableEnd)> {
+        let PitchProgram::Table { steps, len, end } = &self.pitch else {
+            return None;
+        };
+        let chords = (self.chords_len as usize).min(PROGRAM_CHORDS);
+        Some(match self.chords.get((chord as usize).wrapping_sub(1)).filter(|_| chord as usize <= chords) {
+            Some(table) => (&table.steps[..], (table.len as usize).clamp(1, PROGRAM_CHORD_STEPS), table.end),
+            None => (&steps[..], (*len as usize).clamp(1, PROGRAM_PITCH_STEPS), *end),
+        })
+    }
+
     /// The control bits `age` ticks into a note.
     fn control(&self, age: u32) -> u8 {
         let len = (self.wave_len as usize).clamp(1, PROGRAM_WAVE_STEPS);
@@ -385,7 +464,7 @@ impl Program {
     /// The frequency register `age` ticks into a note whose own pitch, with tuning and
     /// bend, is `pitch` in 1/256 semitone. Without `slides`, a table that ends in a
     /// slide stays on its last step.
-    fn freq(&self, pitch: i32, age: u32, slides: bool) -> u16 {
+    fn freq(&self, pitch: i32, age: u32, slides: bool, chord: u8) -> u16 {
         if let PitchProgram::Swell { delay, low, high, start, depth, growth, ticks } = self.pitch {
             let base = freq_register_fine(pitch) as i64;
             if age < delay as u32 {
@@ -398,10 +477,10 @@ impl Program {
             let size = freq_register_fine(pitch.saturating_add(depth as i32)) as i64 - base + grown;
             return (base + count * size).clamp(0, 0xFFFF) as u16;
         }
-        let PitchProgram::Table { steps, len, end } = self.pitch else {
+        let Some((steps, len, end)) = self.table(chord) else {
             return freq_register_fine(pitch.saturating_add(self.pitch(age)));
         };
-        let (len, age) = ((len as usize).clamp(1, PROGRAM_PITCH_STEPS), age as usize);
+        let age = age as usize;
         let index = match end {
             _ if age < len => age,
             TableEnd::Loop(from) if (from as usize) < len => from as usize + (age - len) % (len - from as usize),
@@ -418,6 +497,7 @@ impl Program {
         match steps[index] {
             PitchStep::Register(register) => register.wrapping_add(slid),
             PitchStep::Offset(offset) => freq_register_fine(pitch + offset as i32).wrapping_add(slid),
+            PitchStep::Units(units) => ((freq_register_fine(pitch) as i32 + units as i32).clamp(0, 0xFFFF) as u16).wrapping_add(slid),
         }
     }
 
@@ -579,6 +659,8 @@ struct Voice {
     release_left: u32,
     /// Ticks since the note was released.
     off_age: u32,
+    /// Which of the program's chords the note plays ([Instrument::note_on_chord]).
+    chord: u8,
 }
 
 impl Voice {
@@ -709,7 +791,7 @@ impl Instrument {
             active: chip_index(model),
             output: OutputPath::c64(sample_rate as f64),
             patch: Patch::default(),
-            voices: [Voice { note: 60, held: false, order: 0, retrigger: false, age: 0, slide_over: false, release_left: 0, off_age: 0 }; VOICES],
+            voices: [Voice { note: 60, held: false, order: 0, retrigger: false, age: 0, slide_over: false, release_left: 0, off_age: 0, chord: 0 }; VOICES],
             note_ons: 0,
             tight: false,
             timing: [Timing::IDLE; VOICES],
@@ -842,6 +924,12 @@ impl Instrument {
     /// lowest-numbered voice with no held note; the voice whose note has been held longest.
     /// A source is never chosen; with every voice a source the note is not played.
     pub fn note_on(&mut self, note: u8) {
+        self.note_on_chord(note, 0);
+    }
+
+    /// [Instrument::note_on] for a note that says which chord of the patch's program it
+    /// plays ([Program::chords]), counted from 0. A note tied to it keeps the chord.
+    pub fn note_on_chord(&mut self, note: u8, chord: u8) {
         let free = |i: usize| self.takes_notes(i);
         let Some(index) = self
             .voices
@@ -853,7 +941,7 @@ impl Instrument {
             return;
         };
         self.note_ons += 1;
-        self.voices[index] = Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0, slide_over: false, release_left: 0, off_age: 0 };
+        self.voices[index] = Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0, slide_over: false, release_left: 0, off_age: 0, chord };
     }
 
     /// Ties `note` to the held note `from`: the voice holding `from` moves to `note` with
@@ -868,7 +956,8 @@ impl Instrument {
             self.note_on(note);
             return;
         };
-        let sliding = matches!(self.patch.program, Some(Program { pitch: PitchProgram::Table { len, end: TableEnd::Slide { .. }, .. }, .. }) if self.voices[index].whole_ticks() >= len as u32);
+        let table = self.patch.program.as_ref().and_then(|program| program.table(self.voices[index].chord));
+        let sliding = matches!(table, Some((_, len, TableEnd::Slide { .. })) if self.voices[index].whole_ticks() as usize >= len);
         self.note_ons += 1;
         let voice = &mut self.voices[index];
         voice.note = note;
@@ -880,11 +969,12 @@ impl Instrument {
     /// any voice, so its note-off does nothing.
     pub fn note_off(&mut self, note: u8) {
         let speed = speed_of(&self.patch);
-        for (voice, patch) in self.voices.iter_mut().zip(&self.patch.voices) {
+        let releases: [u8; VOICES] = core::array::from_fn(|index| self.release_of(index));
+        for (voice, release) in self.voices.iter_mut().zip(releases) {
             if voice.held && voice.note == note {
                 voice.held = false;
                 voice.off_age = 0;
-                voice.release_left = release_ticks_at(patch.release, speed);
+                voice.release_left = release_ticks_at(release, speed);
             }
         }
     }
@@ -896,11 +986,12 @@ impl Instrument {
             timing.cancel();
         }
         let speed = speed_of(&self.patch);
-        for (voice, patch) in self.voices.iter_mut().zip(&self.patch.voices) {
+        let releases: [u8; VOICES] = core::array::from_fn(|index| self.release_of(index));
+        for (voice, release) in self.voices.iter_mut().zip(releases) {
             if voice.held {
                 voice.held = false;
                 voice.off_age = 0;
-                voice.release_left = release_ticks_at(patch.release, speed);
+                voice.release_left = release_ticks_at(release, speed);
             }
         }
     }
@@ -946,8 +1037,21 @@ impl Instrument {
         if let Some((_, value)) = self.patch.program.as_ref().and_then(|program| program.cut).filter(|&(ticks, _)| !held && voice.off_age >= ticks as u32) {
             return value.to_be_bytes();
         }
+        // A program's envelope under the gate; a released note keeps what it had reached.
+        let reached = if held { voice.whole_ticks() } else { voice.age.saturating_sub(voice.off_age).saturating_sub(1) };
+        if let Some(value) = self.patch.program.as_ref().and_then(|program| program.envelope_at(reached)) {
+            let [high, low] = value.to_be_bytes();
+            return [high, if held || voice.release_left > 0 { low } else { low & 0xF0 }];
+        }
         let release = if held || voice.release_left > 0 { patch.release & 0x0F } else { 0 };
         [(patch.attack & 0x0F) << 4 | (patch.decay & 0x0F), (patch.sustain & 0x0F) << 4 | release]
+    }
+
+    /// The release rate voice `index` would be released with now: the patch's, or that of
+    /// the envelope its program has written under the gate.
+    fn release_of(&self, index: usize) -> u8 {
+        let reached = self.patch.program.as_ref().and_then(|program| program.envelope_at(self.voices[index].whole_ticks()));
+        reached.map_or(self.patch.voices[index].release, |value| value as u8) & 0x0F
     }
 
     /// The registers the patch and the held notes call for.
@@ -971,7 +1075,7 @@ impl Instrument {
             if let Some(program) = &self.patch.program {
                 // The program is the modulation: the knobs for it are not read.
                 let age = voice.whole_ticks();
-                let freq = program.freq(pitch, age, !voice.slide_over);
+                let freq = program.freq(pitch, age, !voice.slide_over, lead.chord);
                 let width = program.width(age).unwrap_or((patch.pulse_width & 0x0FFF) as i32) as u16;
                 if patch.filtered {
                     routing |= 1 << i;
@@ -1019,7 +1123,10 @@ impl Instrument {
             regs[base + 4] = patch.waveform.bits() | modulated | if voice.held && !source { CTRL_GATE } else { 0 };
             [regs[base + 5], regs[base + 6]] = self.envelope_registers(i, self.timing[i].late);
         }
-        let cutoff = self.patch.cutoff & 0x07FF;
+        // The note started last moves the filter, held or not.
+        let owner = self.voices.iter().filter(|voice| voice.order > 0).max_by_key(|voice| voice.order);
+        let moved = self.patch.program.as_ref().zip(owner).and_then(|(program, voice)| program.cutoff_at(voice.whole_ticks()));
+        let cutoff = moved.unwrap_or(self.patch.cutoff & 0x07FF);
         let mut mode = 0;
         if self.patch.low_pass {
             mode |= MODE_LP;
@@ -1637,7 +1744,7 @@ mod tests {
     fn program(wave: &[(u8, u8)], pulse: PulseProgram, pitch: PitchProgram) -> Program {
         let mut steps = [(0, 0); PROGRAM_WAVE_STEPS];
         steps[..wave.len()].copy_from_slice(wave);
-        Program { wave: steps, wave_len: wave.len() as u8, wave_loop: None, pulse, pitch, speed: PROGRAM_SPEED_ONE, gate_ticks: 0, cut: None }
+        Program { wave: steps, wave_len: wave.len() as u8, wave_loop: None, pulse, pitch, speed: PROGRAM_SPEED_ONE, gate_ticks: 0, cut: None, envelope: [(0, 0); PROGRAM_ENVELOPE_STEPS], envelope_len: 0, cutoff: [0; PROGRAM_CUTOFF_STEPS], cutoff_len: 0, cutoff_loop: None, chords: [ChordTable::NONE; PROGRAM_CHORDS], chords_len: 0 }
     }
 
     fn table(steps: &[PitchStep], end: TableEnd) -> PitchProgram {
@@ -1844,7 +1951,7 @@ mod tests {
         assert_eq!(freqs(swell, 0..8).iter().map(|&freq| freq as i32 - base).collect::<Vec<i32>>(), [0, 0, 640, 480, 0, -640, 0, 640]);
         // Held for hours it stays on the chip's range.
         let held = program(&[(0x21, 1)], PulseProgram::Knob, PitchProgram::Swell { delay: 0, low: -128, high: 127, start: 255, depth: i16::MAX, growth: i16::MAX, ticks: 0 });
-        assert!([1, 1 << 20, u32::MAX].iter().all(|&age| [0, 0xFFFF].contains(&held.freq(69 * 256, age, true))));
+        assert!([1, 1 << 20, u32::MAX].iter().all(|&age| [0, 0xFFFF].contains(&held.freq(69 * 256, age, true, 0))));
         let wobble = freqs(PitchProgram::Vibrato { depth: 256, period: 8 }, 0..8);
         assert_eq!(wobble[0], note(69));
         assert_eq!(wobble[4], note(69));
@@ -1894,6 +2001,114 @@ mod tests {
         assert_ne!(instrument.targets()[6] & 0x0F, 0, "the patch's release until the note-off");
         instrument.note_off(60);
         assert_eq!((instrument.targets()[5], instrument.targets()[6]), (0, 0), "the cut is the envelope from the note-off");
+    }
+
+    fn cutoff_of(regs: &[u8; REGS]) -> u16 {
+        (regs[0x16] as u16) << 3 | (regs[0x15] & 7) as u16
+    }
+
+    #[test]
+    fn a_program_writes_the_envelope_again_under_the_gate() {
+        let mut drum = program(&[(0x41, 1)], PulseProgram::Knob, PitchProgram::Steady);
+        (drum.envelope[0], drum.envelope[1], drum.envelope_len) = ((2, 0x08F6), (5, 0x00A9), 2);
+        let mut patch = with_program(drum);
+        (patch.voices[0].attack, patch.voices[0].decay, patch.voices[0].sustain, patch.voices[0].release) = (1, 2, 3, 4);
+        let envelope = |ticks: u32| { let regs = registers_after(&patch, ticks, 0); (regs[5], regs[6]) };
+        assert_eq!(envelope(0), (0x12, 0x34));
+        // The first tick counts as the wave steps' first does: step 2 is three ticks in.
+        assert_eq!(envelope(2), (0x12, 0x34));
+        assert_eq!(envelope(3), (0x08, 0xF6));
+        assert_eq!(envelope(5), (0x08, 0xF6));
+        assert_eq!(envelope(6), (0x00, 0xA9));
+        assert_eq!(envelope(40), (0x00, 0xA9));
+
+        // Released, the note keeps the envelope it had reached, with that one's release.
+        let mut instrument = Instrument::new(ChipModel::Mos8580, 48_000);
+        instrument.set_patch(&patch);
+        instrument.note_on(60);
+        let tick = instrument.tick_samples() as usize;
+        render(&mut instrument, 4 * tick + tick / 2);
+        instrument.note_off(60);
+        assert_eq!(instrument.voices[0].release_left, release_ticks(6));
+        render(&mut instrument, 4 * tick);
+        let regs = instrument.registers();
+        assert_eq!((regs[5], regs[6]), (0x08, 0xF6));
+    }
+
+    #[test]
+    fn a_programs_cutoff_table_follows_the_note_started_last() {
+        let mut sweep = program(&[(0x41, 1)], PulseProgram::Knob, PitchProgram::Steady);
+        sweep.cutoff[..4].copy_from_slice(&[1200, 1100, 1000, 900]);
+        sweep.cutoff_len = 4;
+        let mut patch = with_program(sweep);
+        patch.cutoff = 300;
+        let at = |patch: &Patch, ticks: u32| cutoff_of(&registers_after(patch, ticks, 0));
+        assert_eq!([0, 1, 2, 3, 4, 9].map(|ticks| at(&patch, ticks)), [1200, 1200, 1100, 1000, 900, 900]);
+        patch.program.as_mut().unwrap().cutoff_loop = Some(2);
+        assert_eq!([4, 5, 6, 7].map(|ticks| at(&patch, ticks)), [900, 1000, 900, 1000]);
+        // No table: the knob. No note yet: the knob.
+        patch.program.as_mut().unwrap().cutoff_len = 0;
+        assert_eq!(at(&patch, 3), 300);
+        patch.program.as_mut().unwrap().cutoff_len = 4;
+        let mut instrument = Instrument::new(ChipModel::Mos8580, 48_000);
+        instrument.set_patch(&patch);
+        assert_eq!(cutoff_of(&instrument.targets()), 300);
+        // A second note starts the table again, and the first no longer moves it.
+        let tick = instrument.tick_samples() as usize;
+        instrument.note_on(60);
+        render(&mut instrument, 3 * tick + tick / 2);
+        instrument.note_on(64);
+        render(&mut instrument, tick / 4);
+        assert_eq!(cutoff_of(&instrument.targets()), 1200);
+    }
+
+    #[test]
+    fn a_note_plays_the_chord_it_names() {
+        let major = table(&[PitchStep::Offset(0), PitchStep::Offset(4 * 256), PitchStep::Offset(7 * 256)], TableEnd::Loop(0));
+        let mut arp = program(&[(0x41, 1)], PulseProgram::Knob, major);
+        arp.chords[0] = ChordTable { len: 3, end: TableEnd::Loop(0), ..ChordTable::NONE };
+        arp.chords[0].steps[..3].copy_from_slice(&[PitchStep::Offset(0), PitchStep::Offset(3 * 256), PitchStep::Offset(7 * 256)]);
+        arp.chords_len = 1;
+        let patch = with_program(arp);
+        let heard = |chord: u8| {
+            let mut instrument = Instrument::new(ChipModel::Mos8580, 48_000);
+            instrument.set_patch(&patch);
+            instrument.note_on_chord(60, chord);
+            let tick = instrument.tick_samples() as usize;
+            render(&mut instrument, tick + tick / 2);
+            let mut seen = Vec::new();
+            for _ in 0..4 {
+                seen.push(freq_of(&instrument.targets()));
+                render(&mut instrument, tick);
+            }
+            seen
+        };
+        let at = |semitones: i32| freq_register(60 + semitones);
+        assert_eq!(heard(0), [at(0), at(4), at(7), at(0)]);
+        assert_eq!(heard(1), [at(0), at(3), at(7), at(0)]);
+        // A chord the program has not is the first.
+        assert_eq!(heard(2), heard(0));
+        assert_eq!(heard(255), heard(0));
+    }
+
+    #[test]
+    fn a_pitch_step_in_register_units_is_the_same_at_every_note() {
+        let wobble = table(&[PitchStep::Units(0), PitchStep::Units(12), PitchStep::Units(-12)], TableEnd::Loop(0));
+        let patch = with_program(program(&[(0x41, 1)], PulseProgram::Knob, wobble));
+        for note in [36u8, 60, 84] {
+            let mut instrument = Instrument::new(ChipModel::Mos8580, 48_000);
+            instrument.set_patch(&patch);
+            instrument.note_on(note);
+            let tick = instrument.tick_samples() as usize;
+            let own = freq_register(note as i32) as i32;
+            let mut seen = Vec::new();
+            render(&mut instrument, tick + tick / 2);
+            for _ in 0..3 {
+                seen.push(freq_of(&instrument.targets()) as i32 - own);
+                render(&mut instrument, tick);
+            }
+            assert_eq!(seen, [0, 12, -12], "note {note}");
+        }
     }
 
     #[test]

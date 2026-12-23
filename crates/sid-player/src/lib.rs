@@ -17,10 +17,13 @@
 //! of $D41B/$D41C (OSC3/ENV3, used by players as oscillators-as-RNG and for envelope
 //! tricks) return live values.
 
+pub mod bank;
 pub mod extract;
+pub mod json;
 pub mod machine;
 pub mod midi;
 pub mod patch;
+pub mod play;
 pub mod psid;
 pub mod recon;
 pub mod rsid;

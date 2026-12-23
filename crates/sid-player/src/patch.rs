@@ -48,6 +48,7 @@
 //!   cut-spec:    `cut@F:HHHH`: F frames after the note-off the envelope registers
 //!                are written with HHHH (`cut@0:0000` ends the sound at once)
 
+use crate::bank;
 use std::fmt::Write as _;
 
 /// PAL frequency register for a MIDI note.
@@ -497,7 +498,6 @@ struct Slot {
     patch: usize,
     pitch_patch: usize,  // the patch the pitch program is taken from: `patch`, or a tied note's
     pitch_from: u32,     // the frame that program started at
-    base_reg: u16,
     frame: u32,          // frames since note-on
     wave_pos: usize,     // index into the wave program
     wave_left: u8,       // frames left on the current program entry
@@ -511,6 +511,7 @@ struct Slot {
     pressure: f32,         // per-note pressure 0..1 (PW or cutoff by patch policy)
     pedal_hold: bool,      // note-off arrived while the pedal was down
     slide_over: bool,      // a note was tied on during the table's slide: it has ended
+    chord: usize,          // which of the patch's chords the pitch program in play is
     last_freq: Option<u16>, // last emitted register values (emit-on-change)
     last_pw: Option<u16>,
 }
@@ -522,7 +523,6 @@ impl Slot {
             patch: 0,
             pitch_patch: 0,
             pitch_from: 0,
-            base_reg: 0,
             frame: 0,
             wave_pos: 0,
             wave_left: 0,
@@ -535,6 +535,7 @@ impl Slot {
             pressure: 0.0,
             pedal_hold: false,
             slide_over: false,
+            chord: 0,
             last_freq: None,
             last_pw: None,
         }
@@ -555,6 +556,14 @@ impl Slot {
 /// knobs; musically a shared wah, not a correctness issue).
 pub struct PatchSynth {
     patches: Vec<Patch>,
+    /// What is played: every patch as version 1 of the format has it.
+    progs: Vec<bank::Patch>,
+    /// The clock each one's values are for. None: the chip's, whatever it is set to.
+    clocks: Vec<Option<bank::Clock>>,
+    /// The voice whose note moves the cutoff: the last started with a filter of its own.
+    filter_owner: Option<usize>,
+    /// The chord the next note started or tied on plays ([PatchSynth::set_chord]).
+    next_chord: usize,
     slots: [Slot; 3],
     allowed: [bool; 3], // voices this synth may allocate (all true solo; the OWNED subset in a jam)
     foreign_routing: u8, // $17 routing bits last observed from other writers, masked to non-owned voices
@@ -580,6 +589,37 @@ impl PatchSynth {
         for patch in patches.iter_mut().filter(|patch| patch.wave.is_empty()) {
             patch.wave.push((0, 1));
         }
+        // A program too long for a version 1 table plays as the placeholder does.
+        let progs: Vec<bank::Patch> = patches.iter().map(|patch| bank::Patch::from_version0(patch).unwrap_or_else(|_| bank::Patch::placeholder())).collect();
+        let clocks = vec![None; progs.len()];
+        Self::with_programs(patches, progs, clocks, voices)
+    }
+
+    /// A synth that plays `played`, one for each of `patches`, on the chip's clock: a
+    /// song's instruments ([crate::song::Song::played]), which hold more than its
+    /// patches do. Where the two differ in number the patches are converted.
+    pub fn with_played(patches: Vec<Patch>, played: Vec<bank::Patch>) -> Self {
+        if played.len() != patches.len() {
+            return Self::new(patches);
+        }
+        let clocks = vec![None; played.len()];
+        Self::with_programs(patches, played, clocks, &[0, 1, 2])
+    }
+
+    /// A synth for the patches of a version 1 bank, in the bank's order; a slot that
+    /// could not be read plays as the placeholder. Each patch is played in the terms of
+    /// its own clock and its register values converted for the chip's
+    /// ([PatchSynth::set_clock]). [PatchSynth::patches] is empty for such a synth.
+    pub fn from_bank(bank: &bank::Bank) -> Self {
+        let progs: Vec<bank::Patch> = bank.patches.iter().map(bank::Slot::played).collect();
+        let clocks = progs.iter().map(|patch| Some(bank.clock_of(patch))).collect();
+        Self::with_programs(Vec::new(), progs, clocks, &[0, 1, 2])
+    }
+
+    fn with_programs(patches: Vec<Patch>, mut progs: Vec<bank::Patch>, clocks: Vec<Option<bank::Clock>>, voices: &[u8]) -> Self {
+        for patch in progs.iter_mut().filter(|patch| patch.wave.is_empty()) {
+            patch.wave.push(bank::WaveStep { control: 0, frames: 1 });
+        }
         let mut allowed = [false; 3];
         for &v in voices {
             if let Some(a) = allowed.get_mut(v as usize) {
@@ -588,6 +628,10 @@ impl PatchSynth {
         }
         PatchSynth {
             patches,
+            progs,
+            clocks,
+            filter_owner: None,
+            next_chord: 0,
             slots: [Slot::idle(), Slot::idle(), Slot::idle()],
             allowed,
             foreign_routing: 0,
@@ -612,6 +656,29 @@ impl PatchSynth {
         &self.patches
     }
 
+    /// Which of its patch's chords the next note plays (a pitch of kind "chords" in
+    /// version 1 of the format), counted from 0: the next note-on, or the next note
+    /// tied on with a pitch program of its own. Every note after that plays the first
+    /// again unless this is called for it.
+    pub fn set_chord(&mut self, chord: usize) {
+        self.next_chord = chord;
+    }
+
+    /// The filter as the song has it: cutoff, resonance and the mode bits of $D418.
+    /// No note's filter program moves the cutoff after this, until a note with one
+    /// starts. The routing bits are the notes'.
+    pub fn set_filter(&mut self, cutoff: u16, resonance: u8, modes: u8) {
+        self.filter_owner = None;
+        self.res_filt = (resonance & 0x0F) << 4 | (self.res_filt & 0x0F);
+        self.mode_vol = (self.mode_vol & 0x8F) | (modes & 0x70);
+        let fc = cutoff & 0x07FF;
+        self.pending.push((0x15, (fc & 7) as u8));
+        self.pending.push((0x16, (fc >> 3) as u8));
+        self.pending.push((0x17, self.filt_byte()));
+        self.pending.push((0x18, self.mode_vol));
+        self.last_fc = Some(fc);
+    }
+
     /// Record another writer's `$17` write to the same chip: remember their routing
     /// bits for the voices this synth does NOT own, so the next own `$17` emission
     /// carries them instead of silencing the other writer's filter routing. Their res nibble
@@ -629,10 +696,10 @@ impl PatchSynth {
 
     /// Trigger `midi` with patch `patch` on a free (else oldest) OWNED voice.
     pub fn note_on(&mut self, midi: u8, patch: usize) {
-        if self.patches.is_empty() {
+        if self.progs.is_empty() {
             return;
         }
-        let patch = patch.min(self.patches.len() - 1);
+        let patch = patch.min(self.progs.len() - 1);
         let owned: Vec<usize> = (0..3).filter(|&i| self.allowed[i]).collect();
         let Some(v) = owned.iter().copied().find(|&i| self.slots[i].free()).or_else(|| owned.iter().copied().min_by_key(|&i| self.slots[i].age)) else {
             return; // no owned voices: a listener
@@ -644,10 +711,10 @@ impl PatchSynth {
     /// playing, `bend_st` semitones off the note. For replaying a tune's own notes on the
     /// voices the tune used ([crate::recon]); a live player uses [PatchSynth::note_on].
     pub fn note_on_voice(&mut self, voice: u8, midi: u8, patch: usize, bend_st: f32) {
-        if self.patches.is_empty() || voice > 2 {
+        if self.progs.is_empty() || voice > 2 {
             return;
         }
-        let patch = patch.min(self.patches.len() - 1);
+        let patch = patch.min(self.progs.len() - 1);
         self.start(voice as usize, midi, patch);
         self.slots[voice as usize].bend_st = bend_st;
         if bend_st != 0.0 {
@@ -671,11 +738,11 @@ impl PatchSynth {
         let v = voice as usize;
         if v < 3 && self.slots[v].midi.is_some() && !self.slots[v].released {
             let age = self.slots[v].frame.saturating_sub(self.slots[v].pitch_from) as usize;
-            let sliding = matches!(&self.patches[self.slots[v].pitch_patch].pitch, PitchProg::Table { steps, end: TableEnd::Slide { .. } } if age >= steps.len());
+            let table = self.progs[self.slots[v].pitch_patch].pitch.as_ref().and_then(|pitch| pitch.table(self.slots[v].chord));
+            let sliding = matches!(table, Some((steps, bank::PitchEnd::Slide { .. })) if age >= steps.len());
             let slot = &mut self.slots[v];
             slot.slide_over |= sliding;
             slot.midi = Some(midi);
-            slot.base_reg = midi_to_reg_at(midi, self.clock_hz);
             slot.bend_st = bend_st;
         }
     }
@@ -688,10 +755,11 @@ impl PatchSynth {
         if v > 2 || self.slots[v].midi.is_none() || self.slots[v].released {
             return;
         }
-        let patch = patch.min(self.patches.len() - 1);
+        let patch = patch.min(self.progs.len() - 1);
         self.retune_voice(voice, midi, bend_st);
         let slot = &mut self.slots[v];
         (slot.pitch_patch, slot.pitch_from, slot.slide_over) = (patch, slot.frame, false);
+        slot.chord = std::mem::take(&mut self.next_chord);
     }
 
     /// Release voice `voice` if it holds a note. The sustain pedal does not apply.
@@ -702,26 +770,46 @@ impl PatchSynth {
         }
     }
 
+    /// The chip's clock as the format names it.
+    fn chip(&self) -> bank::Clock {
+        if self.clock_hz == sid_core::NTSC_CLOCK_HZ {
+            bank::Clock::Ntsc
+        } else {
+            bank::Clock::Pal
+        }
+    }
+
+    /// A frequency register value of a patch's clock as the chip's needs it ("Another
+    /// clock" in docs/sidpatch.md).
+    fn on_chip(&self, value: u16, clock: bank::Clock) -> u16 {
+        let chip = self.chip();
+        if clock == chip {
+            return value;
+        }
+        let (from, to) = (clock.hz() as u64, chip.hz() as u64);
+        ((value as u64 * from + to / 2) / to).min(0xFFFF) as u16
+    }
+
+    /// Call 0 of a note, as "Call 0, the note-on" in docs/sidpatch.md orders it.
     fn start(&mut self, v: usize, midi: u8, patch: usize) {
         self.counter += 1;
-        let p = &self.patches[patch];
-        let base_reg = midi_to_reg_at(midi, self.clock_hz);
-        let s = &mut self.slots[v];
-        *s = Slot {
+        let p = self.progs[patch].clone();
+        let pw = match p.pulse {
+            None => 0x800,
+            Some(bank::Pulse::Fixed(width)) => width,
+            Some(bank::Pulse::Sweep { start, .. } | bank::Pulse::Wrap { start, .. }) => start,
+            Some(bank::Pulse::Swing { low, start, .. }) => start.unwrap_or(low),
+        };
+        let chord = std::mem::take(&mut self.next_chord);
+        self.slots[v] = Slot {
             midi: Some(midi),
             patch,
             pitch_patch: patch,
             pitch_from: 0,
-            base_reg,
             frame: 0,
             wave_pos: 0,
-            wave_left: p.wave[0].1,
-            pw: match &p.pulse {
-                PulseProg::Const(v) => *v as f32,
-                PulseProg::Sweep { start, .. } | PulseProg::Wrap { start, .. } => *start as f32,
-                PulseProg::Pwm { lo, .. } => *lo as f32,
-                PulseProg::None => 0x800 as f32,
-            },
+            wave_left: p.wave[0].frames,
+            pw: pw as f32,
             pw_dir: 1.0,
             released: false,
             frames_since_off: 0,
@@ -730,35 +818,67 @@ impl PatchSynth {
             pressure: 0.0,
             pedal_hold: false,
             slide_over: false,
+            chord,
             last_freq: None,
-            last_pw: None,
+            last_pw: Some(pw),
         };
         let b = v as u8 * 7;
         // note-on writes: ADSR, pulse width, frequency, filter, then control (gate last).
-        self.pending.push((b + 5, (p.adsr >> 8) as u8));
-        self.pending.push((b + 6, p.adsr as u8));
-        let pw = self.slots[v].pw as u16;
+        let adsr = p.envelope.start.word();
+        self.pending.push((b + 5, (adsr >> 8) as u8));
+        self.pending.push((b + 6, adsr as u8));
         self.pending.push((b + 2, pw as u8));
         self.pending.push((b + 3, (pw >> 8) as u8));
-        self.slots[v].last_pw = Some(pw);
         let f0 = self.pitch_reg(v);
         self.pending.push((b, f0 as u8));
         self.pending.push((b + 1, (f0 >> 8) as u8));
         self.slots[v].last_freq = Some(f0);
-        match &p.filter {
-            Some(f) => {
-                self.res_filt = (f.res << 4) | ((self.res_filt | (1 << v)) & 0x0F);
-                self.mode_vol = f.mode | 0x0F;
-                self.pending.push((0x15, (f.fc & 7) as u8));
-                self.pending.push((0x16, (f.fc >> 3) as u8));
+        // Of the registers the voices share, the patch's own bits: its routing bit, and
+        // with a filter of its own the resonance, the modes and the cutoff. The volume
+        // stays as this synth set it.
+        match p.filter.as_ref().and_then(|filter| filter.tone().map(|tone| (tone, filter.cutoff_at(0).unwrap_or(0)))) {
+            Some((tone, fc)) => {
+                self.res_filt = (tone.resonance << 4) | ((self.res_filt | (1 << v)) & 0x0F);
+                self.mode_vol = (self.mode_vol & 0x8F) | (tone.modes & 0x70);
+                self.pending.push((0x15, (fc & 7) as u8));
+                self.pending.push((0x16, (fc >> 3) as u8));
+                self.last_fc = Some(fc);
+                self.filter_owner = Some(v);
             }
             None => {
-                self.res_filt &= !(1 << v); // this voice goes direct
+                // Routed and no more, or not routed: this voice goes direct.
+                if p.filter.is_some() {
+                    self.res_filt |= 1 << v;
+                } else {
+                    self.res_filt &= !(1 << v);
+                }
+                if self.filter_owner == Some(v) {
+                    self.filter_owner = None;
+                }
             }
         }
         self.pending.push((0x17, self.filt_byte()));
         self.pending.push((0x18, self.mode_vol));
-        self.pending.push((b + 4, p.wave[0].0 | 0x01)); // control, gate on
+        // The modulator: the voice before this one, if this synth owns it and it holds
+        // no note, is silenced and set to the modulator's pitch.
+        let before = (v + 2) % 3;
+        if let (Some(modulator), true, true) = (p.modulator, self.allowed[before], self.slots[before].midi.is_none() || self.slots[before].released) {
+            self.slots[before] = Slot::idle();
+            if self.filter_owner == Some(before) {
+                self.filter_owner = None;
+            }
+            let clock = self.clocks[patch].unwrap_or(self.chip());
+            let pitch = match modulator {
+                bank::Modulator::Interval(cents) => bank::register(clock, 100 * midi as i32 + cents as i32),
+                bank::Modulator::Register(value) => value,
+            };
+            let pitch = self.on_chip(pitch, clock);
+            let m = before as u8 * 7;
+            self.pending.push((m + 4, 0));
+            self.pending.push((m, pitch as u8));
+            self.pending.push((m + 1, (pitch >> 8) as u8));
+        }
+        self.pending.push((b + 4, p.wave[0].control)); // control, as step 0 has it
     }
 
     /// Release the (newest) voice holding `midi`; the sustain pedal holds it instead.
@@ -775,9 +895,9 @@ impl PatchSynth {
     fn release_slot(&mut self, v: usize) {
         self.slots[v].released = true;
         self.slots[v].pedal_hold = false;
-        if let Some((0, value)) = self.patches[self.slots[v].patch].cut {
-            self.pending.push((v as u8 * 7 + 5, (value >> 8) as u8));
-            self.pending.push((v as u8 * 7 + 6, value as u8));
+        if let Some(cut) = self.progs[self.slots[v].patch].cut.filter(|cut| cut.after == 0) {
+            self.pending.push((v as u8 * 7 + 5, (cut.envelope.word() >> 8) as u8));
+            self.pending.push((v as u8 * 7 + 6, cut.envelope.word() as u8));
         }
         let ctrl = self.current_ctrl(v) & !0x01;
         self.pending.push((v as u8 * 7 + 4, ctrl));
@@ -812,64 +932,63 @@ impl PatchSynth {
 
     fn current_ctrl(&self, v: usize) -> u8 {
         let s = &self.slots[v];
-        self.patches[s.patch].wave[s.wave_pos].0
+        self.progs[s.patch].wave[s.wave_pos].control
     }
 
-    /// Frequency register for slot `v`: the pitch program's current offset plus the
-    /// live per-note bend.
+    /// Frequency register for slot v: the pitch program's value at the note's age, the
+    /// note being where its live bend puts it. "Pitch, exactly" in docs/sidpatch.md: the
+    /// bend is taken to the nearest cent and added to the note's.
     fn pitch_reg(&self, v: usize) -> u16 {
         let s = &self.slots[v];
-        let p = &self.patches[s.pitch_patch];
-        // Frames the note has sounded for. The frame of the note-on is 0: `frame` counts
-        // it as 1, having flushed the note-on writes in it. A tied note that brought its
-        // own pitch program counts from where it was tied on.
-        let age = s.frame.saturating_sub(1).saturating_sub(s.pitch_from);
-        let prog_st = match &p.pitch {
-            PitchProg::Steady => 0.0,
-            PitchProg::Table { steps, end } => {
-                let (age, len) = (age as usize, steps.len());
-                // How far the register has slid since the last step.
-                let slid = match *end {
-                    TableEnd::Slide { step, frames } if age >= len && !s.slide_over => {
-                        let past = age + 1 - len.max(1);
-                        (step as i32).wrapping_mul(if frames == 0 { past } else { past.min(frames as usize) } as i32) as u16
+        let clock = self.clocks[s.pitch_patch].unwrap_or(self.chip());
+        // Frames the note has sounded for. The frame of the note-on is 0: the frame count
+        // has it as 1, having flushed the note-on writes in it. A tied note that brought
+        // its own pitch program counts from where it was tied on.
+        let age = s.frame.saturating_sub(1).saturating_sub(s.pitch_from) as usize;
+        let at = 100 * s.midi.unwrap_or(0) as i32 + (s.bend_st * 100.0).round() as i32;
+        let base = bank::register(clock, at);
+        let value = match &self.progs[s.pitch_patch].pitch {
+            Some(pitch) if pitch.table(s.chord).is_some_and(|(steps, _)| !steps.is_empty()) => {
+                let (steps, end) = pitch.table(s.chord).expect("a table");
+                let len = steps.len();
+                // The step, and how far the register has slid since the last one.
+                let (index, slid) = match *end {
+                    _ if age < len => (age, 0),
+                    bank::PitchEnd::Loop(from) if (from as usize) < len => (from as usize + (age - len) % (len - from as usize), 0),
+                    bank::PitchEnd::Slide { step, frames } if !s.slide_over => {
+                        let past = age + 1 - len;
+                        (len - 1, step as i64 * if frames == 0 { past } else { past.min(frames as usize) } as i64)
                     }
-                    _ => 0,
+                    _ => (len - 1, 0),
                 };
-                match steps.get(table_index(len, *end, age)) {
-                    Some(PitchStep::Abs(register)) => return register.wrapping_add(slid),
-                    Some(PitchStep::Rel(cents)) if slid != 0 => return st_to_reg(s.base_reg, *cents as f32 / 100.0 + s.bend_st).wrapping_add(slid),
-                    Some(PitchStep::Rel(cents)) => *cents as f32 / 100.0,
-                    None => 0.0,
-                }
+                let step = match steps[index] {
+                    bank::PitchStep::Cents(cents) => bank::register(clock, at + cents as i32),
+                    bank::PitchStep::Offset(offset) => (base as i32 + offset).clamp(0, 0xFFFF) as u16,
+                    bank::PitchStep::Register(value) => value,
+                };
+                (step as i64 + slid).rem_euclid(0x10000) as u16
             }
-            PitchProg::Arp { offsets, frames_per_step } => {
-                let step = (age / (*frames_per_step).max(1) as u32) as usize % offsets.len().max(1);
-                offsets.get(step).map_or(0.0, |&offset| offset as f32)
+            Some(bank::Pitch::Swell { delay, low, high, start, depth, growth, frames }) => {
+                let (delay, low, high, start, depth, growth, frames) = (*delay, *low, *high, *start, *depth, *growth, *frames);
+                let round = 2 * (high as i32 - low as i32).max(1) as usize;
+                let place = (start as usize + age) % round;
+                let count = if age < delay as usize { 0 } else { low as i64 + place.min(round - place) as i64 };
+                let grown = if frames == 0 { age } else { age.min(frames as usize) };
+                let size = bank::register(clock, at + depth as i32) as i64 - base as i64 + growth as i64 * grown as i64 / 16;
+                (base as i64 + count * size).clamp(0, 0xFFFF) as u16
             }
-            PitchProg::Drum { total_st, per_frame_st } => (total_st - per_frame_st * age as f32).max(0.0),
-            PitchProg::Vib { depth_st, period_frames } => {
-                let ph = age as f32 / period_frames.max(1.0) * std::f32::consts::TAU;
-                depth_st * ph.sin()
-            }
-            PitchProg::Swell(swell) => {
-                let base = if s.bend_st == 0.0 { s.base_reg } else { st_to_reg(s.base_reg, s.bend_st) };
-                return swell.register(base, age as usize);
-            }
+            _ => base,
         };
-        let st = prog_st + s.bend_st;
-        if st == 0.0 {
-            s.base_reg
-        } else {
-            st_to_reg(s.base_reg, st)
-        }
+        self.on_chip(value, clock)
     }
 
-    /// One PAL frame: advance every sounding voice's programs, fold in the live
-    /// expression, and return the register writes, in order, as `(addr, val)` (the
-    /// caller stamps cycle offsets). Frequency, pulse width, and cutoff are emitted ON
-    /// CHANGE, so a steady sustained note costs zero writes per frame while bends,
-    /// program motion, and pressure become writes the moment they move a register.
+    /// One call of the player (a PAL frame, or whatever rate the caller keeps): advance
+    /// every sounding voice's programs, fold in the live expression, and return the
+    /// register writes, in order, as (addr, val) (the caller stamps cycle offsets).
+    /// Envelope, frequency, pulse width, cutoff, control: the order of "Later calls" in
+    /// docs/sidpatch.md. Frequency, pulse width, and cutoff are emitted ON CHANGE, so a
+    /// steady sustained note costs zero writes per frame while bends, program motion, and
+    /// pressure become writes the moment they move a register.
     pub fn frame(&mut self) -> Vec<(u8, u8)> {
         let mut out = std::mem::take(&mut self.pending);
         for v in 0..3 {
@@ -887,10 +1006,11 @@ impl PatchSynth {
                     }
                 }
                 s.frame += 1;
+                let prog = &self.progs[s.patch];
                 // wave program step. The note's FIRST frame is the setup flush: entry 0
                 // must sound for its full count, so stepping starts on the second frame.
-                let next = match self.patches[s.patch].wave_loop {
-                    Some(from) if s.wave_pos + 1 == self.patches[s.patch].wave.len() => from as usize,
+                let next = match prog.wave_loop {
+                    Some(from) if s.wave_pos + 1 == prog.wave.len() => from as usize,
                     _ => s.wave_pos + 1,
                 };
                 advance_wave = if s.frame < 2 {
@@ -898,28 +1018,26 @@ impl PatchSynth {
                 } else if s.wave_left > 1 {
                     s.wave_left -= 1;
                     false
-                } else if next < self.patches[s.patch].wave.len() {
+                } else if next < prog.wave.len() {
                     s.wave_pos = next;
-                    s.wave_left = self.patches[s.patch].wave[s.wave_pos].1;
+                    s.wave_left = prog.wave[s.wave_pos].frames;
                     true
                 } else {
                     false // last entry sustains
                 };
                 // pulse program step
-                match &self.patches[s.patch].pulse {
+                match prog.pulse {
                     // The first frame sounds the width the program starts from.
                     _ if s.frame < 2 => {}
-                    PulseProg::Sweep { delta, .. } => {
-                        s.pw = (s.pw + *delta as f32).clamp(0.0, 4095.0);
-                    }
-                    PulseProg::Wrap { delta, .. } => s.pw = (s.pw + *delta as f32).rem_euclid(4096.0),
-                    PulseProg::Pwm { lo, hi, delta } => {
-                        s.pw += *delta as f32 * s.pw_dir;
-                        if s.pw >= *hi as f32 {
-                            s.pw = *hi as f32;
+                    Some(bank::Pulse::Sweep { step, .. }) => s.pw = (s.pw + step as f32).clamp(0.0, 4095.0),
+                    Some(bank::Pulse::Wrap { step, .. }) => s.pw = (s.pw + step as f32).rem_euclid(4096.0),
+                    Some(bank::Pulse::Swing { low, high, step, .. }) => {
+                        s.pw += step as f32 * s.pw_dir;
+                        if s.pw >= high as f32 {
+                            s.pw = high as f32;
                             s.pw_dir = -1.0;
-                        } else if s.pw <= *lo as f32 {
-                            s.pw = *lo as f32;
+                        } else if s.pw <= low as f32 {
+                            s.pw = low as f32;
                             s.pw_dir = 1.0;
                         }
                     }
@@ -928,7 +1046,19 @@ impl PatchSynth {
             }
             let b = v as u8 * 7;
             let released = self.slots[v].released;
-            let patch = &self.patches[self.slots[v].patch];
+            let age = self.slots[v].frame - 1; // calls since the note-on
+            let patch = &self.progs[self.slots[v].patch];
+            // The envelope: a step of its table while the note is held; after it, the
+            // cut, the frames it comes after the release.
+            let envelope = if released {
+                patch.cut.filter(|cut| cut.after > 0 && self.slots[v].frames_since_off == cut.after as u32 + 1).map(|cut| cut.envelope)
+            } else {
+                patch.envelope.steps.iter().find(|&&(at, _)| at as u32 == age).map(|&(_, values)| values)
+            };
+            if let Some(values) = envelope {
+                out.push((b + 5, (values.word() >> 8) as u8));
+                out.push((b + 6, values.word() as u8));
+            }
             // frequency: program + bend, on change. The program runs on after the
             // release, as a tune's player does: a drum gated for one frame moves its
             // pitch in the frames after it.
@@ -940,9 +1070,9 @@ impl PatchSynth {
                     self.slots[v].last_freq = Some(f);
                 }
             }
-            // pulse width: program value + pressure offset (pulse patches), on change
-            let is_pulse = patch.wave.iter().any(|&(c, _)| c & 0x40 != 0);
-            if is_pulse {
+            // pulse width: program value + pressure offset (patches without a filter),
+            // on change, whatever the waveform
+            {
                 let s = &self.slots[v];
                 let pw = (s.pw + if patch.filter.is_none() { s.pressure * 0x380 as f32 } else { 0.0 }).clamp(0.0, 4095.0) as u16;
                 if self.slots[v].last_pw != Some(pw) {
@@ -951,11 +1081,13 @@ impl PatchSynth {
                     self.slots[v].last_pw = Some(pw);
                 }
             }
-            // cutoff: pressure opens a filtered patch's filter (shared registers; the
-            // most recent change wins, which is the chip's own semantics)
-            if let Some(fp) = &patch.filter {
-                if !released {
-                    let fc = (fp.fc as f32 + self.slots[v].pressure * 0x7FFu16.saturating_sub(fp.fc) as f32) as u16;
+            // cutoff: the program of the note that has the filter, the last one started
+            // with a filter of its own, and it runs on after the release. Pressure opens
+            // it while the note is held.
+            if self.filter_owner == Some(v) {
+                if let Some(fc) = patch.filter.as_ref().and_then(|filter| filter.cutoff_at(age)) {
+                    let pressure = if released { 0.0 } else { self.slots[v].pressure };
+                    let fc = (fc as f32 + pressure * 0x7FFu16.saturating_sub(fc) as f32) as u16;
                     if self.last_fc != Some(fc) {
                         out.push((0x15, (fc & 7) as u8));
                         out.push((0x16, (fc >> 3) as u8));
@@ -963,20 +1095,10 @@ impl PatchSynth {
                     }
                 }
             }
-            // The envelope cut, the frames it comes after the release.
-            if let Some((frames, value)) = patch.cut {
-                if released && frames > 0 && self.slots[v].frames_since_off == frames as u32 + 1 {
-                    out.push((b + 5, (value >> 8) as u8));
-                    out.push((b + 6, value as u8));
-                }
-            }
             if advance_wave {
-                // Gated as the program says, if it says: one with no gate bit at all
-                // was written by hand, and is gated for as long as the note.
-                let authored = patch.wave.iter().any(|&(control, _)| control & 1 == 1);
-                let gate = if released { 0x00 } else if authored { self.current_ctrl(v) & 0x01 } else { 0x01 };
-                let ctrl = (self.current_ctrl(v) & !0x01) | gate;
-                out.push((b + 4, ctrl));
+                // Gated as the step says, and never after the release.
+                let ctrl = self.current_ctrl(v);
+                out.push((b + 4, if released { ctrl & !0x01 } else { ctrl }));
             }
         }
         out
@@ -1290,7 +1412,8 @@ mod tests {
     #[test]
     fn a_pitch_program_starts_on_its_first_step() {
         let note = midi_to_reg(60);
-        let at = |semitones: f32| st_to_reg(note, semitones);
+        // A step is computed from the note's cents and its own, not from the note's register.
+        let at = |semitones: f32| bank::register(bank::Clock::Pal, 6000 + (semitones * 100.0).round() as i32);
         let arp = Patch::parse_line("patch c 0088 21 - arp:0,4,7@1 -").unwrap().unwrap();
         let mut synth = PatchSynth::new(vec![arp]);
         synth.note_on(60, 0);
@@ -1305,7 +1428,8 @@ mod tests {
     #[test]
     fn a_pitch_table_plays_a_step_a_frame_then_loops_or_holds() {
         let note = midi_to_reg(60);
-        let at = |semitones: f32| st_to_reg(note, semitones);
+        // A step is computed from the note's cents and its own, not from the note's register.
+        let at = |semitones: f32| bank::register(bank::Clock::Pal, 6000 + (semitones * 100.0).round() as i32);
         let looped = Patch::parse_line("patch c 0088 21 - tab:loop:0,9,5 -").unwrap().unwrap();
         let mut synth = PatchSynth::new(vec![looped]);
         synth.note_on(60, 0);
@@ -1316,7 +1440,8 @@ mod tests {
         for midi in [48u8, 60] {
             let (note, mut synth) = (midi_to_reg(midi), PatchSynth::new(vec![held.clone()]));
             synth.note_on(midi, 0);
-            assert_eq!(freq_after(&mut synth, 6), [note, 0xF000, st_to_reg(note, -0.4), st_to_reg(note, 12.0), st_to_reg(note, 12.0), st_to_reg(note, 12.0)], "note {midi}");
+            let at = |cents: i32| bank::register(bank::Clock::Pal, 100 * midi as i32 + cents);
+            assert_eq!(freq_after(&mut synth, 6), [note, 0xF000, at(-40), at(1200), at(1200), at(1200)], "note {midi}");
         }
         // A slide up, then a swing around where it lands.
         let swung = Patch::parse_line("patch c 0088 21 - tab:loop@2:0,1,2,3 -").unwrap().unwrap();

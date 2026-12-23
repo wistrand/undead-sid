@@ -9,8 +9,9 @@
 //! between them. Both run PSID tunes on the PSID subset and RSID tunes on the RSID host,
 //! and give the same list for the same tune on every run.
 
+use crate::bank;
 use crate::patch::{FilterProg, Patch, PitchProg, PitchStep, PulseProg, Swell, TableEnd};
-use crate::song::{register_pitch, Song, SongNote};
+use crate::song::{register_pitch, FilterMove, Song, SongNote};
 use crate::PsidPlayer;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -39,6 +40,8 @@ struct Chip {
     res_filt: u8,
     mode: u8,
     open: [Option<Note>; 3],
+    /// The filter as the song last has it ([Song::filter]).
+    filter_seen: Option<(u16, u8, u8)>,
     /// Writes of a call that had not ended when its frame did.
     pending: Vec<crate::RegWrite>,
 }
@@ -73,6 +76,13 @@ struct Note {
     /// Per frame, the cycle of the last control write before its end, and the envelope.
     struck_at: Vec<(u64, u16)>,
     pw: Vec<u16>,
+    /// Per frame, the frequency of the voice before this one (the third before the
+    /// first), which ring modulation and sync take, if that voice has no gate and no
+    /// waveform: a patch's modulator writes its control register 0, which would end
+    /// the release of a note still sounding there.
+    source: Vec<Option<u16>>,
+    /// Per frame, the chip's cutoff at its end if the voice is routed through the filter.
+    cutoff: Vec<Option<u16>>,
     routed: bool,
     mode: u8,
     fc: u16,
@@ -163,6 +173,8 @@ pub struct Extractor {
     /// an instrument played on two chips is found once.
     chips: Vec<Chip>,
     notes: Vec<Note>,
+    /// Every change of a chip's filter, as the calls left it.
+    filter: Vec<FilterMove>,
     /// How long each frame played took, in cycles.
     frame_lengths: Vec<u32>,
     /// When the tune's handler was last entered.
@@ -184,6 +196,7 @@ impl Extractor {
             frames_left: target_cycles / crate::MIN_FRAME_CYCLES + 1,
             chips: (0..chips).map(|_| Chip::default()).collect(),
             notes: Vec::new(),
+            filter: Vec::new(),
             frame_lengths: Vec::new(),
             last_call: None,
             last_wait: None,
@@ -318,6 +331,8 @@ impl Extractor {
                                     freq_at: Vec::new(),
                                     struck_at: Vec::new(),
                                     pw: Vec::new(),
+                                    cutoff: Vec::new(),
+                                    source: Vec::new(),
                                     routed: false,
                                     mode: c.mode,
                                     fc: c.fc,
@@ -341,10 +356,17 @@ impl Extractor {
     /// One call of the player has ended at `frame_end`: append state to each open note;
     /// close on gate-off.
     fn observe(&mut self, frame_end: u64) {
-        let Extractor { chips, notes, .. } = self;
-        for c in chips.iter_mut() {
+        let Extractor { chips, notes, filter, .. } = self;
+        for (index, c) in chips.iter_mut().enumerate() {
+            let now = (c.fc, c.res_filt >> 4, c.mode);
+            if c.filter_seen != Some(now) {
+                c.filter_seen = Some(now);
+                // Stamped inside the call that left it so.
+                filter.push(FilterMove { cycle: frame_end.saturating_sub(1), chip: index as u8, cutoff: now.0, resonance: now.1, modes: now.2 });
+            }
             for v in 0..3 {
                 let (state, res_filt) = (c.vs[v], c.res_filt);
+                let before = c.vs[(v + 2) % 3];
                 c.vs[v].seen = state.freq;
                 let Some(n) = c.open[v].as_mut() else { continue };
                 if n.ctrl.is_empty() {
@@ -357,6 +379,8 @@ impl Extractor {
                 n.freq_at.push(state.freq_cycle);
                 n.struck_at.push((state.ctrl_cycle, state.adsr));
                 n.pw.push(state.pw);
+                n.cutoff.push(Some(c.fc).filter(|_| res_filt & (1 << v) != 0));
+                n.source.push(Some(before.freq).filter(|_| before.ctrl & 0xF1 == 0));
                 let released = state.ctrl & 1 == 0;
                 // The filter is the note's while its gate is set: later it is another's.
                 if !released || n.ctrl.len() == 1 {
@@ -439,6 +463,7 @@ impl Extractor {
     pub fn finish_song(self) -> Result<Song, String> {
         let video = self.video;
         let chips = self.chips.len() as u8;
+        let filter = self.filter.clone();
         let (notes, duration_cycles, frame_cycles) = self.close();
         let mut notes: Vec<Note> = notes.into_iter().flat_map(|n| struck_again(n, frame_cycles, video.frame_cycles())).collect();
         notes.iter_mut().for_each(pass_over_silence);
@@ -475,12 +500,201 @@ impl Extractor {
                     tied: index > 0 || n.restruck,
                     restarts: part.restarts || index == 0 && n.restruck,
                     restruck: index == 0 && n.restruck,
+                    chord: 0,
                 });
             }
         }
         song_notes.sort_by_key(|n| (n.start_cycle, n.chip, n.voice));
-        Ok(Song { clock_hz, frame_cycles, duration_cycles, chips, patches: ranked.into_iter().map(|(patch, _)| patch).collect(), notes: song_notes })
+        let mut programs: Vec<bank::Patch> = ranked.iter().map(|(patch, _)| bank::Patch::from_version0(patch).unwrap_or_else(|_| bank::Patch::placeholder())).collect();
+        under_the_gate(&notes, &parts_of, &mut programs);
+        Ok(Song { clock_hz, frame_cycles, duration_cycles, chips, patches: ranked.into_iter().map(|(patch, _)| patch).collect(), programs, filter, notes: song_notes })
     }
+}
+
+/// How many calls of a cutoff curve are read into an instrument's table.
+/// PROVISIONAL: a choice, not a measurement; the survey of 2026-12-22 read 4, 8 and 16.
+const CUTOFF_FRAMES: usize = 64;
+/// How few notes an instrument may have for a cutoff curve to be called its own.
+const CUTOFF_NOTES: usize = 3;
+
+/// What a version 0 patch has no place for, read from the notes of each instrument and
+/// written into its version 1 program: the envelope written again while the gate is
+/// set, and the cutoff moved the same way from every note-on.
+///
+/// Each is the instrument's only if most of its notes (four in five) do it alike, as
+/// far as each note lasts. An envelope written under the gate must be seen on two notes
+/// that last that long, unless the instrument has one note. A cutoff curve must be on
+/// [CUTOFF_NOTES] notes and is read for as long as two notes last, up to
+/// [CUTOFF_FRAMES]; where the notes part ways it is held. A cutoff that moves otherwise
+/// is the song's and stays the one value the patch had.
+fn under_the_gate(notes: &[Note], parts_of: &[Vec<Part>], programs: &mut [bank::Patch]) {
+    // Per instrument and note, from the gate-on to the end of the gate or to the note
+    // tied on under it: how many calls, the envelope writes after the first call as
+    // (call, value), and the cutoff call by call while the voice was routed.
+    type Heard = (usize, Vec<(u16, u16)>, Vec<u16>);
+    let mut heard: Vec<Vec<Heard>> = vec![Vec::new(); programs.len()];
+    // And the frequency of each call as a distance from the note's own, with that.
+    let mut pitches: Vec<Vec<(u16, Vec<i32>)>> = vec![Vec::new(); programs.len()];
+    // And at the note-on the frequency of the voice before, if it is free: (the note's, its).
+    let mut sources: Vec<Vec<Option<(u16, u16)>>> = vec![Vec::new(); programs.len()];
+    for (n, parts) in notes.iter().zip(parts_of) {
+        let Some(patch) = parts.first().and_then(|part| part.patch).filter(|&patch| patch < programs.len()) else { continue };
+        if n.ctrl.is_empty() {
+            continue;
+        }
+        let length = gated_frames(n).min(parts.get(1).map_or(usize::MAX, |part| part.at)).min(n.struck_at.len());
+        let envelope = (1..length.min(u16::MAX as usize + 1)).filter(|&call| n.struck_at[call].1 != n.struck_at[call - 1].1).map(|call| (call as u16, n.struck_at[call].1)).collect();
+        let cutoff = n.cutoff.iter().take(length).map_while(|cutoff| *cutoff).collect();
+        heard[patch].push((length, envelope, cutoff));
+        if let Some(root) = parts[0].root.filter(|&root| root > 0 && parts[0].at == 0) {
+            sources[patch].push(n.source.first().copied().flatten().filter(|&source| source > 0).map(|source| (root, source)));
+            pitches[patch].push((root, n.freq.iter().take(length).map(|&freq| freq as i32 - root as i32).collect()));
+        }
+    }
+    for (program, pitches) in programs.iter_mut().zip(&pitches) {
+        in_register_units(program, pitches);
+    }
+    for (program, sources) in programs.iter_mut().zip(&sources) {
+        program.modulator = modulator(program, sources);
+    }
+    for (program, heard) in programs.iter_mut().zip(&heard) {
+        let most = |fit: usize, of: usize| of > 0 && fit * 5 >= of * 4;
+
+        // The envelope: the list of writes that most notes have, each as far as it lasts.
+        let mut lists: Vec<&Vec<(u16, u16)>> = heard.iter().map(|(_, envelope, _)| envelope).filter(|list| !list.is_empty() && list.len() <= 16).collect();
+        lists.sort();
+        lists.dedup();
+        let fits = |list: &[(u16, u16)], (length, own, _): &Heard| own.iter().eq(list.iter().take_while(|&&(at, _)| (at as usize) < *length));
+        let best = lists.into_iter().map(|list| (heard.iter().filter(|note| fits(list, note)).count(), list.len(), list)).max();
+        if let Some((fit, _, list)) = best {
+            let reach: Vec<&Heard> = heard.iter().filter(|(length, _, _)| *length > list[0].0 as usize).collect();
+            let seen = reach.iter().filter(|note| fits(list, note)).count();
+            if most(fit, heard.len()) && most(seen, reach.len()) && (reach.len() >= 2 || heard.len() == 1) {
+                program.envelope.steps = list.iter().map(|&(at, word)| (at, bank::Adsr::from_word(word))).collect();
+            }
+        }
+
+        // The cutoff: call by call, the value most notes that last so long have.
+        let Some(tone) = program.filter.as_ref().and_then(bank::Filter::tone) else { continue };
+        // One value that most calls do not have, and (below) no curve either: the
+        // cutoff moves with the song, which has it ([Song::filter]). The patch routes.
+        let fixed = match program.filter {
+            Some(bank::Filter::Fixed { cutoff, .. }) => Some(cutoff),
+            _ => None,
+        };
+        let calls = heard.iter().map(|(_, _, cutoff)| cutoff.len()).sum::<usize>();
+        let stays = fixed.is_some_and(|fixed| most(heard.iter().flat_map(|(_, _, cutoff)| cutoff).filter(|&&cutoff| cutoff == fixed).count(), calls));
+        if !stays && calls > 0 {
+            program.filter = Some(bank::Filter::Routed);
+        }
+        if heard.len() < CUTOFF_NOTES {
+            continue;
+        }
+        let mut steps: Vec<u16> = Vec::new();
+        for call in 0..CUTOFF_FRAMES {
+            let mut counts: BTreeMap<u16, usize> = BTreeMap::new();
+            for (_, _, cutoff) in heard.iter().filter(|(_, _, cutoff)| cutoff.len() > call) {
+                *counts.entry(cutoff[call]).or_default() += 1;
+            }
+            if counts.values().sum::<usize>() < 2 {
+                break;
+            }
+            steps.extend(counts.into_iter().max_by_key(|&(value, count)| (count, std::cmp::Reverse(value))).map(|(value, _)| value));
+        }
+        let alike = |length: usize| heard.iter().filter(|(_, _, cutoff)| cutoff.iter().zip(&steps[..length]).all(|(a, b)| a == b)).count();
+        let Some(length) = (1..=steps.len()).rev().find(|&length| most(alike(length), heard.len())) else { continue };
+        steps.truncate(length);
+        while steps.len() > 1 && steps[steps.len() - 1] == steps[steps.len() - 2] {
+            steps.pop();
+        }
+        if steps.len() > 1 {
+            program.filter = Some(bank::Filter::Table { tone, steps, end: bank::TableEnd::Hold });
+        }
+    }
+}
+
+/// How far apart, in cents, the intervals of two notes to their modulators may be to be
+/// one interval. PROVISIONAL: a choice, not a measurement.
+const MODULATOR_CENTS: f64 = 10.0;
+
+/// The pitch an instrument with ring modulation or sync gives the voice it takes them
+/// from, read at the note-on of each of its notes as (the note's frequency value, that
+/// voice's), None where that voice was playing a note of its own.
+///
+/// Only if the voice was free in four notes of five, as a patch sets it only then. An
+/// interval from the note if four in five are within [MODULATOR_CENTS] of the middle
+/// one; else one register value if four in five have it; else none.
+fn modulator(program: &bank::Patch, sources: &[Option<(u16, u16)>]) -> Option<bank::Modulator> {
+    if !program.wave.iter().any(|step| step.control & 0x06 != 0) {
+        return None;
+    }
+    let free: Vec<(u16, u16)> = sources.iter().copied().flatten().collect();
+    if free.is_empty() || free.len() * 5 < sources.len() * 4 {
+        return None;
+    }
+    let most = |fit: usize| fit * 5 >= free.len() * 4;
+    let mut cents: Vec<f64> = free.iter().map(|&(note, source)| 1200.0 * (source as f64 / note as f64).log2()).collect();
+    cents.sort_by(f64::total_cmp);
+    let middle = cents[cents.len() / 2];
+    if most(cents.iter().filter(|&&one| (one - middle).abs() <= MODULATOR_CENTS).count()) && middle.abs() <= 32000.0 {
+        return Some(bank::Modulator::Interval(middle.round() as i16));
+    }
+    let mut counts: BTreeMap<u16, usize> = BTreeMap::new();
+    for &(_, source) in &free {
+        *counts.entry(source).or_default() += 1;
+    }
+    counts.into_iter().max_by_key(|&(_, count)| count).filter(|&(_, count)| most(count)).map(|(value, _)| bank::Modulator::Register(value))
+}
+
+/// The widest a pitch table may move, in cents, to be looked at as a vibrato.
+const VIBRATO_CENTS: i16 = 100;
+/// The least a vibrato must move, in register units, to tell the two kinds apart.
+const VIBRATO_UNITS: i32 = 3;
+
+/// A vibrato that adds the same number to the frequency register whatever the note, as
+/// many players' do, written as that: read in cents it is right at one pitch only, too
+/// wide below it and too narrow above. `pitches` is each note's own frequency value and
+/// its distance from it call by call.
+///
+/// Only a table of cents no wider than [VIBRATO_CENTS] that holds or loops. Each step
+/// gets the distance most calls at it have; the table is in register units if four
+/// notes in five then follow it in four calls of five, those notes span half an octave
+/// or more (in cents they could not agree over that), and it moves [VIBRATO_UNITS] or more.
+fn in_register_units(program: &mut bank::Patch, pitches: &[(u16, Vec<i32>)]) {
+    let Some(bank::Pitch::Table { steps, end }) = &program.pitch else { return };
+    let from = match end {
+        bank::PitchEnd::Hold => None,
+        bank::PitchEnd::Loop(from) if (*from as usize) < steps.len() => Some(*from as usize),
+        _ => return,
+    };
+    let small = |step: &bank::PitchStep| matches!(step, bank::PitchStep::Cents(cents) if cents.abs() <= VIBRATO_CENTS);
+    if steps.is_empty() || !steps.iter().all(small) || pitches.len() < 2 {
+        return;
+    }
+    let len = steps.len();
+    let step_of = |call: usize| match from {
+        _ if call < len => call,
+        Some(from) => from + (call - len) % (len - from),
+        None => len - 1,
+    };
+    let mut counts: Vec<BTreeMap<i32, usize>> = vec![BTreeMap::new(); len];
+    for (_, offsets) in pitches {
+        for (call, &offset) in offsets.iter().enumerate() {
+            *counts[step_of(call)].entry(offset).or_default() += 1;
+        }
+    }
+    let Some(units) = counts.into_iter().map(|counts| counts.into_iter().max_by_key(|&(offset, count)| (count, std::cmp::Reverse(offset.abs()))).map(|(offset, _)| offset)).collect::<Option<Vec<i32>>>() else { return };
+    if units.iter().map(|offset| offset.abs()).max().unwrap_or(0) < VIBRATO_UNITS {
+        return;
+    }
+    let follows = |offsets: &[i32]| offsets.iter().enumerate().filter(|&(call, &offset)| offset == units[step_of(call)]).count() * 5 >= offsets.len() * 4;
+    let alike: Vec<u16> = pitches.iter().filter(|(_, offsets)| follows(offsets)).map(|&(root, _)| root).collect();
+    let (Some(&low), Some(&high)) = (alike.iter().min(), alike.iter().max()) else { return };
+    if alike.len() * 5 < pitches.len() * 4 || (high as u32) * 100 < (low as u32) * 141 {
+        return;
+    }
+    let end = end.clone();
+    program.pitch = Some(bank::Pitch::Table { steps: units.into_iter().map(bank::PitchStep::Offset).collect(), end });
 }
 
 /// [extract] with the notes kept: the first `secs` of `subsong` as a [Song].
@@ -770,6 +984,8 @@ fn slice(n: &Note, from: usize, until: usize) -> Note {
         freq_at: n.freq_at[from..until].to_vec(),
         struck_at: n.struck_at[from..until].to_vec(),
         pw: n.pw[from..until].to_vec(),
+        cutoff: n.cutoff[from..until].to_vec(),
+        source: n.source[from..until].to_vec(),
         routed: n.routed,
         mode: n.mode,
         fc: n.fc,
@@ -2554,5 +2770,66 @@ pub(crate) mod tests {
     fn a_file_that_is_not_a_tune_is_an_error() {
         assert!(extract(b"XXXXjunk", 0, 1.0, 8).is_err());
         assert!(Extractor::new(&[], 0, 1.0, 8).is_err());
+    }
+}
+
+#[cfg(test)]
+mod modulators {
+    use super::modulator;
+    use crate::bank::{Bank, Modulator, Patch};
+
+    fn ringing() -> Patch {
+        let text = r#"{"sidpatch": 1, "patches": [{"id": "1", "name": "bell", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 0, "release": 9}, "wave": [{"control": ["gate", "ring", "triangle"]}]}]}"#;
+        Bank::parse(text).unwrap().patches[0].played()
+    }
+
+    #[test]
+    fn an_interval_a_register_value_or_nothing() {
+        // A fifth above an octave, at every pitch.
+        let interval: Vec<Option<(u16, u16)>> = [1000u16, 1500, 2000, 4000].iter().map(|&note| Some((note, note * 3))).collect();
+        assert_eq!(modulator(&ringing(), &interval), Some(Modulator::Interval(1902)));
+        // The same value whatever the note.
+        let fixed: Vec<Option<(u16, u16)>> = [1000u16, 1500, 2000, 4000].iter().map(|&note| Some((note, 4660))).collect();
+        assert_eq!(modulator(&ringing(), &fixed), Some(Modulator::Register(4660)));
+        // Neither; the voice before mostly playing notes of its own; no ring or sync.
+        let neither: Vec<Option<(u16, u16)>> = [(1000, 3000), (1500, 2000), (2000, 9000), (4000, 4100)].map(Some).to_vec();
+        assert_eq!(modulator(&ringing(), &neither), None);
+        assert_eq!(modulator(&ringing(), &[Some((1000, 3000)), None, None]), None);
+        let mut plain = ringing();
+        plain.wave[0].control = 0x11;
+        assert_eq!(modulator(&plain, &interval), None);
+    }
+}
+
+#[cfg(test)]
+mod register_units {
+    use super::in_register_units;
+    use crate::bank::{Patch, Pitch, PitchEnd, PitchStep};
+
+    fn vibrato() -> Patch {
+        let mut patch = Patch::placeholder();
+        patch.pitch = Some(Pitch::Table { steps: [0, 20, 0, -20].map(PitchStep::Cents).to_vec(), end: PitchEnd::Loop(0) });
+        patch
+    }
+
+    #[test]
+    fn a_vibrato_of_the_same_register_units_at_every_pitch_is_written_as_that() {
+        let wave = [0, 12, 0, -12];
+        let notes: Vec<(u16, Vec<i32>)> = [2000u16, 3000, 4000, 8000].iter().map(|&root| (root, wave.iter().cycle().take(20).copied().collect())).collect();
+        let mut patch = vibrato();
+        in_register_units(&mut patch, &notes);
+        assert_eq!(patch.pitch, Some(Pitch::Table { steps: wave.map(PitchStep::Offset).to_vec(), end: PitchEnd::Loop(0) }));
+    }
+
+    #[test]
+    fn a_vibrato_that_grows_with_the_pitch_stays_in_cents() {
+        let notes: Vec<(u16, Vec<i32>)> = [2000i32, 3000, 4000, 8000].iter().map(|&root| (root as u16, [0, root / 87, 0, -root / 87].iter().cycle().take(20).copied().collect())).collect();
+        let mut patch = vibrato();
+        in_register_units(&mut patch, &notes);
+        assert_eq!(patch.pitch, vibrato().pitch);
+        // And one pitch alone says nothing.
+        let one: Vec<(u16, Vec<i32>)> = (0..4).map(|_| (4000, [0, 12, 0, -12].iter().cycle().take(20).copied().collect())).collect();
+        in_register_units(&mut patch, &one);
+        assert_eq!(patch.pitch, vibrato().pitch);
     }
 }

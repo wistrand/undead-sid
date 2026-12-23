@@ -80,7 +80,7 @@ impl Track {
         let start = cycle_to_tick(note.start_cycle, clock_hz);
         // A note shorter than a tick still gets one.
         let end = cycle_to_tick(note.end_cycle, clock_hz).max(start + 1) + overlap;
-        self.events.push(Event { tick: start, order: 2, bytes: vec![0x90 | self.channel, key & 0x7F, VELOCITY] });
+        self.events.push(Event { tick: start, order: 2, bytes: vec![0x90 | self.channel, key & 0x7F, (VELOCITY as u16 + note.chord as u16).min(127) as u8] });
         self.events.push(Event { tick: end, order: 0, bytes: vec![0x80 | self.channel, key & 0x7F, 0] });
     }
 
@@ -320,7 +320,7 @@ mod tests {
 
     fn note(start_ms: u64, end_ms: u64, voice: u8, root: Option<u8>, patch: Option<usize>) -> SongNote {
         let cycle = |ms: u64| ms * CLOCK as u64 / 1000;
-        SongNote { start_cycle: cycle(start_ms), end_cycle: cycle(end_ms), voice, chip: 0, root, tuning_cents: 0, patch, tied: false, restarts: false, restruck: false }
+        SongNote { start_cycle: cycle(start_ms), end_cycle: cycle(end_ms), voice, chip: 0, root, tuning_cents: 0, patch, tied: false, restarts: false, restruck: false, chord: 0 }
     }
 
     fn song() -> Song {
@@ -328,6 +328,8 @@ mod tests {
             clock_hz: CLOCK, frame_cycles: 19_656, chips: 1,
             duration_cycles: 3 * CLOCK as u64,
             patches: vec![patch("bass-1"), patch("lead-2")],
+            programs: Vec::new(),
+            filter: Vec::new(),
             notes: vec![
                 note(0, 500, 0, Some(36), Some(0)),
                 note(250, 750, 1, Some(72), Some(1)),
@@ -340,6 +342,15 @@ mod tests {
                 note(2000, 2001, 2, Some(60), None),
             ],
         }
+    }
+
+    #[test]
+    fn a_notes_chord_is_its_velocity() {
+        let mut song = song();
+        song.notes[1].chord = 3;
+        let midi = to_midi(&song, Layout::ByPatch);
+        let ons: Vec<u8> = midi.bytes.windows(3).filter(|w| w[0] & 0xF0 == 0x90 && w[1] < 0x80 && w[2] >= VELOCITY).map(|w| w[2]).collect();
+        assert!(ons.contains(&(VELOCITY + 3)) && ons.iter().filter(|&&velocity| velocity == VELOCITY).count() >= 2, "{ons:?}");
     }
 
     #[test]
@@ -435,7 +446,7 @@ mod tests {
 
     #[test]
     fn an_empty_song_is_still_a_valid_file() {
-        let empty = Song { clock_hz: CLOCK, frame_cycles: 19_656, duration_cycles: 0, chips: 1, patches: Vec::new(), notes: Vec::new() };
+        let empty = Song { clock_hz: CLOCK, frame_cycles: 19_656, duration_cycles: 0, chips: 1, patches: Vec::new(), programs: Vec::new(), filter: Vec::new(), notes: Vec::new() };
         for layout in [Layout::ByPatch, Layout::ByVoice] {
             let file = read::file(&to_midi(&empty, layout).bytes);
             assert!(file.tracks.iter().all(|track| track.notes.is_empty() && track.end_tick == 0));

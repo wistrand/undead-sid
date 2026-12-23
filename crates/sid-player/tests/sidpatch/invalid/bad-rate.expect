@@ -1,0 +1,5 @@
+rule: What a reader does: with a file rate out of range, the patches that would take it are placeholders
+1 placeholder 1?
+2 ok 2
+3 ok 3
+4 placeholder 4?

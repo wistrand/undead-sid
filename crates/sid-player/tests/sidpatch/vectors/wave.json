@@ -1,0 +1,18 @@
+{
+  "rule": "Later calls: a wave step lasts its frames, the last is held or the program goes back to wave_loop; after the note-off the gate is cleared in every step",
+  "chip": "pal",
+  "calls": 14,
+  "bank": {"sidpatch": 1, "patches": [
+    {"id": "held", "name": "held", "envelope": {"kind": "fixed", "attack": 0, "decay": 8, "sustain": 8, "release": 8}, "wave": [{"control": ["gate", "noise"]}, {"control": ["gate", "pulse"], "frames": 3}, {"control": ["gate", "triangle"]}]},
+    {"id": "loop", "name": "loop", "envelope": {"kind": "fixed", "attack": 0, "decay": 8, "sustain": 8, "release": 8}, "wave": [{"control": ["gate", "test"]}, {"control": ["gate", "saw"], "frames": 2}, {"control": ["gate", "pulse", "sync"]}], "wave_loop": 1},
+    {"id": "nogate", "name": "nogate", "envelope": {"kind": "fixed", "attack": 0, "decay": 8, "sustain": 8, "release": 8}, "wave": [{"control": ["gate", "noise"]}, {"control": ["triangle"], "frames": 2}, {"control": ["gate", "triangle"]}]}
+  ]},
+  "events": [
+    {"call": 0, "voice": 0, "on": "held", "note": 60},
+    {"call": 0, "voice": 1, "on": "loop", "note": 64},
+    {"call": 0, "voice": 2, "on": "nogate", "note": 67},
+    {"call": 8, "voice": 0, "off": true},
+    {"call": 8, "voice": 1, "off": true},
+    {"call": 10, "voice": 2, "off": true}
+  ]
+}

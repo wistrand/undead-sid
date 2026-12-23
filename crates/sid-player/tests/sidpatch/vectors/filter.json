@@ -1,0 +1,22 @@
+{
+  "rule": "Later calls and after the note-off: the note last started with a filter of its own moves the cutoff, a routed one does not, and the program runs on after the note-off",
+  "chip": "pal",
+  "calls": 22,
+  "bank": {"sidpatch": 1, "patches": [
+    {"id": "table", "name": "table", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "filter": {"kind": "table", "modes": ["low"], "resonance": 8, "steps": [1200, 1100, 1000], "end": {"kind": "loop", "from": 1}}},
+    {"id": "sweep", "name": "sweep", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "filter": {"kind": "sweep", "modes": ["high", "band"], "resonance": 15, "start": 1900, "step": 60}},
+    {"id": "wrap", "name": "wrap", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "filter": {"kind": "wrap", "modes": [], "resonance": 0, "start": 100, "step": -40}},
+    {"id": "routed", "name": "routed", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "filter": {"kind": "routed"}},
+    {"id": "dry", "name": "dry", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}]}
+  ]},
+  "events": [
+    {"call": 0, "poke": [24, 15]},
+    {"call": 0, "voice": 0, "on": "table", "note": 60},
+    {"call": 3, "voice": 1, "on": "routed", "note": 64},
+    {"call": 5, "voice": 0, "off": true},
+    {"call": 8, "voice": 2, "on": "sweep", "note": 67},
+    {"call": 13, "voice": 0, "on": "dry", "note": 60},
+    {"call": 15, "voice": 1, "on": "wrap", "note": 64},
+    {"call": 18, "voice": 1, "off": true}
+  ]
+}

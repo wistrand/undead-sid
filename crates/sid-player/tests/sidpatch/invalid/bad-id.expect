@@ -1,0 +1,6 @@
+rule: id: a string of 1 to 64 code points
+- placeholder number?
+- placeholder empty?
+- placeholder none?
+- placeholder unreadable?
+yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy ok yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy

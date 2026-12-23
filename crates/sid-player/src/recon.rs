@@ -113,7 +113,11 @@ pub fn replay(song: &Song) -> Vec<RegWrite> {
     }
     events.sort_unstable();
 
-    let mut synth = PatchSynth::new(song.patches.clone());
+    let played = song.played();
+    // The song's filter, for the notes of instruments that only route their voice.
+    let moves: Vec<(u64, crate::song::FilterMove)> = song.filter.iter().filter(|one| one.chip == 0).map(|one| (frame_of(one.cycle), *one)).collect();
+    let (mut moved, mut from_song, mut set) = (0, false, None);
+    let mut synth = PatchSynth::with_played(song.patches.clone(), played.clone());
     synth.set_clock(song.clock_hz);
     let mut holding: [Option<usize>; 3] = [None; 3];
     let mut next = 0;
@@ -125,6 +129,34 @@ pub fn replay(song: &Song) -> Vec<RegWrite> {
     let mut owed = 0i64;
     for frame in 0..song.duration_cycles.div_ceil(frame_cycles) {
         let mut changed = false;
+        // Whose the filter is: the last note started with a filter says. It is set
+        // ahead of this frame's notes, whose last write must stay the gate.
+        // Only a note that starts: one tied on under a held note brings no filter.
+        let mut held = holding;
+        for &(_, on, index) in events[next..].iter().take_while(|event| event.0 <= frame) {
+            let note = &song.notes[index];
+            let voice = note.voice as usize;
+            if on == 0 {
+                if held[voice] == Some(index) {
+                    held[voice] = None;
+                }
+                continue;
+            }
+            let starts = note.restruck || !(note.tied && held[voice].is_some());
+            held[voice] = Some(index);
+            match note.patch.and_then(|patch| played.get(patch)?.filter.as_ref()).filter(|_| starts) {
+                Some(crate::bank::Filter::Routed) => from_song = true,
+                Some(_) => (from_song, set) = (false, None),
+                None => {}
+            }
+        }
+        while moved < moves.len() && moves[moved].0 <= frame {
+            moved += 1;
+        }
+        if let Some((_, now)) = moves[..moved].last().filter(|one| from_song && set != Some(one.1)) {
+            synth.set_filter(now.cutoff, now.resonance, now.modes);
+            (set, changed) = (Some(*now), true);
+        }
         while next < events.len() && events[next].0 <= frame {
             let (_, on, index) = events[next];
             next += 1;
@@ -132,6 +164,7 @@ pub fn replay(song: &Song) -> Vec<RegWrite> {
             let voice = note.voice as usize;
             if on == 1 {
                 let (Some(root), Some(patch)) = (note.root, note.patch) else { continue };
+                synth.set_chord(note.chord as usize);
                 if note.restruck {
                     // Over a held note this writes no gate edge: the envelope runs on.
                     synth.note_on_voice(note.voice, root, patch, note.tuning_cents as f32 / 100.0);
@@ -142,6 +175,8 @@ pub fn replay(song: &Song) -> Vec<RegWrite> {
                 } else {
                     synth.note_on_voice(note.voice, root, patch, note.tuning_cents as f32 / 100.0);
                 }
+                // A note that only moved the pitch took no chord.
+                synth.set_chord(0);
                 holding[voice] = Some(index);
                 changed = true;
             } else if holding[voice] == Some(index) {
@@ -225,6 +260,10 @@ pub struct Report {
     pub waveform: Share,
     /// Of those: the same ring-modulation and sync bits.
     pub ring_sync: Share,
+    /// Of voice-frames where both have the gate set: the same four envelope values
+    /// (attack, decay, sustain, release). Without it a replay with another envelope
+    /// agrees on everything else and sounds nothing like the tune.
+    pub envelope: Share,
     /// Of voice-frames where both sound a pitched waveform: within 50 cents.
     pub pitch: Share,
     /// Of voice-frames where both have the gate clear, in the [AFTER_GATE] frames after
@@ -232,6 +271,9 @@ pub struct Report {
     pub after_waveform: Share,
     /// Of those where both select a pitched waveform at a frequency: within 50 cents.
     pub after_pitch: Share,
+    /// Of the same voice-frames after the gate: the same four envelope values. The
+    /// release is what is heard there, and a cut is a write to these registers.
+    pub after_envelope: Share,
     /// The middle pitch error over the same voice-frames, in cents.
     pub pitch_median_cents: f64,
     /// Mean pulse-width error where both sound a pulse, as a fraction of full scale.
@@ -250,6 +292,7 @@ impl fmt::Display for Report {
         writeln!(f, "gate           {} voice-frames", self.gate)?;
         writeln!(f, "waveform       {} gated voice-frames", self.waveform)?;
         writeln!(f, "ring and sync  {} gated voice-frames", self.ring_sync)?;
+        writeln!(f, "envelope       {} gated voice-frames, {} after the gate", self.envelope, self.after_envelope)?;
         writeln!(f, "pitch          {} pitched voice-frames within 50 cents, median error {:.1} cents", self.pitch, self.pitch_median_cents)?;
         writeln!(f, "after the gate {} voice-frames the same waveform, {} within 50 cents", self.after_waveform, self.after_pitch)?;
         writeln!(f, "pulse width    {:5.1} % of full scale mean error", 100.0 * self.pulse_error)?;
@@ -286,8 +329,10 @@ pub fn compare(song: &Song, original: &[RegWrite], replayed: &[RegWrite]) -> Rep
             let freq = |regs: &[u8; 25]| u16::from_le_bytes([regs[base], regs[base + 1]]);
             let (fa, fb) = (freq(a), freq(b));
             since_gate[voice] = if ca & 1 == 1 { Some(0) } else { since_gate[voice].map(|frames| frames + 1) };
+            let envelope = |regs: &[u8; 25]| (regs[base + 5], regs[base + 6]);
             if ca & 1 == 0 && cb & 1 == 0 && since_gate[voice].is_some_and(|frames| frames <= AFTER_GATE) {
                 report.after_waveform.count(ca & 0xF6 == cb & 0xF6);
+                report.after_envelope.count(envelope(a) == envelope(b));
                 if ca & 0x70 != 0 && cb & 0x70 != 0 && fa > 0 && fb > 0 {
                     report.after_pitch.count((1200.0 * (fb as f64 / fa as f64).log2()).abs() <= 50.0);
                 }
@@ -297,6 +342,7 @@ pub fn compare(song: &Song, original: &[RegWrite], replayed: &[RegWrite]) -> Rep
             }
             report.waveform.count(ca & 0xF0 == cb & 0xF0);
             report.ring_sync.count(ca & 0x06 == cb & 0x06);
+            report.envelope.count(envelope(a) == envelope(b));
             // A pitch to compare: both sound saw, triangle or pulse, at a frequency.
             if ca & 0x70 != 0 && cb & 0x70 != 0 && fa > 0 && fb > 0 {
                 let error = (1200.0 * (fb as f64 / fa as f64).log2()).abs();
@@ -374,6 +420,29 @@ mod tests {
         assert!(replayed.iter().all(|write| write.cycle % PAL_FRAME_CYCLES == 0));
         let report = compare(&song, &original(&psid_two(), 0, song.duration_cycles).unwrap(), &replayed);
         assert!(report.waveform.fraction() > 0.99, "{report}");
+    }
+
+    #[test]
+    fn a_note_tied_on_brings_no_filter() {
+        use crate::bank::{Filter, Tone};
+        use crate::song::{FilterMove, SongNote};
+        let patches: Vec<crate::patch::Patch> = ["patch a-1 0088 21 - steady -", "patch b-2 0088 21 - steady -"].iter().map(|line| crate::patch::Patch::parse_line(line).unwrap().unwrap()).collect();
+        let note = |from: u64, to: u64, patch: usize, tied: bool| SongNote { start_cycle: from * PAL_FRAME_CYCLES, end_cycle: to * PAL_FRAME_CYCLES, voice: 0, chip: 0, root: Some(60), tuning_cents: 0, patch: Some(patch), tied, restarts: false, restruck: false, chord: 0 };
+        let moved = |frame: u64, cutoff: u16| FilterMove { cycle: frame * PAL_FRAME_CYCLES, chip: 0, cutoff, resonance: 8, modes: 0x10 };
+        // A note that only routes its voice, and one with a filter of its own tied on
+        // under it: the tie starts nothing, so the filter stays the song's.
+        let mut song = Song { clock_hz: 985_248, frame_cycles: PAL_FRAME_CYCLES as u32, duration_cycles: 30 * PAL_FRAME_CYCLES, chips: 1, patches, programs: Vec::new(), filter: vec![moved(0, 100), moved(15, 900)], notes: vec![note(0, 10, 0, false), note(10, 20, 1, true)] };
+        song.programs = song.played();
+        song.programs[0].filter = Some(Filter::Routed);
+        song.programs[1].filter = Some(Filter::Fixed { tone: Tone { modes: 0x10, resonance: 8 }, cutoff: 500 });
+        let regs = frames(&replay(&song), song.duration_cycles, PAL_FRAME_CYCLES);
+        let cutoff = |frame: usize| (regs[frame][0x16] as u16) << 3 | (regs[frame][0x15] & 7) as u16;
+        assert_eq!((cutoff(5), cutoff(12), cutoff(18)), (100, 100, 900));
+        // Started as a note of its own, the second has the filter.
+        song.notes[1].tied = false;
+        let regs = frames(&replay(&song), song.duration_cycles, PAL_FRAME_CYCLES);
+        let cutoff = |frame: usize| (regs[frame][0x16] as u16) << 3 | (regs[frame][0x15] & 7) as u16;
+        assert_eq!((cutoff(5), cutoff(12), cutoff(18)), (100, 500, 500));
     }
 
     fn scripted_report(freq_hi: &[u8; 64], control: &[u8; 64]) -> Report {
@@ -455,7 +524,7 @@ mod tests {
 
     #[test]
     fn a_song_with_nothing_to_play_replays_as_silence() {
-        let empty = Song { clock_hz: 985_248, frame_cycles: PAL_FRAME_CYCLES as u32, duration_cycles: 10 * PAL_FRAME_CYCLES, chips: 1, patches: Vec::new(), notes: Vec::new() };
+        let empty = Song { clock_hz: 985_248, frame_cycles: PAL_FRAME_CYCLES as u32, duration_cycles: 10 * PAL_FRAME_CYCLES, chips: 1, patches: Vec::new(), programs: Vec::new(), filter: Vec::new(), notes: Vec::new() };
         assert!(replay(&empty).is_empty());
         let report = compare(&empty, &[], &[]);
         assert_eq!((report.frames, report.gate.fraction(), report.pitch.fraction()), (10, 1.0, 1.0));

@@ -1,0 +1,2 @@
+rule: The version: a reader of version 1 does not read another
+error

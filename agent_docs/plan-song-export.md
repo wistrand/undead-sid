@@ -202,6 +202,12 @@ relationships are kept. The check is deterministic and headless. The replay runs
 frames and stamps its writes on frame boundaries, whatever rate the tune's player is
 called at.
 
+The envelope is compared since 2026-12-22 (`Report::envelope` under the gate,
+`after_envelope` in the frames after it): until then a replay with every attack at its
+slowest scored the same as the tune's own. What the first run showed is in
+[findings-measurements.md](findings-measurements.md), "The envelope in the replay
+check".
+
 Ground truth for note boundaries and instrument identity exists only for synthetic tunes
 and the two original ones, where the generator knows them (`tests/score.rs`). Real tunes give register and audio distances only.
 
@@ -993,11 +999,16 @@ has another cause.
   vibrato is two (`tone-7` and `lead-9` of `clean_room.sid`). Two ways out are in
   [design-arpeggio-chords.md](design-arpeggio-chords.md): an export option that writes the
   chord's notes (built), and the chord kept in the note and out of the patch identity
-  (design only).
+  (built 2026-12-22 for version 1 banks, what an export does since 2026-12-23).
+- A tune that is not played with notes and instruments (GubbLIITCH: patterns poured
+  into every register, 357 "notes" a second, 4265 instruments) exports as nonsense.
+  `Song::too_many_notes` flags it and the tools warn; nothing more is planned. Whether
+  the plugin's import should refuse such a song is its decision.
 - More than 16 patches wrap around the channels today. Whether that needs several files
   or ports depends on the item above.
-- Shared-filter automation: where it lives in the song, and whether it exports as MIDI
-  controllers.
+- Shared-filter automation: it is in the song (`Song::filter`, 2026-12-22) and the
+  replay check plays it for instruments that only route their voice. Whether and how it
+  exports as MIDI controllers is open; `to_midi` does not write it.
 - Pitch residuals as pitch bend: bend is per channel, so two notes of one patch sounding
   together cannot have different bends.
 - A trace patch mode (per-note register trajectories with loop and release sections).

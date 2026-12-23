@@ -1,0 +1,14 @@
+{
+  "rule": "The swell: nothing before delay, then a count between low and high times a size that grows for frames calls",
+  "chip": "pal",
+  "calls": 30,
+  "bank": {"sidpatch": 1, "patches": [
+    {"id": "swell", "name": "swell", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pitch": {"kind": "swell", "delay": 4, "low": -3, "high": 3, "start": 3, "depth": 20, "growth": 8, "frames": 10}},
+    {"id": "even", "name": "even", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 10, "release": 9}, "wave": [{"control": ["gate", "pulse"]}], "pitch": {"kind": "swell", "delay": 0, "low": 0, "high": 4, "start": 9, "depth": -15, "growth": 0, "frames": 0}}
+  ]},
+  "events": [
+    {"call": 0, "voice": 0, "on": "swell", "note": 57},
+    {"call": 0, "voice": 1, "on": "even", "note": 81},
+    {"call": 20, "voice": 0, "off": true}
+  ]
+}

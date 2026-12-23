@@ -1,0 +1,4 @@
+rule: pitch: a step that is an object has exactly one of offset and register
+1 placeholder 1?
+2 placeholder 2?
+3 ok 3
