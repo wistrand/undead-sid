@@ -1355,3 +1355,41 @@ same day ([design-arpeggio-chords.md](design-arpeggio-chords.md)): no export joi
 chords, `to_midi` writes one velocity, and the figures here are a record of what
 joining costs in sound (nothing measured) and saves in tracks. `export_song` writes
 version 1 from this date; `--v0` gives the old form.
+
+## Sidplayer music as a tune (2026-12-23)
+
+`.MUS` files of COMPUTE!'s Enhanced Sidplayer play through `mus_host::MusHost`, by the
+rules measured in `undead-sid-mus` (its figures for how well the rules match the
+player are its own). Checked here, on the Compute's Gazette SID Collection v149 as the
+user has it; none of it is in this repository.
+
+`host_sweep 600` over every `.MUS` and `.STR` file, each as a tune of its own, 600 s:
+
+| Outcome                                   | Files |
+|-------------------------------------------|-------|
+| plays                                     | 21764 |
+| stops on a command with no rule           | 220   |
+| fewer than 30 writes                      | 5     |
+| not taken for a `.MUS` file by its layout | 1     |
+| a panic                                   | 0     |
+
+The largest group of the 220 is one command byte pair (123 files). 3000 files of
+random bytes with the layout, 400 calls each, in a debug build: no panic (a test,
+fixed seed).
+
+`song_check`, 60 s, the first chip model:
+
+| File                                      | Notes replayed | Instruments | Pitch within 50 cents | Sound from the tune |
+|-------------------------------------------|----------------|-------------|-----------------------|---------------------|
+| a piece of the collection (three voices)  | 447 of 447     | 5           | 99.1 %                | 3.65 dB             |
+| `undead-sid-mus`'s `explore-vib-c4.mus`   | 10 of 10       | 7           | 85.9 %                | 11.90 dB            |
+
+The second is a vibrato test: Sidplayer's vibrato keeps its phase across notes and a
+patch starts it again at each, which is the loss the figure shows (inferred from the
+rule, not separated out by a measurement). One piece is not the collection: no figure
+here says how tunes of it replay in general.
+
+Speed: `psid_trace` of the piece for 3600 s of music, 216000 calls, in 0.15 s.
+
+The site's wasm (build `20261223e`) renders both demo tunes and both files above
+without a non-finite sample, headless from Node.

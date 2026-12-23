@@ -265,7 +265,26 @@ impl Cia {
     }
 }
 
+/// One read of a register of the first SID chip that answers with the chip's state:
+/// OSC3 (`$1B`) or ENV3 (`$1C`). See [RsidPlayer::on_sid_read].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SidRead {
+    /// Machine time of the read.
+    pub cycle: u64,
+    /// `0x1B` or `0x1C`.
+    pub reg: u8,
+    /// What the host's chip answers.
+    pub chip: u8,
+    /// Interrupts the CPU has entered so far: which call of a player the read is in.
+    pub irqs: u64,
+}
+
+/// The hook of [RsidPlayer::on_sid_read].
+pub type SidReadHook = Box<dyn FnMut(SidRead) -> u8 + Send + Sync>;
+
 pub struct RsidBus {
+    sid_read: Option<SidReadHook>,
+    irq_count: u64,
     ram: Box<[u8; 65536]>,
     kernal: Box<[u8; 8192]>,
     port: u8,
@@ -299,6 +318,8 @@ pub struct RsidBus {
 impl RsidBus {
     fn new(video: Video) -> Self {
         let mut bus = RsidBus {
+            sid_read: None,
+            irq_count: 0,
             line_cycles: video.line_cycles(),
             frame_lines: video.lines(),
             frame_cycles: video.frame_cycles(),
@@ -431,6 +452,12 @@ impl RsidBus {
                 let reg = (addr & 0x1F) as u8;
                 if reg == 0x1B || reg == 0x1C {
                     self.advance_sid_to(self.now);
+                    let chip = self.sid.read(reg);
+                    let read = SidRead { cycle: self.now, reg, chip, irqs: self.irq_count };
+                    return match self.sid_read.as_mut() {
+                        Some(hook) => hook(read),
+                        None => chip,
+                    };
                 }
                 self.sid.read(reg)
             }
@@ -665,6 +692,14 @@ impl RsidPlayer {
         std::mem::take(&mut self.irqs)
     }
 
+    /// Watch, and answer, the tune's reads of OSC3 and ENV3 on the first chip: `hook`
+    /// gets each read with what the chip would answer and returns what the tune reads.
+    /// For measuring a player whose writes depend on those reads; `None` (the default)
+    /// is the chip's own answer. The other chips of a tune for several are not hooked.
+    pub fn on_sid_read(&mut self, hook: Option<SidReadHook>) {
+        self.bus.sid_read = hook;
+    }
+
     /// Run the machine for one video frame and return the SID writes it made.
     pub fn play_frame(&mut self) -> Result<Vec<RegWrite>, String> {
         let target = self.bus.now + self.bus.frame_cycles;
@@ -770,8 +805,11 @@ impl RsidPlayer {
             } else if self.bus.irq_line() {
                 self.cpu.irq(&mut self.bus);
                 // Kept short: a caller that never asks must not make it grow.
-                if self.cpu.cycles != before && self.irqs.len() < 4096 {
-                    self.irqs.push(self.bus.now);
+                if self.cpu.cycles != before {
+                    self.bus.irq_count += 1;
+                    if self.irqs.len() < 4096 {
+                        self.irqs.push(self.bus.now);
+                    }
                 }
             }
             self.busy += self.cpu.cycles - before;
@@ -814,6 +852,57 @@ mod tests {
         assert!(!c.line(), "reading acknowledges");
         c.tick(0, 250);
         assert_eq!(c.read(0x04), 99 - 50, "two more underflows, 50 into the third period");
+    }
+
+    #[test]
+    fn a_hook_sees_and_answers_the_reads_of_osc3_and_env3() {
+        // Init returns; the system interrupt's handler copies OSC3 to $D400 and ENV3 to
+        // $D401, then leaves through the KERNAL.
+        #[rustfmt::skip]
+        let code = [
+            0xA9, 0x10, 0x8D, 0x14, 0x03, 0xA9, 0x10, 0x8D, 0x15, 0x03, // $0314 = $1010
+            0x60, 0xEA, 0xEA, 0xEA, 0xEA, 0xEA,                         // RTS
+            // $1010:
+            0xAD, 0x1B, 0xD4, 0x8D, 0x00, 0xD4,                         // LDA $D41B; STA $D400
+            0xAD, 0x1C, 0xD4, 0x8D, 0x01, 0xD4,                         // LDA $D41C; STA $D401
+            0x4C, 0x31, 0xEA,                                           // JMP $EA31
+        ];
+        fn auto<T: Send + Sync>() {}
+        auto::<RsidPlayer>();
+        let run = |hooked: bool| {
+            let mut p = RsidPlayer::load(&rsid(&code), 0).unwrap();
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            if hooked {
+                let log = seen.clone();
+                p.on_sid_read(Some(Box::new(move |read: SidRead| {
+                    log.lock().unwrap().push(read);
+                    if read.reg == 0x1B { 0x40 + read.irqs as u8 } else { 0x80 + read.irqs as u8 }
+                })));
+            }
+            let mut writes = Vec::new();
+            for _ in 0..3 {
+                writes.extend(p.play_frame().unwrap());
+            }
+            let reads = seen.lock().unwrap().clone();
+            (writes, reads)
+        };
+        let (writes, reads) = run(true);
+        assert!(reads.len() >= 4 && reads.len() % 2 == 0, "{reads:?}");
+        for pair in reads.chunks(2) {
+            assert_eq!((pair[0].reg, pair[1].reg), (0x1B, 0x1C));
+            assert_eq!(pair[0].irqs, pair[1].irqs, "one call");
+            assert!(pair[1].cycle > pair[0].cycle);
+        }
+        assert!(reads.windows(3).step_by(2).all(|w| w[2].irqs == w[0].irqs + 1), "a call an interrupt");
+        let low: Vec<u8> = writes.iter().filter(|w| w.addr == 0x00).map(|w| w.val).collect();
+        let high: Vec<u8> = writes.iter().filter(|w| w.addr == 0x01).map(|w| w.val).collect();
+        assert_eq!(low, reads.iter().filter(|r| r.reg == 0x1B).map(|r| 0x40 + r.irqs as u8).collect::<Vec<_>>());
+        assert_eq!(high, reads.iter().filter(|r| r.reg == 0x1C).map(|r| 0x80 + r.irqs as u8).collect::<Vec<_>>());
+        // Without a hook the tune reads the chip, which is silent here: zeros.
+        let (plain, none) = run(false);
+        assert!(none.is_empty());
+        assert_eq!(plain.len(), writes.len());
+        assert!(plain.iter().filter(|w| w.addr <= 0x01).all(|w| w.val == 0));
     }
 
     #[test]

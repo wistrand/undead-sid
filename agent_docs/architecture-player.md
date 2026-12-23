@@ -126,6 +126,96 @@ and 2026-12-20.
   (`ASTRAY_BRKS`): code that derailed used to run on silently.
 - `RsidPlayer::cpu_state()` and `peek()` are for diagnosis: sample them after each
   `play_frame` to see where a silent tune is waiting.
+- `RsidPlayer::on_sid_read` (2026-12-23) hands each read of OSC3 and ENV3 on the first
+  chip to a hook, with the chip's answer and the count of interrupts entered, and the
+  tune reads what the hook returns. For measuring a player whose writes depend on
+  those reads (asked for by `undead-sid-mus`). Without a hook nothing changes. The
+  PSID host has none.
+
+## Sidplayer music (`.MUS`)
+
+`src/mus.rs` (2026-12-23) plays a `.MUS` file of COMPUTE!'s Enhanced Sidplayer without
+the player: `mus::Player::step` gives the 25 registers after each call, the cycles to
+the next call, what each voice read from its stream and the `FLG` value read.
+`predict`, `predict_logged` and `predict_reading` run it for a number of calls.
+
+`src/mus_host.rs` makes that a tune: `MusHost` is the third host of `Tune`
+(`Tune::Mus`), a frame being one call, so `TuneStream`, the extractor, the replay
+check and the tools take a `.MUS` file where they take a SID file. No 6502 runs.
+
+- `Tune::header_of(bytes)` is the header of any file a `Tune` loads. For a `.MUS` file
+  it is made up (`mus_host::header`, `Psid::mus` set): one song, one chip of no named
+  model, NTSC, the first three lines of the file's text as name, author and release.
+  `Psid::parse_any` still takes SID files only, so a caller that reads a SID header's
+  bytes itself is never handed a `.MUS` file by it. Never read text or flags at SID
+  offsets from a file whose header has `mus` set.
+- The format has no signature. `mus_host::looks_like` goes by the layout: three
+  stream lengths that fit, whole commands, one stream at least ended by `HLT`. Of the
+  24163 `.MUS` and `.STR` files at hand all but one pass (2026-12-23).
+- Writes: the first call writes all 25 registers, later calls the changed ones, in
+  the player's order (filter and volume, the voices, the control registers last),
+  spread from 151 cycles after the call's start. The span and the order are measured
+  in `undead-sid-mus`; the cycle of each write within it is not, and is inferred.
+- OSC3 and ENV3 for `SRC` 1 and 2 come from a `Readback` chip, read at the start of
+  each call. Inferred: when in the call the player reads them is not taken from a
+  measurement here.
+- `MusHost::take_flags` gives the `FLG` values with the time of their calls, for a
+  display of the words. `Tune` does not pass it on yet.
+- A song that ends leaves its registers as they are (`mus::Player::ended`); the host
+  goes on giving silent frames, as a tune that has stopped does.
+- A command with no rule is an error of `play_frame` where the song reaches it, not
+  of loading: `Tune::load_as` succeeds on any file with the layout. Never tell a user
+  that a file that opened will play to its end. Of the 21990 `.MUS` and `.STR` files of
+  the collection, 220 stop this way within their first 600 s (2026-12-23).
+- A `JIF` that sets a call period below `MIN_FRAME_CYCLES` is such an error too: what
+  the player does when a call does not fit its period is not measured, and the
+  extractor counts on no host giving a shorter frame.
+- `TuneStream` starts a `.MUS` file's chip settled at the player's own first volume
+  (`mus_host::START_VOLUME`), not at `PSID_DEFAULT_VOLUME`: the step down between the
+  two was a thump before the first note (peak 0.043 against the music's 0.197 in an
+  offline render, 2026-12-23). `sid2wav` starts no tune settled and still has it.
+- `Info::play_hz` reads 59 for a `.MUS` file: the rate is 59.998 and the field is the
+  whole number below it, as for an NTSC tune (a test holds it to that).
+- The site plays a `.MUS` file dropped on it (its script does not look at the file's
+  signature), with texts that still say `.sid`. Checked headless in the wasm only.
+- The machine asked for is honoured: on PAL the same registers at the same period
+  in cycles, as the player does, so slower and flat. The made-up header says NTSC.
+- Checked 2026-12-23: "Sidplayer music as a tune" in
+  [findings-measurements.md](findings-measurements.md). Notes and instruments are
+  inferred from the registers by the extractor, as for any tune.
+
+- The rules were measured in the sibling project `undead-sid-mus`, which runs the
+  player as an opaque program. Its `agent_docs/findings.md` owns them. The module was
+  its `src/model.rs`, moved here unchanged so that the plugin and the lab get it from
+  the dependency they have.
+- Where the rules come from: the Enhanced player was run as an opaque program on this
+  project's own RSID host (`RsidPlayer`), with hand-made `.MUS` files that each use
+  one command, and its register writes were recorded. A rule is what those writes
+  show. The player was never disassembled or read, no other player's Sidplayer driver
+  was read, and no other SID emulator or player was run. The model was then held to
+  the player's writes on the `.MUS` files of a public collection.
+- `undead-sid-mus` is not public yet (2026-12-23), so the measurements behind the
+  rules cannot be followed from this repository alone. Nothing here builds on it: the
+  module is a copy. No player, no third-party `.MUS` file and no trace of one is in
+  this repository, and that project's rules keep them out of what it commits.
+- Never change a rule here alone. A change is a finding there first, then code here,
+  then that project's check of this module against the player. Never read the
+  player's code or another player's Sidplayer driver for it.
+- A command with no measured rule is `Unmodelled`, never a guess.
+- A snapshot per call loses nothing: measured there, no register is written twice in
+  a call. A player that turns the registers into writes should write the control
+  registers last, as the player does.
+- `step(before)` takes what OSC3 and ENV3 read as in the call before, for `SRC` 1 and
+  2 only; a host has to run a chip to answer it.
+- The tests here are hand-written streams. Conformance against the player is that
+  project's, since only it has the player. Never commit a third-party `.MUS` file or
+  a trace of one.
+- `mus::Player` owns its streams (they are copied in `new`), where the project's copy
+  borrowed them: the one change to the moved code, so that a host can hold a player.
+- Not built yet: a reader into a `Song` straight from the stream (exact notes and
+  settings, where the extractor infers them), six voices (`.STR`, to be played as a
+  second independent run on a second chip and always labelled as assumed), the words
+  in any front end, and the site's file picker.
 
 ## What does not play
 

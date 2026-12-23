@@ -22,11 +22,12 @@ fn main() {
             }
         };
         let run = std::panic::catch_unwind(|| {
-            let sub = sid_player::psid::Psid::parse_any(&bytes)?.start_song.saturating_sub(1);
+            let sub = Tune::header_of(&bytes)?.start_song.saturating_sub(1);
             let mut t = Tune::load(&bytes, sub)?;
             let host = match t {
                 Tune::Psid(_) => "psid",
                 Tune::Rsid(_) => "rsid",
+                Tune::Mus(_) => "mus",
             };
             let (mut n, mut vol, mut last, mut gates) = (0u64, 0u64, 0u8, 0u64);
             let mut err = None;

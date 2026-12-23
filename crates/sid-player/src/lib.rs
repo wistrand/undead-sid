@@ -22,6 +22,8 @@ pub mod extract;
 pub mod json;
 pub mod machine;
 pub mod midi;
+pub mod mus;
+pub mod mus_host;
 pub mod patch;
 pub mod play;
 pub mod psid;
@@ -84,6 +86,8 @@ fn cia_frame_cycles(latch: u16) -> u64 {
 pub enum Tune {
     Psid(PsidPlayer),
     Rsid(rsid::RsidPlayer),
+    /// Sidplayer music (a `.MUS` file), played by rule: no 6502 runs (mus_host.rs).
+    Mus(mus_host::MusHost),
 }
 
 impl Tune {
@@ -97,11 +101,27 @@ impl Tune {
     /// Load on the machine `video` names. Cycles are then in that machine's clock
     /// ([Video::clock_hz]), and so must the chip that renders them be.
     pub fn load_as(bytes: &[u8], subsong: u32, video: Video) -> Result<Self, String> {
-        let h = Psid::parse_any(bytes)?;
-        if h.rsid || h.play_address == 0 {
+        let h = Self::header_of(bytes)?;
+        if h.mus {
+            if subsong != 0 {
+                return Err(format!("subsong {subsong} out of range (a .MUS file is one song)"));
+            }
+            Ok(Tune::Mus(mus_host::MusHost::load_as(bytes, video)?))
+        } else if h.rsid || h.play_address == 0 {
             Ok(Tune::Rsid(rsid::RsidPlayer::load_as(bytes, subsong, video)?))
         } else {
             Ok(Tune::Psid(PsidPlayer::load_as(bytes, subsong, video)?))
+        }
+    }
+
+    /// The header of any file a [Tune] loads: a SID file's own ([Psid::parse_any]), or
+    /// what stands for one for a `.MUS` file ([mus_host::header], [Psid::mus] set). Only
+    /// a SID file has its header's bytes: never read text or flags from the file at SID
+    /// offsets when `mus` is set.
+    pub fn header_of(bytes: &[u8]) -> Result<Psid, String> {
+        match Psid::parse_any(bytes) {
+            Ok(header) => Ok(header),
+            Err(error) => mus_host::header(bytes).ok_or(error),
         }
     }
 
@@ -110,6 +130,7 @@ impl Tune {
         match self {
             Tune::Psid(p) => p.video,
             Tune::Rsid(p) => p.video(),
+            Tune::Mus(p) => p.video(),
         }
     }
 
@@ -117,6 +138,7 @@ impl Tune {
         match self {
             Tune::Psid(p) => &p.header,
             Tune::Rsid(p) => &p.header,
+            Tune::Mus(p) => &p.header,
         }
     }
 
@@ -124,6 +146,7 @@ impl Tune {
         match self {
             Tune::Psid(p) => p.frame_cycles(),
             Tune::Rsid(p) => p.frame_cycles(),
+            Tune::Mus(p) => p.frame_cycles(),
         }
     }
 
@@ -131,6 +154,7 @@ impl Tune {
         match self {
             Tune::Psid(p) => p.machine_time(),
             Tune::Rsid(p) => p.machine_time(),
+            Tune::Mus(p) => p.machine_time(),
         }
     }
 
@@ -138,6 +162,7 @@ impl Tune {
         match self {
             Tune::Psid(p) => p.play_frame(),
             Tune::Rsid(p) => p.play_frame(),
+            Tune::Mus(p) => p.play_frame(),
         }
     }
 
@@ -146,6 +171,7 @@ impl Tune {
         match self {
             Tune::Psid(p) => p.take_extra_writes(),
             Tune::Rsid(p) => p.take_extra_writes(),
+            Tune::Mus(_) => Vec::new(),
         }
     }
 
@@ -156,6 +182,8 @@ impl Tune {
         match self {
             Tune::Psid(p) => p.busy_cycles(),
             Tune::Rsid(p) => p.busy_cycles(),
+            // No code runs.
+            Tune::Mus(_) => 0,
         }
     }
 }

@@ -2,7 +2,7 @@
 //! output path behind one `render` call. The front ends that play in real time (the
 //! terminal player, the browser build) use this; offline tools render a whole trace.
 
-use crate::psid::{Psid, Video};
+use crate::psid::Video;
 use crate::Tune;
 use sid_core::analog::OutputPath;
 use sid_core::{ChipModel, SidRunner};
@@ -57,9 +57,9 @@ pub struct Info {
     pub model: ChipModel,
     /// The models of the second and third chip, when the file has them.
     pub extra_models: Vec<ChipModel>,
-    /// The chip the file's header asks for, if it names one ([Psid::model]).
+    /// The chip the file's header asks for, if it names one ([crate::psid::Psid::model]).
     pub header_model: Option<ChipModel>,
-    /// How many SID chips the file is written for ([Psid::sids]). The stream plays them
+    /// How many SID chips the file is written for ([crate::psid::Psid::sids]). The stream plays them
     /// all, summed to one channel ([crate::chip_mix_gain]).
     pub sids: u32,
 }
@@ -98,7 +98,7 @@ struct Stretch {
 
 impl TuneStream {
     /// Load `bytes` (a .sid file). `subsong` is 0-based; `None` selects the tune's own
-    /// start song. The machine is the one the file's header names ([Psid::video]).
+    /// start song. The machine is the one the file's header names ([crate::psid::Psid::video]).
     pub fn new(bytes: &[u8], subsong: Option<u32>, model: ChipModel, rate: u32) -> Result<Self, String> {
         Self::with_video(bytes, subsong, model, rate, None)
     }
@@ -116,7 +116,7 @@ impl TuneStream {
         if !(8000..=192_000).contains(&rate) {
             return Err(format!("unsupported sample rate {rate}"));
         }
-        let head = Psid::parse_any(bytes)?;
+        let head = Tune::header_of(bytes)?;
         let sub = subsong.unwrap_or(head.start_song.saturating_sub(1));
         let video = video.unwrap_or(head.video);
         let tune = Tune::load_as(bytes, sub, video)?;
@@ -126,6 +126,10 @@ impl TuneStream {
         // The header's text fields are Latin-1 (the SID file format says so); decode them
         // from the raw bytes, since the parsed header went through a lossy UTF-8 read.
         let field = |o: usize| -> String {
+            if head.mus {
+                // Not a SID file: the header made for it has the text.
+                return [&head.name, &head.author, &head.released][(o - 0x16) / 0x20].clone();
+            }
             bytes[o..o + 32].iter().take_while(|&&b| b != 0).map(|&b| if b < 0x20 { ' ' } else { b as char }).collect()
         };
         let info = Info {
@@ -137,6 +141,7 @@ impl TuneStream {
             host: match tune {
                 Tune::Psid(_) => "psid",
                 Tune::Rsid(_) => "rsid",
+                Tune::Mus(_) => "mus",
             },
             play_hz: video.clock_hz() as u64 / tune.frame_cycles().max(1),
             video,
@@ -147,8 +152,10 @@ impl TuneStream {
         };
         // The host turns the volume on ahead of the tune (PSID_DEFAULT_VOLUME). Heard
         // from the start that is a thump, so playback begins as if it had long been on.
+        // A `.MUS` file's player sets its own volume in its first call: settled there.
+        let on = if head.mus { crate::mus_host::START_VOLUME } else { crate::PSID_DEFAULT_VOLUME };
         let mut runner = SidRunner::with_clock(model, rate, video.clock_hz());
-        runner.start_settled(crate::PSID_DEFAULT_VOLUME);
+        runner.start_settled(on);
         let extra = extra_models
             .iter()
             .map(|&model| {

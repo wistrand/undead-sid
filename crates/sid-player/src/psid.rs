@@ -85,6 +85,9 @@ pub struct Psid {
     pub rsid: bool,
     /// RSID only: the tune is a BASIC program (header flag bit 1). Not hostable here.
     pub basic: bool,
+    /// Not a SID file at all: Sidplayer music, a `.MUS` file, described as a header by
+    /// [crate::mus_host::header]. Never set by [Psid::parse] or [Psid::parse_any].
+    pub mus: bool,
     /// The machine the header names (v2 and later, flag bits 2 and 3). NTSC only when the
     /// header says NTSC alone: unknown and "either" are PAL, as are v1 files.
     pub video: Video,
@@ -204,6 +207,7 @@ impl Psid {
             released,
             rsid,
             basic,
+            mus: false,
             video,
             model,
             sids,

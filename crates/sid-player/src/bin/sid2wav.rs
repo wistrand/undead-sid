@@ -127,7 +127,7 @@ fn run(a: &Args) -> Result<(), String> {
     let bytes = std::fs::read(&a.tune).map_err(|e| format!("read {}: {e}", a.tune))?;
     // Default to the tune's own preferred song (the header is 1-based there), so a
     // multi-song file plays what its author picked rather than always song 0.
-    let head = sid_player::psid::Psid::parse_any(&bytes)?;
+    let head = sid_player::Tune::header_of(&bytes)?;
     let subsong = a.subsong.unwrap_or(head.start_song.saturating_sub(1));
     let video = a.video.unwrap_or(head.video);
     let clock = video.clock_hz();

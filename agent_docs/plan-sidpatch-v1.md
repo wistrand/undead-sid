@@ -335,9 +335,57 @@ are decided ("Decided"); they are kept here for the reasons:
   number of half steps, on a voice that is silenced (`3-O`). So the modulator's pitch is
   given from the note, not only as a frequency.
 
-Not found in any of the sources: how `F-C` maps to the cutoff register, the formula of
-`AUT`, whether vibrato starts again at each note and whether it is centred on the note,
-and anything about PAL machines.
+### Measured (2026-12-23)
+
+The sibling project `undead-sid-mus` ran the Enhanced player as an opaque program on
+this repository's 6502 core and states every command as a rule in integers. Its
+`agent_docs/findings.md` owns the rules and `agent_docs/handover-undead-sid.md` is the
+summary for this plan; never restate them here. Its model predicts all 25 registers of
+every call and matches the player on 17307 of the 17308 collection files that use only
+commands with a rule (its figures). The original 1985 player is not measured.
+
+What the sources did not state, as measured there:
+
+| Question                               | Answer                                                                    |
+|----------------------------------------|---------------------------------------------------------------------------|
+| `F-C` to the cutoff register           | 8 times the value: the high 8 of the 11 bits                              |
+| `AUT`                                  | the cutoff from a table over octave and semitone, plus the offset         |
+| Vibrato at a note start                | does not start again: the phase carries across notes and stops in a rest  |
+| Vibrato's centre                       | the note; depth in register units a call                                  |
+| PAL machines                           | nothing is done for them: the same period in cycles, so slower and flat   |
+
+What this means for the format (inferred here, nothing decided):
+
+- Version 1 holds a pitch, pulse and cutoff program as a function of the note's age.
+  Sidplayer's vibrato, pulse vibrato and pulse sweep over a tie are state of the voice
+  that outlives the note. A patch per note gives them from the start at every note,
+  which is not what the player does. Exact Sidplayer sound needs either a kind whose
+  phase the voice keeps, or a player of the stream that is not a patch player.
+- Portamento starts from the pitch of the note before, with its detune: the note
+  before is the song's, as expected. A rest ends a glide.
+- The cutoff is one for the chip, yet a sweep starts from a value the voice remembers,
+  and `AUT` sets it from the note. It fits `Song::filter` better than a patch's filter.
+- The modulation sources add to a register for one call only and read `$D41B` and
+  `$D41C` from the call before: 42 of the collection's files, and they need the chip.
+- The call period is 17046 cycles on both clocks, and `JIF` changes it mid-song: a
+  `rate` that is not the frame's, which version 1 has, but not one that changes.
+
+The model moved here the same day as `crates/sid-player/src/mus.rs`
+([architecture-player.md](architecture-player.md), "Sidplayer music"): its rules stay
+that project's. Built the same day: `MusHost`, the registers as a tune's writes, so the tools and the
+extractor take a `.MUS` file. Left: a reader into a `Song` straight from the stream.
+
+Added to that handover later the same day, neither a patch's business:
+
+- Words: `FLG` raises a flag at a call, and a `.WDS` file beside the `.MUS` holds the
+  lines. The player's part is measured; how a display advances is from documents only.
+- Six voices (`.STR`): not measured. The user decided 2026-12-23 to play it as a
+  second, independent run of the same rules on a second chip, and always to label
+  that as assumed, in code and in what a user sees.
+
+Asked of this repository by that project: a way to choose or record what a read of
+`$D41B` or `$D41C` returns on the RSID host. Built 2026-12-23 on the RSID host:
+`RsidPlayer::on_sid_read` ([architecture-player.md](architecture-player.md)).
 
 Not this plan's to decide:
 

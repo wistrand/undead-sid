@@ -172,7 +172,7 @@ fn bank_v0(song: &sid_player::song::Song, path: &str, subsong: u32, secs: f64, c
 /// with its place in the list as its id, which is also the number of its track.
 fn bank_v1(song: &sid_player::song::Song, bytes: &[u8], subsong: u32, secs: f64, chords: bool) -> String {
     use sid_player::bank::{Bank, Clock, Slot};
-    let header = sid_player::psid::Psid::parse_any(bytes).unwrap_or_else(|e| fail(&e));
+    let header = sid_player::Tune::header_of(bytes).unwrap_or_else(|e| fail(&e));
     let clock = if song.clock_hz == sid_core::NTSC_CLOCK_HZ { Clock::Ntsc } else { Clock::Pal };
     let text = |field: &str| Some(field.trim().to_string()).filter(|field| !field.is_empty());
     let mut notice = format!("Derived from the tune {} by {} ({}). The rights to the tune stay with its original rights holders.", header.name.trim(), header.author.trim(), header.released.trim());

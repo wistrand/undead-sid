@@ -21,7 +21,7 @@ pub fn original(sid_bytes: &[u8], subsong: u32, duration_cycles: u64) -> Result<
 /// [original] for every chip of the tune, the first chip's writes first.
 pub fn original_chips(sid_bytes: &[u8], subsong: u32, duration_cycles: u64) -> Result<Vec<Vec<RegWrite>>, String> {
     // On the machine the header names, as the extractor runs it.
-    let head = crate::psid::Psid::parse_any(sid_bytes)?;
+    let head = Tune::header_of(sid_bytes)?;
     let mut tune = Tune::load_as(sid_bytes, subsong, head.video)?;
     let mut writes = vec![Vec::new(); head.sids.clamp(1, 3) as usize];
     while tune.machine_time() < duration_cycles {
