@@ -999,7 +999,7 @@ has another cause.
   vibrato is two (`tone-7` and `lead-9` of `clean_room.sid`). Two ways out are in
   [design-arpeggio-chords.md](design-arpeggio-chords.md): an export option that writes the
   chord's notes (built), and the chord kept in the note and out of the patch identity
-  (built 2026-12-22 for version 1 banks, what an export does since 2026-12-23).
+  (built 2026-12-22 for version 1 banks, used by no export: velocity as its carrier was withdrawn 2026-12-23).
 - A tune that is not played with notes and instruments (GubbLIITCH: patterns poured
   into every register, 357 "notes" a second, 4265 instruments) exports as nonsense.
   `Song::too_many_notes` flags it and the tools warn; nothing more is planned. Whether

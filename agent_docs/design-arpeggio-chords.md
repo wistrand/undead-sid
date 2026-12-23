@@ -2,9 +2,10 @@
 
 Status (2026-12-16): part 1, the export option "write chords as notes", is built in this
 repository (`Song::with_chords_as_notes`, `export_song --chords-as-notes`) and not yet
-offered by the plugin. Part 2, the chord kept per note, is built (2026-12-22,
-`Song::with_chords_on_notes`) and since 2026-12-23 it is what `export_song` and the
-plugin's export do, and the plugin plays it. Read with
+offered by the plugin. Part 2, the chord kept per note, is built as a transform of the song
+(2026-12-22, `Song::with_chords_on_notes`) and no export uses it: the user decided on
+2026-12-23 that a note's velocity is not to say its chord, and no other carrier is
+chosen. See "The carrier: velocity, withdrawn". Read with
 [plan-song-export.md](plan-song-export.md), which owns the song representation and the
 MIDI layout.
 
@@ -138,54 +139,55 @@ plugin to take part, so it is the larger piece.
 
 | Carrier               | Verdict                                                                  |
 |-----------------------|--------------------------------------------------------------------------|
-| note velocity         | chosen: it belongs to the note and is copied and moved with it            |
+| note velocity         | built, then withdrawn 2026-12-23 (below)                                  |
 | controller            | rejected: one value for the channel, and its order against a note-on at the same time is not certain in a host |
 | file with times       | rejected: wrong as soon as a note is moved                                |
 | text events           | rejected: plugins do not receive them                                     |
 
-Chord i is velocity `VELOCITY + i`: 100 for the most used, then 101 and up. Other
-synthesizers then play every note about equally loud, as they do now. That leaves room
-for 28 chords, and 12 is the most seen. An instrument holds 14 (`CHORDS_MAX`, see
-"As built"); further ones stay instruments of their own.
+### The carrier: velocity, withdrawn
 
-- A build of the plugin before the chords reads velocity only as zero or not, so a new
-  file plays in it, every note with the first chord.
-- First thought: reading velocity as a chord has to be a switch that the exported
-  projects set, or a key played by hand would pick a chord by how hard it was hit. As
-  built there is no switch: only a program that holds several chords reads it.
-- A host's velocity edits (humanize, compress) change chords. The package says so.
-- The program in a saved state is a published format, and the older formats must still
-  be read. The chords went into the plugin's format 5, which no published build had
-  yet. 24 steps cover every loop measured.
+Velocity was the carrier for a day (chord i as velocity `VELOCITY + i`, in `to_midi`
+and in the plugin). The user withdrew it on 2026-12-23: velocity is what a DAW user
+changes without thinking (humanize, a velocity effect, a clip's velocity scaling, notes
+played in by hand), and there it changed the harmony with nothing in the DAW to say
+why. What it bought was fewer tracks (Kite Circuit, 60 s: 41 for 59), which is
+tidiness, not sound.
+
+- Never read or write velocity as the chord without the user. `to_midi` writes
+  `VELOCITY` for every note, and a test holds it to that.
+- No carrier is chosen. If merged tracks are wanted again, it has to be something a
+  user does not edit by accident. A controller before each note was named (inferred to
+  be sturdier, not tried: the table's objection to it stands). Ask the user before
+  designing one.
+- `sid-instrument` still plays the chords of a program (`Program::chords`,
+  `Instrument::note_on_chord`); nothing names a chord other than the first.
+- Decided by the user 2026-12-23: the plugin's program format 5 does not hold the
+  chord tables. They were in it, unpublished, and come out before a build with it is
+  released: a format is fixed once published, and this layout was sized for a carrier
+  that is withdrawn. If a carrier is chosen later, the chords are a new format number,
+  written only for a program that has them. Until then the plugin keeps the first
+  chord of a patch of kind `chords` and reports the others as lost.
 
 ### As built (2026-12-22)
 
 - The chords are in the version 1 program only: pitch kind `chords`, a list of tables
   (`bank::Pitch::Chords`). `Song::patches` has the first chord of a joined instrument,
-  so such a song is never written as a version 0 bank (`export_song --v0` does not
-  join).
+  so such a song is never written as a version 0 bank.
 - Joined: instruments for which `chord` in `song.rs` finds a chord and whose programs
   are equal in everything but the pitch table. Exact, not `coarse_key`: the sound must
   not change. Up to `CHORDS_MAX` (14) a sound, most used first, and only chords whose
   table has `CHORD_STEPS_MAX` (24) steps or fewer: what the program of `sid-instrument`
-  holds (`PROGRAM_CHORDS`, `PROGRAM_CHORD_STEPS`), sized so that the plugin's saved
-  program stays inside what a published build reads of a project. Against 28 chords of
+  holds (`PROGRAM_CHORDS`, `PROGRAM_CHORD_STEPS`), sized when the plugin saved them
+  in its program so that it stayed inside what a published build reads of a project. Against 28 chords of
   any length this costs one instrument in 93 tunes (2357 for 2356).
 - `SongNote::chord`; `PatchSynth::set_chord` before the note-on or the tie that starts
   a pitch program; `play::Player::note_on_chord`. A chord the patch has not is the first.
-- `to_midi` writes velocity `VELOCITY` plus the chord. `export_song` says so in the
-  bank's `notice`.
 - Never call `with_chords_as_notes` on a song from `with_chords_on_notes`: part 1 reads
   an instrument's chord from its version 0 patch, which has the first chord alone.
-- It is a transform of the song. `export_song` applies it unless told
-  `--chords-as-instruments`, `--chords-as-notes` or `--v0` (2026-12-23). A consumer
-  that does not read the chord plays every chord note with the first chord.
-- In the plugin (2026-12-23): the chords are in its saved program, and a note's
-  velocity names the chord only for a program that has several, so no switch is
-  needed and every other sound still ignores velocity. A key played hard on such an
-  instrument picks another chord, and a host's velocity edits change the harmony; the
-  export's README says so. Its export joins the chords too.
-- Measured: "The chord kept on the note" and "Chords on notes by default" in
+- It is a transform of the song that only `song_check --chords-on-notes` applies.
+  Never write a joined song as a MIDI file: the file does not say the chord, so every
+  note would play the first.
+- Measured: "The chord kept on the note" and "The chord limits, and velocity withdrawn" in
   [findings-measurements.md](findings-measurements.md).
 
 ## Order of work

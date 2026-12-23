@@ -135,7 +135,9 @@ last column is what the user decided the same day.
    in "The song's filter, routed-only instruments and the modulator".
    And the chord kept on the note (2026-12-22): pitch kind `chords` in the spec, the
    schema, both players and a test vector; `Song::with_chords_on_notes` and
-   `export_song` (off by default until 2026-12-23). It was decided as a later
+   `song_check --chords-on-notes`; no export joins the chords, since nothing in a
+   MIDI file says a note's chord (velocity did for a day and was withdrawn
+   2026-12-23). It was decided as a later
    kind and brought into version 1 on the user's word the same day, so that filter
    movement and the chord are one format release.
    Fixed 2026-12-23 after a review: the replay gave the filter to a note tied on under
@@ -155,13 +157,13 @@ last column is what the user decided the same day.
    program and the chord, with the reconstruction check before and after.
 6. Built in the plugin repository (2026-12-23, not released): it reads a version 1 bank
    with `bank::Bank::parse`, and plays the envelope steps, the cutoff table, the
-   register-unit steps and the chords. Not played there: the modulator and the song's
-   filter of a routed-only instrument.
+   register-unit steps. A patch of kind `chords` loads and every note plays its first
+   chord; the others are not kept in its saved program (decided 2026-12-23). Not played there: the modulator and the song's filter of a routed-only
+   instrument.
    As planned, and not kept: the reader was to be released before any writer changed.
    Reader and writers are in one build instead, and its notes say that an export
    made by it needs it.
-7. Done 2026-12-23: `export_song` writes version 1 with the chords on the notes
-   (`--v0` for the old form), and the plugin's export and the lab's Save bank write
+7. Done 2026-12-23: `export_song` writes version 1 (`--v0` for the old form), and the plugin's export and the lab's Save bank write
    version 1. An NTSC tune's bank keeps its clock and says so in the clock key
    ("Decided").
 8. Done (2026-12-22). Test vectors in `crates/sid-player/tests/sidpatch/` (its README

@@ -1250,8 +1250,8 @@ value version 0 held.
 `Song::with_chords_on_notes` joins the instruments that differ only in the chord they
 arpeggiate (what `chord` in `song.rs` takes for one, and a program equal in everything
 but its pitch table). The instrument holds each chord as a table (pitch kind `chords`
-in version 1), `SongNote::chord` says which a note plays, and a MIDI file says it by
-the velocity. `song_check --chords-on-notes`, 60 s, on 93 tunes (the 85 of the sections
+in version 1), `SongNote::chord` says which a note plays, and a MIDI file said it by
+the velocity (withdrawn 2026-12-23, see "The chord limits, and velocity withdrawn"). `song_check --chords-on-notes`, 60 s, on 93 tunes (the 85 of the sections
 above, the two demo tunes and the six fetched ones):
 
 | Measure                              | Default | Chords on notes |
@@ -1322,7 +1322,7 @@ warning. PROVISIONAL: the threshold is a choice between two measurements, from o
 tune of this kind. Open: Rave Mix has a gate agreement of 0 % among the 93 and has not
 been looked at.
 
-## Chords on notes by default (2026-12-23)
+## The chord limits, and velocity withdrawn (2026-12-23)
 
 The instrument's program holds the chords now (`Program::chords` in `sid-instrument`,
 13 beside the pitch table, 24 steps each), so `Song::with_chords_on_notes` joins at
@@ -1348,6 +1348,10 @@ band difference (24 log-spaced bands, 2048-sample frames, levels matched, bands 
 | the tune, the replay with 41 instruments     | 2.68 dB              |
 
 Sample by sample the two replays differ (the oscillators of one instance are not where
-those of several were), which is why bands are compared. `export_song` joins by
-default from this date and writes version 1; `--chords-as-instruments` and `--v0` give
-what it wrote before.
+those of several were), which is why bands are compared.
+
+The replay above read a note's chord from its velocity. The user withdrew that the
+same day ([design-arpeggio-chords.md](design-arpeggio-chords.md)): no export joins the
+chords, `to_midi` writes one velocity, and the figures here are a record of what
+joining costs in sound (nothing measured) and saves in tracks. `export_song` writes
+version 1 from this date; `--v0` gives the old form.

@@ -96,11 +96,12 @@ Instrument::render(out)
   `pitch`, for an instrument whose notes arpeggiate different chords
   (`Song::with_chords_on_notes` in `sid-player`). `Instrument::note_on_chord` says which
   a note plays; `note_on` is chord 0, the table in `pitch`, and so is a chord the
-  program has not. A tied note keeps the chord of the note it is tied to. The two
-  sizes are what keeps the plugin's saved program inside the bytes a published build
-  reads; `sid_player::song::CHORDS_MAX` and `CHORD_STEPS_MAX` are set to match, and a
-  change to one side is a change to both. Only a program whose pitch is a table reads
-  the chord.
+  program has not. A tied note keeps the chord of the note it is tied to. `sid_player::song::CHORDS_MAX` and `CHORD_STEPS_MAX` are set to match the two sizes,
+  and a change to one side is a change to both. The plugin does not save the chords
+  (decided 2026-12-23, see the design doc): they are not part of a published format,
+  so the sizes can still change. Only a program whose pitch is a table reads
+  the chord. Nothing names a chord other than the first yet: never from a note's
+  velocity ([design-arpeggio-chords.md](design-arpeggio-chords.md)).
 - **A tied note keeps no state but one flag.** `Voice::slide_over` ends a pitch table's
   slide when a note is tied on during it, as `PatchSynth::retune_voice` does; everything
   else is still a function of the note's age.

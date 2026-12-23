@@ -194,8 +194,8 @@ One of, by `kind`:
   chord (an arpeggio) holds every chord it plays, and a note plays one of them: the song
   says which, counted from 0, and a note that says nothing, or names one the patch has
   not, plays the first. Writers put the most used first. How a song says it is the
-  song's format: in a MIDI file written by this project the note-on velocity is 100
-  plus the number, so 100 plays the first.
+  song's format, and this one names none: the MIDI files written by this project do
+  not say it, and their banks have no patch of this kind.
 - `{"kind": "swell", ...}`: a vibrato that grows, which no table can hold. Keys, all
   integers and all required: `delay` (0 to 255), `low` and `high` (-128 to 127, `low`
   below `high`), `start` (0 to 255), `depth` (cents, -32768 to 32767), `growth`

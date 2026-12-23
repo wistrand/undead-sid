@@ -15,6 +15,8 @@ pub const TICKS_PER_SECOND: u64 = 1000;
 /// How many ticks a note runs on into a note tied to it ([SongNote::tied]).
 pub const TIE_OVERLAP_TICKS: u64 = 10;
 /// Every note has the same velocity: the chip has no per-note level to read one from.
+/// Never the chord of a note ([crate::song::SongNote::chord]) either: see
+/// agent_docs/design-arpeggio-chords.md.
 pub const VELOCITY: u8 = 100;
 /// Name of the track that takes notes with no instrument, when there are any.
 pub const UNCLASSIFIED: &str = "unclassified";
@@ -80,7 +82,7 @@ impl Track {
         let start = cycle_to_tick(note.start_cycle, clock_hz);
         // A note shorter than a tick still gets one.
         let end = cycle_to_tick(note.end_cycle, clock_hz).max(start + 1) + overlap;
-        self.events.push(Event { tick: start, order: 2, bytes: vec![0x90 | self.channel, key & 0x7F, (VELOCITY as u16 + note.chord as u16).min(127) as u8] });
+        self.events.push(Event { tick: start, order: 2, bytes: vec![0x90 | self.channel, key & 0x7F, VELOCITY] });
         self.events.push(Event { tick: end, order: 0, bytes: vec![0x80 | self.channel, key & 0x7F, 0] });
     }
 
@@ -345,12 +347,13 @@ mod tests {
     }
 
     #[test]
-    fn a_notes_chord_is_its_velocity() {
+    fn a_notes_chord_is_not_its_velocity() {
+        // Decided 2026-12-23: a host changes velocities without the user meaning the
+        // harmony, so the file never says the chord with one.
+        let plain = to_midi(&song(), Layout::ByPatch);
         let mut song = song();
         song.notes[1].chord = 3;
-        let midi = to_midi(&song, Layout::ByPatch);
-        let ons: Vec<u8> = midi.bytes.windows(3).filter(|w| w[0] & 0xF0 == 0x90 && w[1] < 0x80 && w[2] >= VELOCITY).map(|w| w[2]).collect();
-        assert!(ons.contains(&(VELOCITY + 3)) && ons.iter().filter(|&&velocity| velocity == VELOCITY).count() >= 2, "{ons:?}");
+        assert_eq!(to_midi(&song, Layout::ByPatch).bytes, plain.bytes);
     }
 
     #[test]

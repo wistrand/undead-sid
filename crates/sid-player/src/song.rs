@@ -307,8 +307,8 @@ pub const NOTES_A_SECOND_MAX: f64 = 100.0;
 /// The most chords one instrument holds in [Song::with_chords_on_notes], and the most
 /// steps the pitch table of a chord may have to be joined: what the program of
 /// `sid-instrument` holds (`PROGRAM_CHORDS` and the table in `pitch`,
-/// `PROGRAM_CHORD_STEPS`). A MIDI file says a note's chord by its velocity,
-/// [crate::midi::VELOCITY] and up.
+/// `PROGRAM_CHORD_STEPS`). A MIDI file does not say a note's chord: never write a
+/// song from it with [crate::midi::to_midi].
 pub const CHORDS_MAX: usize = 14;
 pub const CHORD_STEPS_MAX: usize = 24;
 
