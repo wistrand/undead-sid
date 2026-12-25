@@ -20,7 +20,7 @@ const CHIP_MARK = ['', ' ╌', ' ┈'];
 
 // Changed whenever player.js, sid-worklet.js or sid_web.wasm change together, so a browser
 // or a host that caches them never pairs a new script with an old worklet or wasm.
-const BUILD = '20261223e';
+const BUILD = '20261224b';
 const EXTRA_BYTES = 50;      // a second and third chip's registers per frame, from the wasm
 const PAL_CLOCK = 985248;
 let chipClock = PAL_CLOCK;   // chip cycles per second of the loaded tune's machine (the wasm reports it)

@@ -141,6 +141,7 @@ impl TuneStream {
             host: match tune {
                 Tune::Psid(_) => "psid",
                 Tune::Rsid(_) => "rsid",
+                Tune::Mus(_) if head.sids > 1 => "mus, six voices (assumed)",
                 Tune::Mus(_) => "mus",
             },
             play_hz: video.clock_hz() as u64 / tune.frame_cycles().max(1),
@@ -160,7 +161,7 @@ impl TuneStream {
             .iter()
             .map(|&model| {
                 let mut runner = SidRunner::with_clock(model, rate, video.clock_hz());
-                runner.start_settled(crate::PSID_DEFAULT_VOLUME);
+                runner.start_settled(on);
                 runner
             })
             .collect();

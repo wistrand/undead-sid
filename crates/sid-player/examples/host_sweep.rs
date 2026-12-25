@@ -14,7 +14,7 @@ fn main() {
     let secs: f64 = args[1].parse().expect("seconds");
     let target = (secs * sid_core::PAL_CLOCK_HZ as f64) as u64;
     for path in &args[2..] {
-        let bytes = match std::fs::read(path) {
+        let bytes = match sid_player::read_tune(path) {
             Ok(b) => b,
             Err(e) => {
                 println!("{path}\t?\tERR\tread: {e}");

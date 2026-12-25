@@ -124,7 +124,7 @@ fn main() {
 }
 
 fn run(a: &Args) -> Result<(), String> {
-    let bytes = std::fs::read(&a.tune).map_err(|e| format!("read {}: {e}", a.tune))?;
+    let bytes = sid_player::read_tune(&a.tune).map_err(|e| format!("read {}: {e}", a.tune))?;
     // Default to the tune's own preferred song (the header is 1-based there), so a
     // multi-song file plays what its author picked rather than always song 0.
     let head = sid_player::Tune::header_of(&bytes)?;
@@ -142,6 +142,16 @@ fn run(a: &Args) -> Result<(), String> {
         clock as u64 / player.frame_cycles().max(1),
         video.name()
     );
+    if head.mus {
+        if head.sids > 1 {
+            eprintln!("{}", sid_player::mus_host::SIX_VOICES_NOTE);
+        }
+        match sid_player::mus_host::length_cycles(&bytes) {
+            Ok(Some(cycles)) => eprintln!("the song ends after {:.1} s", cycles as f64 / clock as f64),
+            Ok(None) => eprintln!("the song has no end within four hours"),
+            Err(e) => eprintln!("the song stops before its end: {e}"),
+        }
+    }
 
     let target = (a.secs * clock as f64).round() as u64;
     let mut writes = Vec::new();

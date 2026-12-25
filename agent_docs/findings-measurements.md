@@ -1393,3 +1393,58 @@ Speed: `psid_trace` of the piece for 3600 s of music, 216000 calls, in 0.15 s.
 
 The site's wasm (build `20261223e`) renders both demo tunes and both files above
 without a non-finite sample, headless from Node.
+
+## Six voices and song lengths of Sidplayer music (2026-12-24)
+
+On the Compute's Gazette SID Collection v149 as the user has it. Nothing here was
+measured on a player: the stereo players were never run, and playing a `.STR` file
+as a second song on a second chip stays an assumption.
+
+Pairs, counted from the files: of 4507 `.STR` files, 4505 have a `.MUS` file of the
+same name in their directory.
+
+Each file of a pair played alone for 1800 s (`psid_trace`), and the cycle of its last
+register write compared with the other's. 4444 pairs ran on both sides:
+
+| The last writes differ by       | Pairs | Share |
+|---------------------------------|-------|-------|
+| less than one call              | 3148  | 71 %  |
+| one call to 1 s                 | 1029  | 23 %  |
+| 1 s to 5 s                      | 140   | 3 %   |
+| more                            | 127   | 3 %   |
+
+A last write is not the song's end (a voice's last release differs), so the second
+row is mostly agreement too. Inferred: the two files are written to run side by side
+from one start, each with its own tempo. It does not show that the player shares
+nothing: files that set the same tempo twice would look the same if tempo were
+shared. The 127 are not examined; they are where a shared rule would show, or pieces
+whose one file simply ends early.
+
+No single file is taken for a pair: of 21989 files with the layout, 3 have bytes
+after their text, and none of those tails has the layout of a file.
+
+Lengths (`mus_host::length_cycles`, through `sid2wav`), all 17483 `.MUS` files, a
+pair as one song:
+
+| Outcome                                  | Files |
+|------------------------------------------|-------|
+| an end                                   | 17287 |
+| a command with no rule before the end    | 160   |
+| no end within four hours                 | 35    |
+| not taken for a `.MUS` file              | 1     |
+
+Of those with an end: a tenth are under 59 s, the median is 150 s, a tenth are over
+272 s, 5 are over 30 minutes and the longest is 13656 s. The 35 without an end are
+not examined (inferred: a phrase repeated without end or a very slow tempo).
+
+`host_sweep 600` over the 4505 pairs, each as one song: 76 stop on a command with no
+rule, 5 of them in the `.STR` file first; no panic. 3000 files of random bytes, a
+third of them joined pairs, 400 calls each in a debug build: no panic, and every
+write of the second chip inside its frame (a test, fixed seed).
+
+`song_check`, 60 s, one pair of the collection: 240 of 240 notes on the first chip,
+234 of 234 on the second, 99.1 % of pitched frames within 50 cents on each, 5
+instruments, 5.20 dB from the tune.
+
+The site's wasm (build `20261224b`) renders that pair's files alone and joined, and
+both demo tunes, without a non-finite sample, headless from Node.

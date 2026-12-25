@@ -381,7 +381,9 @@ Added to that handover later the same day, neither a patch's business:
   lines. The player's part is measured; how a display advances is from documents only.
 - Six voices (`.STR`): not measured. The user decided 2026-12-23 to play it as a
   second, independent run of the same rules on a second chip, and always to label
-  that as assumed, in code and in what a user sees.
+  that as assumed, in code and in what a user sees. Built so 2026-12-24
+  ([architecture-player.md](architecture-player.md), "Sidplayer music"), with a
+  song's length from its rules.
 
 Asked of this repository by that project: a way to choose or record what a read of
 `$D41B` or `$D41C` returns on the RSID host. Built 2026-12-23 on the RSID host:

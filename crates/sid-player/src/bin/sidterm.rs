@@ -528,7 +528,7 @@ fn load(bytes: &[u8], song: Option<u32>, model: ChipModel, rate: u32, video: Opt
 }
 
 fn run(a: &Args) -> Result<(), String> {
-    let bytes = std::fs::read(&a.tune).map_err(|e| format!("read {}: {e}", a.tune))?;
+    let bytes = sid_player::read_tune(&a.tune).map_err(|e| format!("read {}: {e}", a.tune))?;
     let mut model = a.model;
     let mut stream = load(&bytes, a.subsong, model, a.rate, a.video)?;
     let (mut child, mut pcm) = start_audio(a.rate, &a.audio)?;

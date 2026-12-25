@@ -73,7 +73,10 @@ fn main() {
         eprintln!("usage: export_song <tune.sid> <out-dir> [--secs N] [--subsong N] [--by-voice] [--chords-as-notes] [--samples] [--model 6581|8580] [--v0]");
         std::process::exit(2);
     }
-    let bytes = std::fs::read(&paths[0]).unwrap_or_else(|e| fail(&format!("{}: {e}", paths[0])));
+    let bytes = sid_player::read_tune(&paths[0]).unwrap_or_else(|e| fail(&format!("{}: {e}", paths[0])));
+    if sid_player::mus_host::split(&bytes).1.is_some() {
+        eprintln!("export_song: {}", sid_player::mus_host::SIX_VOICES_NOTE);
+    }
     let mut song = sid_player::extract::extract_song(&bytes, subsong, secs).unwrap_or_else(|e| fail(&e));
     if let Some(rate) = song.too_many_notes() {
         eprintln!("warning: {rate:.0} notes a second on a chip, more than {}: this tune is not played with notes and instruments, and what is written here says little about it", sid_player::song::NOTES_A_SECOND_MAX);

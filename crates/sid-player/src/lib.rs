@@ -81,6 +81,24 @@ fn cia_frame_cycles(latch: u16) -> u64 {
     (latch as u64 + 1).clamp(MIN_FRAME_CYCLES, MAX_FRAME_CYCLES)
 }
 
+/// A tune file's bytes as [Tune] takes them. A `.MUS` file with a `.STR` file of the
+/// same name beside it comes back as the two joined ([mus_host::join]): a six-voice
+/// song, whose playing is assumed and not measured ([mus_host::SIX_VOICES_NOTE]); a
+/// front end that reads files this way must show that note. Any other file: its bytes.
+pub fn read_tune(path: &str) -> std::io::Result<Vec<u8>> {
+    let bytes = std::fs::read(path)?;
+    let file = std::path::Path::new(path);
+    if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("mus")) {
+        for extension in ["str", "STR", "Str"] {
+            let joined = std::fs::read(file.with_extension(extension)).ok().and_then(|second| mus_host::join(&bytes, &second));
+            if let Some(joined) = joined {
+                return Ok(joined);
+            }
+        }
+    }
+    Ok(bytes)
+}
+
 /// A tune on whichever host its file needs: the PSID subset (frame-called play routine)
 /// or the RSID machine (interrupt-driven, rsid.rs).
 pub enum Tune {
@@ -171,7 +189,7 @@ impl Tune {
         match self {
             Tune::Psid(p) => p.take_extra_writes(),
             Tune::Rsid(p) => p.take_extra_writes(),
-            Tune::Mus(_) => Vec::new(),
+            Tune::Mus(p) => p.take_extra_writes(),
         }
     }
 

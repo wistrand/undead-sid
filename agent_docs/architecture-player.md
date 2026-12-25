@@ -180,6 +180,36 @@ check and the tools take a `.MUS` file where they take a SID file. No 6502 runs.
   signature), with texts that still say `.sid`. Checked headless in the wasm only.
 - The machine asked for is honoured: on PAL the same registers at the same period
   in cycles, as the player does, so slower and flat. The made-up header says NTSC.
+- Six voices (2026-12-24), ASSUMED and not measured: the stereo players were never
+  run. `mus_host::join(mus, str)` makes one run of bytes of a `.MUS` file and the
+  `.STR` file beside it, and `MusHost` plays the second as a song of its own on a
+  second chip (`mus_host::SECOND_CHIP`), started in the same call, with nothing shared:
+  tempo, call period, phrases, filter, volume, and its own chip for `SRC` 1 and 2. The
+  header then names two chips, and the second chip's writes come from
+  `take_extra_writes` as chip 1, as for a SID file for two chips. The frame is the
+  first file's call; calls of the second that start within it are made in it, and a
+  write of theirs past the frame's end waits for the next frame.
+- A command with no rule in either file stops the pair, and an error of the second
+  starts "the .STR file:". Of the collection's 4505 pairs 76 stop within 600 s, 5 of
+  them on the `.STR` file first (2026-12-24): those five `.MUS` files play further
+  alone, and no tool has a way to leave the `.STR` out but to move it away.
+- `TuneStream` starts both chips of a pair settled at `mus_host::START_VOLUME`.
+- Always show `mus_host::SIX_VOICES_NOTE` where a six-voice song is shown or
+  exported. `Info::host` reads "mus, six voices (assumed)" and the tools print the
+  note. Which side each chip is on is a front end's matter (that project's handover:
+  the `.MUS` left, the `.STR` right, inferred from the stereo editor's notices).
+- `read_tune(path)` is how a tool reads a file: a `.MUS` with a `.STR` of the same
+  name beside it comes back joined. `sid2wav`, `sidterm`, `export_song`,
+  `song_check` and `host_sweep` read so; `psid_trace` does not, since it writes one
+  chip. Bytes handed over some other way (the site, a host page) are a pair only when
+  the caller joined them. `mus_host::split` is the reverse. No single file of the
+  collection is taken for a pair by mistake (2026-12-24).
+- `mus_host::length_cycles(bytes)` is where a song ends: the rules run without a chip
+  to the call every voice has halted in. A SID file has no such thing. It is the
+  song's end, not the sound's: the last notes' releases follow. `sid2wav` prints it.
+  `Tune`, `Info` and the `web_*` text do not carry it yet.
+- `MusHost::take_flags` gives the first file's `FLG` values only (assumed with the
+  rest: whose flags step a six-voice song's words is not known).
 - Checked 2026-12-23: "Sidplayer music as a tune" in
   [findings-measurements.md](findings-measurements.md). Notes and instruments are
   inferred from the registers by the extractor, as for any tune.
@@ -213,9 +243,8 @@ check and the tools take a `.MUS` file where they take a SID file. No 6502 runs.
 - `mus::Player` owns its streams (they are copied in `new`), where the project's copy
   borrowed them: the one change to the moved code, so that a host can hold a player.
 - Not built yet: a reader into a `Song` straight from the stream (exact notes and
-  settings, where the extractor infers them), six voices (`.STR`, to be played as a
-  second independent run on a second chip and always labelled as assumed), the words
-  in any front end, and the site's file picker.
+  settings, where the extractor infers them), the words in any front end, a pair of
+  files or a song's length on the site.
 
 ## What does not play
 

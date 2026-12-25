@@ -135,7 +135,7 @@ impl Host {
         match self {
             Host::Psid(player) => player.take_extra_writes(),
             Host::Rsid(player) => player.take_extra_writes(),
-            Host::Mus(_) => Vec::new(),
+            Host::Mus(player) => player.take_extra_writes(),
         }
     }
 
