@@ -128,7 +128,7 @@ fn an_ntsc_tune_plays_sixty_frames_a_second_on_the_ntsc_clock() {
     assert_eq!(PsidPlayer::load_as(&tune(1, None), 0, Video::Ntsc).unwrap().frame_cycles(), 0x4295);
     // Playback follows the header, and can be told otherwise.
     let mut stream = TuneStream::new(&bytes, None, ChipModel::Mos8580, STREAM_RATE).unwrap();
-    assert_eq!((stream.info().video, stream.info().play_hz), (Video::Ntsc, 59));
+    assert_eq!((stream.info().video, stream.info().play_hz), (Video::Ntsc, 60));
     let mut frames: Vec<Frame> = Vec::new();
     stream.render(&mut vec![0.0; STREAM_RATE as usize], &mut frames).unwrap();
     assert!((60..=62).contains(&frames.len()), "{} play calls in a second", frames.len());

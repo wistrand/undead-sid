@@ -174,8 +174,10 @@ check and the tools take a `.MUS` file where they take a SID file. No 6502 runs.
   (`mus_host::START_VOLUME`), not at `PSID_DEFAULT_VOLUME`: the step down between the
   two was a thump before the first note (peak 0.043 against the music's 0.197 in an
   offline render, 2026-12-23). `sid2wav` starts no tune settled and still has it.
-- `Info::play_hz` reads 59 for a `.MUS` file: the rate is 59.998 and the field is the
-  whole number below it, as for an NTSC tune (a test holds it to that).
+- `Info::play_hz` is the call rate to the nearest whole number (2026-12-25; it was
+  the whole number below until then, so an NTSC tune at 59.83 and a `.MUS` file at
+  60.00 both read 59). It is the seventh field of the `web_*` text: a page outside
+  this repository sees 60 where it saw 59 for those.
 - The site plays a `.MUS` file dropped on it (its script does not look at the file's
   signature), with texts that still say `.sid`. Checked headless in the wasm only.
 - The machine asked for is honoured: on PAL the same registers at the same period

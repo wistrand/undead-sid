@@ -144,7 +144,9 @@ impl TuneStream {
                 Tune::Mus(_) if head.sids > 1 => "mus, six voices (assumed)",
                 Tune::Mus(_) => "mus",
             },
-            play_hz: video.clock_hz() as u64 / tune.frame_cycles().max(1),
+            // To the nearest whole number: an NTSC frame is 59.83 a second, a Sidplayer
+            // call 60.00, and neither is 59.
+            play_hz: (video.clock_hz() as u64 + tune.frame_cycles().max(1) / 2) / tune.frame_cycles().max(1),
             video,
             model,
             extra_models: extra_models.clone(),

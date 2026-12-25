@@ -139,7 +139,7 @@ fn run(a: &Args) -> Result<(), String> {
         player.header().released,
         subsong,
         player.header().songs,
-        clock as u64 / player.frame_cycles().max(1),
+        (clock as u64 + player.frame_cycles().max(1) / 2) / player.frame_cycles().max(1),
         video.name()
     );
     if head.mus {
