@@ -1448,3 +1448,153 @@ instruments, 5.20 dB from the tune.
 
 The site's wasm (build `20261224b`) renders that pair's files alone and joined, and
 both demo tunes, without a non-finite sample, headless from Node.
+
+## What chips running at once cost (2026-12-26)
+
+For [plan-granular-sid.md](plan-granular-sid.md), where each grain is a whole chip.
+These figures are from before the pass of the same day; the next section has them
+after it.
+`crates/sid-core/examples/runner_cost.rs` on `fixtures/filter.regstream` (the filter
+in use), repeated to 20 s: N `SidRunner`s of the PAL clock side by side on one thread,
+blocks of 128 samples. Wall-clock time as a share of real time; the figures belong
+to the machines named.
+
+Time for each chip, % of real time on one core (the spread over 1 to 32 chips):
+
+| Where                                          | 6581, 44.1 kHz | 6581, 48 kHz | 8580, 44.1 kHz | 8580, 48 kHz |
+|------------------------------------------------|----------------|--------------|----------------|--------------|
+| native, Intel Core Ultra X7 358H (Linux)       | 2.16 to 2.34   | 2.15 to 2.16 | 2.00 to 2.01   | 1.98 to 1.99 |
+| native, Apple M3 (macOS)                       | 2.09 to 2.29   | 2.13 to 2.21 | 2.11 to 2.17   | 2.14 to 2.20 |
+| wasm (`sid_core.wasm`) in Node 26, the Intel one | 2.90 to 2.97   | 2.81 to 2.90 | 2.73 to 2.87   | 2.63 to 2.74 |
+
+All chips together, 48 kHz, 6581:
+
+| Chips | native Intel | native M3 | wasm in Node |
+|-------|--------------|-----------|--------------|
+| 1     | 2.15 %       | 2.13 %    | 2.82 %       |
+| 4     | 8.62 %       | 8.53 %    | 11.23 %      |
+| 8     | 17.24 %      | 17.40 %   | 23.21 %      |
+| 16    | 34.44 %      | 35.35 %   | 46.33 %      |
+| 32    | 69.08 %      | 70.14 %   | 92.10 %      |
+
+- The cost is the same for each chip whatever their number: no loss to the cache up
+  to 32.
+- The wasm build takes about 1.3 times the native time.
+- A snapshot is 133 bytes; taking one is 42 ns and restoring 75 ns on the Intel
+  machine (67 and 65 on the M3). `resync_settle_samples` is 31 samples at 48 kHz
+  (0.65 ms) and 52 at 44.1 kHz (1.18 ms).
+- So a grain's start costs next to nothing beside its length: the settle, and up to
+  one checkpoint spacing of samples run and thrown away.
+- Not measured: the wasm build in a browser's audio thread, more than one thread, an
+  NTSC clock, a trace with more writes (this one has 109 in 2 s; a tune has
+  thousands).
+
+## The core's cost for each cycle (2026-12-26)
+
+A pass over `Sid::clock` and `SidRunner::process` for speed, with the output held
+bit for bit. What it does and the rules it leaves behind are in "The cycle's cost" in
+[architecture-chip.md](architecture-chip.md). No chip parameter changed, so no harness
+ratio moved: every sample is the same.
+
+Nanoseconds for each chip cycle (`core_probe bench`, 8 million cycles a cell, Intel
+Core Ultra X7 358H, before to after):
+
+| What the chip is doing (8580)       | chip alone   | runner, 48 kHz |
+|-------------------------------------|--------------|----------------|
+| silent, volume 0                    | 12.4 to 6.3  | 14.6 to 7.7    |
+| three saws, no filter               | 14.5 to 5.6  | 18.5 to 7.3    |
+| three pulses, no filter             | 15.1 to 6.1  | 18.5 to 7.8    |
+| three triangles, no filter          | 15.7 to 6.9  | 18.8 to 8.6    |
+| three noises, no filter             | 17.1 to 5.5  | 20.0 to 7.1    |
+| saw, pulse, triangle, all filtered  | 20.1 to 10.0 | 22.8 to 11.3   |
+| sync and ring modulation            | 14.9 to 6.6  | 19.5 to 8.3    |
+| notes in their release              | 15.7 to 6.1  | 19.1 to 7.8    |
+| the same filtered three on the 6581 | 21.2 to 12.6 | 24.5 to 13.5   |
+
+Unfiltered, the 6581 reads as the 8580 does. 44.1 kHz reads as 48 kHz does. Over all
+rows the time is 0.44 to 0.45 of what it was.
+
+What each step gave (time after it over time before it, all rows, runner at 48 kHz):
+
+| Step                                                                                                                                         | Time |
+|----------------------------------------------------------------------------------------------------------------------------------------------|------|
+| the per-cycle functions inlined (there were 7 to 8 calls in a cycle)                                                                         | 0.92 |
+| envelopes clocked when due, the mix's terms at the write, one waveform read straight off, the noise output kept, the next write's cycle kept | 0.55 |
+| `Sid::clock` itself forced inline into its callers                                                                                           | 0.92 |
+| one test for the test bit and sync of the three voices, one for the three noise clocks                                                       | 0.95 |
+| the triangle in fewer steps (its own row: 0.95)                                                                                              | 1.00 |
+
+Held bit for bit, each against the build before the pass:
+
+- `core_probe golden`: 72 lines of hashes (the bare chip in every cycle under seeded
+  random writes, the runner at three rates and both clocks with snapshots and a
+  restore, the six fixtures), the same text after every step.
+- `sid2wav --secs 25` on 17 files, both chip models: the 34 WAV files hash the same.
+  Two of them are for two chips and one is Sidplayer music.
+- `sid_core.wasm` in Node: the samples of the filter fixture hash the same at both
+  rates on both models. `docs/sid_web.wasm` against the committed one: a minute each
+  of six files hashes the same.
+- Seven new tests hold the rules; nine faults planted one at a time (an envelope a
+  cycle late, no catching up before a write or in a snapshot, a stale noise output,
+  the wrong bit in the joint test, a muted voice not derived, and so on) each fail
+  at least one of them.
+
+What a whole render takes (`sid2wav --secs 180`, the best of three, milliseconds):
+
+| File                             | Before | After | Times faster |
+|----------------------------------|--------|-------|--------------|
+| Commando                         | 3478   | 1497  | 2.3          |
+| Wizball                          | 4133   | 2581  | 1.6          |
+| Cybernoid II                     | 4334   | 2129  | 2.0          |
+| Last Ninja                       | 3352   | 1841  | 1.8          |
+| Aliens (two chips)               | 8198   | 4786  | 1.7          |
+| a Sidplayer song with its `.STR` | 6594   | 2978  | 2.2          |
+
+The site's wasm in Node, a minute of sound: 1.9 s to 0.9 s for each of the two demo
+tunes, 1.5 s to 0.7 s for Commando, 4.0 s to 2.3 s for the two-chip tune.
+
+The figures of "What chips running at once cost" above, taken again
+(`runner_cost`, the filter fixture, % of real time for each chip):
+
+| Where                                            | 6581, 44.1 kHz | 6581, 48 kHz | 8580, 44.1 kHz | 8580, 48 kHz |
+|--------------------------------------------------|----------------|--------------|----------------|--------------|
+| native, Intel Core Ultra X7 358H (Linux)         | 1.38 to 1.49   | 1.34 to 1.35 | 1.12 to 1.13   | 1.09 to 1.10 |
+| native, Apple M3 (macOS)                         | 1.25 to 1.49   | 1.26 to 1.31 | 1.13 to 1.14   | 1.10 to 1.11 |
+| wasm (`sid_core.wasm`) in Node 26, the Intel one | 1.75 to 1.82   | 1.64 to 1.66 | 1.55 to 1.56   | 1.45 to 1.47 |
+
+All chips together, 48 kHz, 6581:
+
+| Chips | native Intel | native M3 | wasm in Node |
+|-------|--------------|-----------|--------------|
+| 1     | 1.35 %       | 1.31 %    | 1.66 %       |
+| 8     | 10.81 %      | 10.10 %   | 13.15 %      |
+| 16    | 21.62 %      | 20.28 %   | not taken    |
+| 32    | 42.91 %      | 40.76 %   | 52.50 %      |
+
+- That fixture has the filter in use throughout, where the gain is smallest.
+- The wasm figures come from a harness written again for this round (one module
+  instance for each chip); it reads the build before the pass at 2.76 to 2.78 % for a
+  6581 at 48 kHz and 2.59 to 2.61 % for an 8580, close to the round above.
+- A snapshot costs more: 118 ns to take and 98 ns to restore on the Intel machine
+  (42 and 68 before), 145 and 84 on the M3. Taking one clocks a copy of each
+  envelope through the cycles it is owed, and a restore works out the derived terms.
+
+Tried and not kept, each bit-exact:
+
+| Change                                                                      | Result                                                       |
+|-----------------------------------------------------------------------------|--------------------------------------------------------------|
+| the stage-1 decimator's coefficients hidden from constant folding, for SIMD | 2 % slower                                                   |
+| the 6581 cutoff table's index through `i32`                                 | filtered 6581 rows 4 % slower                                |
+| the pulse without a branch                                                  | pulse rows 12 % slower                                       |
+| the filter's idle test on the bits of its two states                        | 1 % slower                                                   |
+| a chain of compares in place of the waveform's jump table                   | no change (the compiler builds the table again)              |
+| link-time optimization with one codegen unit                                | 3 % faster on the runner; not taken, the build profile stays |
+| `target-cpu=native`                                                         | no change                                                    |
+
+Not bit-exact, so not tried for keeping: a multiplication in place of the mix's
+division by `FULL_SCALE`. As a timing experiment it gave 0.3 to 0.7 ns of 14.
+
+Where the time is now, by the same bench: the three oscillators, the mix and the
+output stage are about 5.5 ns; the filter adds 4 ns on the 8580 and 7 ns on the
+6581, whose cutoff follows the signal through a table read inside the loop; the
+resampler adds 1.7 ns.

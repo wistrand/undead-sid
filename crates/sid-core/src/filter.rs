@@ -315,6 +315,7 @@ impl Filter {
     /// [Filter::clock] with a DC level added to the input after the input stage's
     /// distortion: the offset of the routed voices (chip.rs VOICE_DC_SHARE_6581), which
     /// the distortion was fitted without.
+    #[inline(always)]
     pub fn clock_biased(&mut self, input: f64, bias: f64, fc: u16, res: u8, mode: u8) -> f64 {
         // Input-stage distortion (see FilterParams::input_a2); the constant is the
         // full-scale of the summed routed voices (3 * 2048 * 255). Plain f64 mul only:

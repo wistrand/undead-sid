@@ -111,6 +111,21 @@ pub struct Sid {
     ac_w: f64,     // its coefficient per cycle, from the clock (construction-time, not serialized)
     hiss: f64,     // noise-floor peak per cycle; 0 = off (not serialized, like filter overrides)
     hiss_rng: u32, // xorshift32 state, stepped only while the floor is on (serialized)
+    // What [Sid::clock] needs of the registers, worked out when they are written and not
+    // in every cycle ([Sid::derive_mix]). Each is the expression the cycle used to
+    // evaluate, so the samples are the same bit for bit. Derived, never serialized.
+    vol: f64,             // the volume nibble over 15
+    moved: f64,           // the DC the routed voices take into the filter (see voice_dc)
+    dc: f64,              // what is left of vol_dc on the direct path
+    bias: f64,            // `moved` in the filter's units
+    direct_sel: [i64; 3], // all ones for a voice that goes past the filter, else zero
+    routed_sel: [i64; 3], // all ones for a voice that goes into it, else zero
+    // The envelopes are clocked when one of them has something to do, not in every
+    // cycle: `env_lag` cycles are still owed to all three, and at `env_due` the first of
+    // them reaches a step that can be seen ([Envelope::cycles_to_event]). Their values
+    // are never late. Derived, never serialized.
+    env_lag: u32,
+    env_due: u32,
 }
 
 const HISS_SEED: u32 = 0x2545_F491;
@@ -143,7 +158,7 @@ impl Sid {
             ChipModel::Mos6581 => FilterParams::mos6581(),
             ChipModel::Mos8580 => FilterParams::mos8580(),
         };
-        Self {
+        let mut sid = Self {
             model,
             osc: [Oscillator::new(), Oscillator::new(), Oscillator::new()],
             env: [Envelope::new(), Envelope::new(), Envelope::new()],
@@ -161,7 +176,65 @@ impl Sid {
             ac_w: ac_w(clock_hz.max(1)),
             hiss: 0.0,
             hiss_rng: HISS_SEED,
+            vol: 0.0,
+            moved: 0.0,
+            dc: 0.0,
+            bias: 0.0,
+            direct_sel: [0; 3],
+            routed_sel: [0; 3],
+            env_lag: 0,
+            env_due: 1,
+        };
+        sid.derive_mix();
+        sid.retime_envelopes();
+        sid
+    }
+
+    /// Work out what the mix needs of `$17`, `$18`, the muted voices and the DC levels.
+    /// Call after any of them changes.
+    fn derive_mix(&mut self) {
+        self.vol = (self.mode_vol & 0x0F) as f64 / 15.0;
+        // The DC share of the routed voices (6581) moves with them: out of the direct
+        // path, into the filter. Routing bits alone decide it: a muted or 3OFF voice
+        // keeps its offset.
+        self.moved = self.voice_dc * (self.res_filt & 7).count_ones() as f64;
+        self.dc = self.vol_dc - self.moved;
+        self.bias = self.moved * FULL_SCALE;
+        // Each voice routes to the filter (its $17 bit) or the direct path. 3OFF ($18
+        // bit 7) mutes voice 3 only when it is NOT filter-routed (the documented
+        // semantics).
+        for i in 0..3 {
+            let sounds = self.muted & (1 << i) == 0;
+            let routed = self.res_filt & (1 << i) != 0;
+            let off = i == 2 && self.mode_vol & 0x80 != 0;
+            self.routed_sel[i] = -((sounds && routed) as i64);
+            self.direct_sel[i] = -((sounds && !routed && !off) as i64);
         }
+    }
+
+    /// Clock the envelopes through the cycles they are owed.
+    fn flush_envelopes(&mut self) {
+        if self.env_lag != 0 {
+            let lag = self.env_lag as u64;
+            for env in &mut self.env {
+                env.advance(lag);
+            }
+            self.env_lag = 0;
+        }
+    }
+
+    /// Set when the envelopes are next due. Only with none owed.
+    fn retime_envelopes(&mut self) {
+        debug_assert!(self.env_lag == 0);
+        self.env_due = self.env[0].cycles_to_event().min(self.env[1].cycles_to_event()).min(self.env[2].cycles_to_event());
+    }
+
+    /// The envelopes' step when one is due: out of line, since [Sid::clock] takes it in
+    /// few of its cycles.
+    #[inline(never)]
+    fn sync_envelopes(&mut self) {
+        self.flush_envelopes();
+        self.retime_envelopes();
     }
 
     /// Write a register ($D400-relative address, masked to 5 bits).
@@ -173,18 +246,32 @@ impl Sid {
                 let v = (addr / 7) as usize;
                 match addr % 7 {
                     reg @ 0..=3 => self.osc[v].write(reg, val),
-                    4 => {
-                        self.osc[v].write(4, val);
-                        self.env[v].set_gate(val & 0x01 != 0);
+                    reg => {
+                        // The envelope first gets the cycles it is owed: they ran under
+                        // the old value.
+                        self.flush_envelopes();
+                        match reg {
+                            4 => {
+                                self.osc[v].write(4, val);
+                                self.env[v].set_gate(val & 0x01 != 0);
+                            }
+                            5 => self.env[v].set_ad(val),
+                            _ => self.env[v].set_sr(val),
+                        }
+                        self.retime_envelopes();
                     }
-                    5 => self.env[v].set_ad(val),
-                    _ => self.env[v].set_sr(val),
                 }
             }
             0x15 => self.fc = (self.fc & 0x7F8) | (val & 0x07) as u16,
             0x16 => self.fc = (self.fc & 0x007) | ((val as u16) << 3),
-            0x17 => self.res_filt = val,
-            0x18 => self.mode_vol = val,
+            0x17 => {
+                self.res_filt = val;
+                self.derive_mix();
+            }
+            0x18 => {
+                self.mode_vol = val;
+                self.derive_mix();
+            }
             _ => {} // $19-$1C are read-only, $1D-$1F unconnected
         }
     }
@@ -211,7 +298,14 @@ impl Sid {
     /// caller needs to time a gate write past the ADSR delay bug ([crate::envelope]). Not
     /// readable on the chip.
     pub fn envelope_rate_counter(&self, voice: usize) -> u16 {
-        self.env.get(voice).map_or(0, |env| env.rate_counter())
+        self.env.get(voice).map_or(0, |env| self.caught_up(env).rate_counter())
+    }
+
+    /// An envelope with the cycles it is owed: its value is never late, its counters are.
+    fn caught_up(&self, env: &Envelope) -> Envelope {
+        let mut env = env.clone();
+        env.advance(self.env_lag as u64);
+        env
     }
 
     /// What voice `voice` (0..=2) gave in the last clocked cycle, waveform times envelope,
@@ -239,59 +333,53 @@ impl Sid {
     /// write does this on the chip (the test bit resets an oscillator, not its
     /// envelope): it is for a host that wants silence now, such as an instrument's reset.
     pub fn clear_envelopes(&mut self) {
+        self.flush_envelopes();
         for env in &mut self.env {
             env.clear();
         }
+        self.retime_envelopes();
     }
 
     pub fn set_muted(&mut self, voices: u8) {
         self.muted = voices & 0x07;
+        self.derive_mix();
     }
 
+    #[inline(always)]
     fn voice_level(&self, voice: usize) -> i64 {
         (self.osc[voice].output() as i64 - 0x800) * self.env[voice].value() as i64
     }
 
     /// Advance one chip cycle.
+    #[inline(always)]
     pub fn clock(&mut self) {
         Oscillator::tick_all(&mut self.osc);
-        let msb = [self.osc[0].msb(), self.osc[1].msb(), self.osc[2].msb()];
+        let acc = [self.osc[0].acc, self.osc[1].acc, self.osc[2].acc];
         for i in 0..3 {
-            self.osc[i].update_output(msb[SYNC_SRC[i]]);
+            self.osc[i].update_output_from(acc[SYNC_SRC[i]]);
         }
-        for i in 0..3 {
-            self.env[i].clock();
+        self.env_lag += 1;
+        if self.env_lag >= self.env_due {
+            self.sync_envelopes();
         }
 
-        // Mix: each voice routes to the filter (its $17 bit) or the direct path. 3OFF
-        // ($18 bit 7) mutes voice 3 only when it is NOT filter-routed (the documented
-        // semantics). The filter state advances every cycle regardless of taps, except
-        // when it has nothing to advance: no input and both integrators at zero.
+        // Mix: each voice goes to the filter or past it, or nowhere ([Sid::derive_mix]).
+        // The filter state advances every cycle regardless of taps, except when it has
+        // nothing to advance: no input and both integrators at zero.
         let mut direct = 0i64;
         let mut routed = 0i64;
         for i in 0..3 {
             let v = self.voice_level(i);
-            if self.muted & (1 << i) != 0 {
-                continue;
-            }
-            if self.res_filt & (1 << i) != 0 {
-                routed += v;
-            } else if !(i == 2 && self.mode_vol & 0x80 != 0) {
-                direct += v;
-            }
+            direct += v & self.direct_sel[i];
+            routed += v & self.routed_sel[i];
         }
-        // The DC share of the routed voices (6581) moves with them: out of the direct
-        // path, into the filter. Routing bits alone decide it: a muted or 3OFF voice
-        // keeps its offset.
-        let moved = self.voice_dc * (self.res_filt & 7).count_ones() as f64;
-        let filtered = if routed == 0 && moved == 0.0 && self.filter.is_idle() {
+        let filtered = if routed == 0 && self.moved == 0.0 && self.filter.is_idle() {
             0.0
         } else {
-            self.filter.clock_biased(routed as f64, moved * FULL_SCALE, self.fc, self.res_filt >> 4, self.mode_vol)
+            self.filter.clock_biased(routed as f64, self.bias, self.fc, self.res_filt >> 4, self.mode_vol)
         };
         self.filtered = filtered;
-        let vol = (self.mode_vol & 0x0F) as f64 / 15.0;
-        let raw = ((direct as f64 + filtered) / FULL_SCALE + (self.vol_dc - moved)) * vol;
+        let raw = ((direct as f64 + filtered) / FULL_SCALE + self.dc) * self.vol;
         // At volume 0 the state decays toward zero and would end up subnormal, where each
         // cycle costs many times more (see filter.rs TINY). Below AC_FLOOR it is left
         // where it is: the output is then zero in f32 either way, and any later signal
@@ -314,6 +402,7 @@ impl Sid {
 
     /// Mixed output of the last clocked cycle, in [-1, 1] nominal (the filter's
     /// resonance can peak slightly above; the renderer clamps at the WAV boundary).
+    #[inline(always)]
     pub fn output(&self) -> f32 {
         self.out
     }
@@ -331,6 +420,7 @@ impl Sid {
     pub fn start_settled(&mut self, mode_vol: u8) {
         self.mode_vol = mode_vol;
         self.ac = self.vol_dc * (mode_vol & 0x0F) as f64 / 15.0;
+        self.derive_mix();
     }
 
     /// Override the mixer DC the volume register scales (harness sweeps; 0 restores the
@@ -339,6 +429,7 @@ impl Sid {
     pub fn set_volume_dc(&mut self, dc: f64) {
         self.vol_dc = dc;
         self.voice_dc = voice_dc(self.model, dc);
+        self.derive_mix();
     }
 
     /// Turn the optional noise floor on (`peak` per cycle; see [NOISE_FLOOR_6581]) or
@@ -360,9 +451,11 @@ impl Sid {
     /// Set all three envelopes' free-running rate-counter phase (the power-on initial
     /// condition; see [crate::envelope::Envelope::set_rate_phase]).
     pub fn set_env_phase(&mut self, phase: u16) {
+        self.flush_envelopes();
         for e in &mut self.env {
             e.set_rate_phase(phase);
         }
+        self.retime_envelopes();
     }
 
     /// Fixed-layout full-chip state serialization, for the runner snapshot. Bit-exact:
@@ -376,7 +469,7 @@ impl Sid {
             o.save(out);
         }
         for e in &self.env {
-            e.save(out);
+            self.caught_up(e).save(out);
         }
         self.filter.save(out);
         out.extend_from_slice(&self.fc.to_le_bytes());
@@ -421,6 +514,9 @@ impl Sid {
         self.voice_dc = voice_dc(self.model, self.vol_dc);
         // A zero state would stall xorshift: treat it as a corrupt snapshot.
         self.hiss_rng = r.u32().filter(|v| *v != 0)?;
+        self.derive_mix();
+        self.env_lag = 0;
+        self.retime_envelopes();
         Some(())
     }
 }
@@ -681,5 +777,95 @@ mod tests {
         let third = run(0x05);
         assert!(full.abs() > 0.0, "probe point must be nonzero");
         assert!((third - full * 5.0 / 15.0).abs() < 1e-6, "vol 5 must be 5/15 of vol 15 ({third} vs {full})");
+    }
+
+    #[test]
+    fn the_envelopes_are_never_late() {
+        // The chip clocks its envelopes when one of them has a step to take, not in every
+        // cycle. Three envelopes clocked in every cycle say what it has to read all the
+        // same, through writes, a host's calls and a snapshot taken between two steps.
+        fn next(seed: &mut u32) -> u32 {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 17;
+            *seed ^= *seed << 5;
+            *seed
+        }
+        let mut seed = 0x2468_ACE1;
+        let mut sid = Sid::new(ChipModel::Mos8580);
+        let mut every_cycle = [Envelope::new(), Envelope::new(), Envelope::new()];
+        let mut write_at = 0u32;
+        for cycle in 0..2_500_000u32 {
+            if cycle == write_at {
+                // Mostly close together, now and then far apart: a settled envelope is left
+                // unclocked the longest.
+                write_at += 1 + next(&mut seed) % if next(&mut seed) % 8 == 0 { 80_000 } else { 900 };
+                let v = (next(&mut seed) % 3) as usize;
+                let val = next(&mut seed) as u8;
+                match next(&mut seed) % 40 {
+                    0 => {
+                        sid.clear_envelopes();
+                        every_cycle.iter_mut().for_each(|e| e.clear());
+                    }
+                    1 => {
+                        let phase = next(&mut seed) as u16 & 0x7FFF;
+                        sid.set_env_phase(phase);
+                        every_cycle.iter_mut().for_each(|e| e.set_rate_phase(phase));
+                    }
+                    2 => {
+                        let mut bytes = Vec::new();
+                        sid.save(&mut bytes);
+                        sid = Sid::new(ChipModel::Mos8580);
+                        sid.load(&mut crate::snap::Reader(&bytes)).unwrap();
+                    }
+                    n if n % 3 == 0 => {
+                        sid.write(v as u8 * 7 + 4, val);
+                        every_cycle[v].set_gate(val & 1 != 0);
+                    }
+                    n if n % 3 == 1 => {
+                        sid.write(v as u8 * 7 + 5, val);
+                        every_cycle[v].set_ad(val);
+                    }
+                    _ => {
+                        sid.write(v as u8 * 7 + 6, val);
+                        every_cycle[v].set_sr(val);
+                    }
+                }
+            }
+            sid.clock();
+            for (v, e) in every_cycle.iter_mut().enumerate() {
+                e.clock();
+                assert_eq!((sid.envelope(v), sid.envelope_rate_counter(v)), (e.value(), e.rate_counter()), "voice {v}, cycle {cycle}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_voice_goes_into_the_filter_or_past_it_or_nowhere_in_whatever_order_that_is_set() {
+        for routing in 0..8u8 {
+            for muted in 0..8u8 {
+                for off in [0x0F, 0x8F] {
+                    for order in 0..6 {
+                        let mut sid = Sid::new(ChipModel::Mos6581);
+                        let steps: [&dyn Fn(&mut Sid); 3] = [&|s| s.write(0x17, routing), &|s| s.write(0x18, off), &|s| s.set_muted(muted)];
+                        let first = order % 3;
+                        let second = (first + 1 + order / 3) % 3;
+                        let third = 3 - first - second;
+                        for step in [first, second, third] {
+                            steps[step](&mut sid);
+                        }
+                        for i in 0..3 {
+                            let sounds = muted & (1 << i) == 0;
+                            let routed = routing & (1 << i) != 0;
+                            let want_routed = if sounds && routed { -1 } else { 0 };
+                            let want_direct = if sounds && !routed && !(i == 2 && off & 0x80 != 0) { -1 } else { 0 };
+                            assert_eq!((sid.routed_sel[i], sid.direct_sel[i]), (want_routed, want_direct), "voice {i}: $17 {routing}, muted {muted}, $18 {off:#x}, order {order}");
+                        }
+                        assert_eq!(sid.vol, 1.0);
+                        assert_eq!(sid.moved, sid.voice_dc * routing.count_ones() as f64);
+                        assert_eq!(sid.dc, sid.vol_dc - sid.moved);
+                    }
+                }
+            }
+        }
     }
 }

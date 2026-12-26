@@ -1,0 +1,19 @@
+# The browser build of the granular engine: sid-grains over a capture of a tune made
+# with sid-player, behind a small C ABI, compiled to wasm32-unknown-unknown for the
+# lab page docs/grains.html (scripts/build-web.sh -> docs/sid_grains.wasm).
+# Depends only on the sibling crates.
+[package]
+name = "sid-grains-web"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "wasm32 ABI over sid-grains: capture a tune, pull grains as stereo samples."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sid-core = { path = "../sid-core" }
+sid-grains = { path = "../sid-grains" }
+sid-player = { path = "../sid-player" }

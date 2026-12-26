@@ -1,0 +1,14 @@
+# The granular engine of agent_docs/plan-granular-sid.md: grains that are each a whole
+# chip, branched from a checkpoint of a captured tune and following the tune's own
+# writes. Kept here, as sid-instrument is, because it has no dependency beyond sid-core
+# and is testable headless.
+[package]
+name = "sid-grains"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "A granular engine over sid-core: each grain a whole chip branched from a captured tune."
+publish = false
+
+[dependencies]
+sid-core = { path = "../sid-core" }

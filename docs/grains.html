@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>undead-sid: grain lab</title>
+<meta name="description" content="An experiment: granular synthesis in which each grain is a whole SID chip branched from a point in a tune.">
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 240'%3E%3Crect width='240' height='240' rx='52' fill='%238b7ff0'/%3E%3Cpath d='M40 120H82' fill='none' stroke='%234b419f' stroke-width='14' stroke-linecap='square'/%3E%3Cpath d='M90 120V84H126V156H162V84H200' fill='none' stroke='%230e0d1a' stroke-width='14' stroke-linecap='square'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#0e0d1a">
+<meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)">
+<meta name="color-scheme" content="dark light">
+<link rel="stylesheet" href="style.css?v=20261226f">
+<style>
+  .lab .row { display: grid; grid-template-columns: 9.5em 1fr 7.5em; gap: 10px; align-items: center; margin: 5px 0; }
+  .lab .row label { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); }
+  .lab .row output { font-family: var(--mono); font-size: 0.8rem; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .lab .row input[type=range] { width: 100%; }
+  .lab .sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; margin-top: 14px; }
+  @media (max-width: 760px) { .lab .sliders { grid-template-columns: 1fr; } }
+  .lab input[type=number] { width: 5.5em; font-family: var(--mono); background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 6px; }
+  .lab .check { display: inline-flex; gap: 6px; align-items: center; font-family: var(--mono); font-size: 0.8rem; color: var(--muted); }
+  canvas#map { display: block; width: 100%; height: 340px; margin-top: 16px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; cursor: crosshair; touch-action: none; }
+  .lab .stats { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); margin-top: 8px; font-variant-numeric: tabular-nums; white-space: pre; min-height: 1.5em; overflow: hidden; text-overflow: ellipsis; }
+  .lab .stats .over { color: var(--warn); }
+  .piano { display: flex; margin-top: 14px; height: 64px; user-select: none; touch-action: none; }
+  .piano button { flex: 1; min-width: 0; padding: 0 0 4px; border-radius: 0 0 5px 5px; display: flex; align-items: flex-end; justify-content: center; font-size: 0.65rem; color: #555; background: #f4f3fa; border: 1px solid #8a86a8; margin-right: -1px; }
+  .piano button.black { background: #1d1b30; color: #aaa; height: 62%; }
+  .piano button.root { box-shadow: inset 0 -4px 0 var(--accent); }
+  .piano button.down { background: var(--accent); color: #fff; }
+  #source { max-width: 16em; }
+  .lab .presets { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="container">
+    <a class="brand" href="./"><img src="logo.svg" alt="" width="24" height="24">undead-sid</a>
+    <div class="links">
+      <a href="./">Player</a>
+      <a href="https://github.com/wistrand/undead-sid">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="container">
+    <h1>Grain lab</h1>
+    <p>
+      An experiment. Each grain is a whole SID chip, started from the chip's state at a
+      point in a tune and following the tune's own register writes from there. Pitch and
+      cutoff are changed in the registers, not in the sound.
+    </p>
+  </div>
+</header>
+
+<main>
+<section>
+  <div class="container">
+    <div class="player lab" id="player">
+      <div class="drop">
+        <input type="file" id="file" accept=".sid,.psid,.rsid,.mus">
+        <label for="file">Choose a .sid file</label> or <strong>drop one here</strong>
+        <div class="demos">or use a demo:
+          <span class="row"><button class="demo" data-tune="tunes/clean_room.sid">Clean Room</button>
+          <button class="demo" data-tune="tunes/kite_circuit.sid">Kite Circuit</button></span>
+        </div>
+      </div>
+
+      <div class="meta" aria-live="polite">
+        <div class="title" id="title">No tune captured</div>
+        <div class="by" id="by">Files are used locally and are not uploaded. The last one is kept in this browser for a reload.</div>
+        <div class="tags" id="tags"></div>
+      </div>
+
+      <div class="controls">
+        <button class="primary" id="playBtn" disabled>Play</button>
+        <div class="group">
+          <button id="prevBtn" disabled aria-label="Previous song">&lt;</button>
+          <span class="mono" id="song">-/-</span>
+          <button id="nextBtn" disabled aria-label="Next song">&gt;</button>
+        </div>
+        <div class="group">
+          <label for="model">chip</label>
+          <select id="model">
+            <option value="2">the file's chip</option>
+            <option value="1">MOS 6581</option>
+            <option value="0">MOS 8580</option>
+          </select>
+        </div>
+        <div class="group">
+          <label for="chip">of</label>
+          <select id="chip"><option value="0">chip 1</option></select>
+        </div>
+        <div class="group">
+          <label for="clock">machine</label>
+          <select id="clock">
+            <option value="0">as the file says</option>
+            <option value="1">PAL</option>
+            <option value="2">NTSC</option>
+          </select>
+        </div>
+        <div class="group">
+          <label for="seconds">capture, s</label>
+          <input type="number" id="seconds" min="1" max="1200" step="1" value="60">
+        </div>
+        <div class="group">
+          <label for="source">source</label>
+          <select id="source" disabled><option value="-1">the whole tune</option></select>
+        </div>
+        <div class="group">
+          <label for="note">note, s</label>
+          <input type="number" id="note" min="0.5" max="30" step="0.5" value="4">
+        </div>
+        <div class="group vol">
+          <label for="vol">volume</label>
+          <input type="range" id="vol" min="0" max="100" value="70">
+        </div>
+      </div>
+
+      <canvas id="map" width="800" height="340" role="img" aria-label="The captured tune's three voices over time with the cursor, and below it a bar for each grain that sounds"></canvas>
+      <div class="stats" id="stats">&nbsp;</div>
+
+      <div class="presets">
+        <span class="check">presets:</span>
+        <button data-preset="amber">Amber haze</button>
+        <button data-preset="glass">Frozen glass</button>
+        <button data-preset="rain">Bit rain</button>
+        <button data-preset="orbit">Low orbit</button>
+        <button data-preset="single">Single grain</button>
+        <label class="check"><input type="checkbox" id="frozen"> freeze (f)</label>
+        <label class="check"><input type="checkbox" id="auto" checked> level follows overlap</label>
+        <label class="check"><input type="checkbox" id="keys"> notes from keys (k)</label>
+      </div>
+
+      <div class="piano" id="piano" hidden></div>
+
+      <div class="sliders">
+        <div>
+          <div class="row"><label for="scan">scan speed</label><input type="range" id="scan" min="0" max="2" step="0.01" value="0.25"><output for="scan"></output></div>
+          <div class="row"><label for="length">grain length</label><input type="range" id="length" min="5" max="1500" step="5" value="360"><output for="length"></output></div>
+          <div class="row"><label for="density">grains a second</label><input type="range" id="density" min="0.5" max="60" step="0.5" value="24"><output for="density"></output></div>
+          <div class="row"><label for="scatter">scatter</label><input type="range" id="scatter" min="0" max="2000" step="5" value="240"><output for="scatter"></output></div>
+          <div class="row"><label for="attack">attack</label><input type="range" id="attack" min="0" max="100" step="1" value="50"><output for="attack"></output></div>
+          <div class="row"><label for="jitter">jitter</label><input type="range" id="jitter" min="0" max="100" step="1" value="35"><output for="jitter"></output></div>
+          <div class="row"><label for="max">grains at once</label><input type="range" id="max" min="1" max="64" step="1" value="24"><output for="max"></output></div>
+        </div>
+        <div>
+          <div class="row"><label for="pitch">pitch</label><input type="range" id="pitch" min="-24" max="24" step="0.1" value="0"><output for="pitch"></output></div>
+          <div class="row"><label for="detune">detune</label><input type="range" id="detune" min="0" max="1200" step="1" value="24"><output for="detune"></output></div>
+          <div class="row"><label for="cutoff">cutoff</label><input type="range" id="cutoff" min="-36" max="36" step="0.5" value="0"><output for="cutoff"></output></div>
+          <div class="row"><label for="spread">stereo spread</label><input type="range" id="spread" min="0" max="1" step="0.01" value="0.7"><output for="spread"></output></div>
+          <div class="row"><label for="level">level</label><input type="range" id="level" min="0" max="1.5" step="0.01" value="0.8"><output for="level"></output></div>
+        </div>
+      </div>
+
+      <div class="status" id="status" role="status"></div>
+      <p class="hint">
+        Above is the capture as a piano roll of its three voices, with its waveform small
+        under it; below, a closer view round the cursor with a bar for each grain that sounds: where it
+        started and how far it has played, and under them the last seconds of what comes out. The roll moves with the cursor only when the cursor would leave it. Click or
+        drag in the roll to move the cursor, turn the wheel to zoom, double-click to go between all
+        of the capture and the close view. Space plays and stops. The source is the whole tune, or one of its instruments alone: one note of it,
+        held for most of "note, s" and let go, at the pitch the tune first plays it, and
+        cut where its sound ends: many instruments are over in a fraction of a second. With "notes from keys", grains start only while a note is
+        held, at the note's pitch from the marked key: on the two rows from Z and from Q
+        (over a tune a key is an interval and Q the tune's own pitch; over an instrument a key
+        is the note itself and Q middle C), on the keys drawn, or on a MIDI keyboard. A change
+        applies to the grains that start after it. "attack" is the share of a grain its
+        window takes to rise: 50 % is the even window, a few percent makes a note from
+        the keys start at once. "jitter" makes the gaps between grains uneven: at 0 they
+        come as a steady pulse, which is heard as a pitch of its own. The cutoff is only heard where the
+        tune routes a voice through the filter. Each grain is a chip of its own: watch
+        the audio thread's load when raising the grains at once.
+      </p>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="container">
+    undead-sid. Source on <a href="https://github.com/wistrand/undead-sid">GitHub</a>, Apache License 2.0.
+  </div>
+</footer>
+
+<script src="grains.js?v=20261227c"></script>
+</body>
+</html>

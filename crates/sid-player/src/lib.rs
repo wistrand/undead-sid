@@ -18,6 +18,7 @@
 //! tricks) return live values.
 
 pub mod bank;
+pub mod capture;
 pub mod extract;
 pub mod json;
 pub mod machine;

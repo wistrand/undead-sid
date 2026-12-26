@@ -54,6 +54,8 @@ use std::collections::VecDeque;
 const PHASES_PER_CYCLE: u64 = P / D;
 const _: () = assert!(N1 % 8 == 0 && T_NARROW % 8 == 0 && T_WIDE % 8 == 0 && T_WIDE <= T_NARROW);
 const _: () = assert!(PRE == 2 && D % PRE == 0 && P % D == 0);
+// A slot in the stage-2 history is found with a mask, not a division.
+const _: () = assert!(T_NARROW.is_power_of_two() && T_WIDE.is_power_of_two());
 
 /// Dot product in eight interleaved accumulators, combined pairwise in a fixed order.
 /// One accumulator would chain every add behind the previous one; eight independent
@@ -108,6 +110,7 @@ pub struct SidRunner {
     hist1: [f32; 2 * N1],       // stage 1: pair averages, slot = pair index % N1
     hist2: [f32; 2 * T_NARROW], // stage 2: intermediate samples, slot = index % taps
     queue: VecDeque<(u64, u8, u8)>, // (absolute cycle, addr, val), non-decreasing
+    next_event: u64,                // the cycle of the queue's first write, u64::MAX with none
     hiss: bool,                     // noise floor requested (re-applied after a restore)
     muted: u8,                      // voices left out of the mix (re-applied after a restore)
 }
@@ -137,6 +140,7 @@ impl SidRunner {
             hist1: [0.0; 2 * N1],
             hist2: [0.0; 2 * T_NARROW],
             queue: VecDeque::new(),
+            next_event: u64::MAX,
             hiss: false,
             muted: 0,
         };
@@ -225,10 +229,22 @@ impl SidRunner {
             let pos = self.queue.iter().position(|&(qc, _, _)| qc > c).unwrap();
             self.queue.insert(pos, (c, addr, val));
         }
+        self.next_event = self.queue.front().map_or(u64::MAX, |&(c, _, _)| c);
     }
 
     /// One chip cycle: apply due writes, clock.
+    #[inline(always)]
     fn tick_cycle(&mut self) {
+        if self.next_event <= self.cycle {
+            self.apply_due();
+        }
+        self.sid.clock();
+        self.cycle += 1;
+    }
+
+    /// Apply the queued writes that are due.
+    #[inline(never)]
+    fn apply_due(&mut self) {
         while let Some(&(c, addr, val)) = self.queue.front() {
             if c > self.cycle {
                 break;
@@ -236,8 +252,7 @@ impl SidRunner {
             self.sid.write(addr, val);
             self.queue.pop_front();
         }
-        self.sid.clock();
-        self.cycle += 1;
+        self.next_event = self.queue.front().map_or(u64::MAX, |&(c, _, _)| c);
     }
 
     /// Produce `out.len()` samples at the runner's sample rate, consuming queued events
@@ -281,7 +296,7 @@ impl SidRunner {
                         // pairs; the oldest sits at slot `pairs % N1`.
                         let o = (pairs % N1 as u64) as usize;
                         let v = dot8(&self.hist1[o..o + N1], &STAGE1);
-                        let m = ((self.cycle / D).wrapping_sub(1) % taps as u64) as usize;
+                        let m = ((self.cycle / D).wrapping_sub(1) & (taps as u64 - 1)) as usize;
                         self.hist2[m] = v;
                         self.hist2[m + taps] = v;
                     }
@@ -298,7 +313,7 @@ impl SidRunner {
             let p = p as usize;
             let (ra, rb): (&[f32], &[f32]) =
                 if wide { (&STAGE2_WIDE[p], &STAGE2_WIDE[p + 1]) } else { (&STAGE2_NARROW[p], &STAGE2_NARROW[p + 1]) };
-            let o = (i % taps as u64) as usize;
+            let o = (i & (taps as u64 - 1)) as usize;
             let w = &self.hist2[o..o + taps];
             let (ya, yb) = (dot8(w, ra), dot8(w, rb));
             let y = ya + (yb - ya) * (ur as f32 * inv_sr);
@@ -311,6 +326,17 @@ impl SidRunner {
             *slot = y;
             self.sample += 1;
         }
+    }
+
+    /// Forget the sound so far: the resampler's histories as a new runner has them. The
+    /// chip, the cycle and the queued writes stay. After a [Self::restore] of a snapshot
+    /// taken at cycle zero the runner is then as a new one, without an allocation: for
+    /// a pooled runner that has to start where there is no room for
+    /// [resync_settle_samples].
+    pub fn clear_history(&mut self) {
+        self.pre = 0.0;
+        self.hist1 = [0.0; 2 * N1];
+        self.hist2 = [0.0; 2 * T_NARROW];
     }
 
     /// Clock (and consume events) up to an absolute cycle WITHOUT producing samples: a
@@ -353,6 +379,7 @@ impl SidRunner {
         self.sample = samples_by_clock / self.clock;
         self.realign();
         self.queue.clear();
+        self.next_event = u64::MAX;
         Ok(())
     }
 }

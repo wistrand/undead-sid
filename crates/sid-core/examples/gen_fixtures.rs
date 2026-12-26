@@ -169,16 +169,58 @@ fn filter_sweep() -> (String, Vec<RegWrite>) {
     ("low-pass cutoff sweep over a held saw, resonance up for the second half".into(), b.w)
 }
 
+fn grain_source() -> (String, Vec<RegWrite>) {
+    // For the one-grain parity test (agent_docs/plan-granular-sid.md): what a grain cut
+    // from anywhere has to carry over from before it. A sustained pulse with its width
+    // moving, a saw under a cutoff sweep, noise hits, then the release of both notes.
+    // Writes fall inside frames as well as on them.
+    let mut b = B::new();
+    b.f(0, 0x18, 0x1F); // low-pass, volume max
+    b.f(0, 0x17, 0x42); // resonance 4, voice 2 through the filter
+    // Voice 1: the pulse, held, with a long release.
+    b.freq(0, 0, C4);
+    b.f(0, 0x02, 0x00);
+    b.f(0, 0x03, 0x08);
+    b.f(0, 0x05, 0x00);
+    b.f(0, 0x06, 0xF9);
+    b.f(0, 0x04, 0x41);
+    for frame in 1..100u64 {
+        b.at(frame * PAL_FRAME_CYCLES + 333, 0x03, 4 + (frame % 9) as u8);
+    }
+    // Voice 2: the saw, an octave down, the cutoff rising under it.
+    b.freq(10, 1, C4 / 2);
+    b.f(10, 0x0C, 0x22);
+    b.f(10, 0x0D, 0xA8);
+    b.f(10, 0x0B, 0x21);
+    for frame in 0..100u64 {
+        b.at(frame * PAL_FRAME_CYCLES + 777, 0x16, 0x10 + frame as u8);
+    }
+    // Voice 3: three noise hits.
+    b.f(40, 0x0E, 0x00);
+    b.f(40, 0x0F, 0x40);
+    b.f(40, 0x13, 0x05);
+    b.f(40, 0x14, 0x00);
+    for hit in [40, 50, 60] {
+        b.f(hit, 0x12, 0x81);
+        b.f(hit + 4, 0x12, 0x80);
+    }
+    // Both notes let go: the tail is their release.
+    b.f(100, 0x04, 0x40);
+    b.f(100, 0x0B, 0x20);
+    ("a held pulse with a moving width, a saw under a cutoff sweep, noise hits, a release tail; for the one-grain parity test".into(), b.w)
+}
+
 fn main() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     std::fs::create_dir_all(&dir).unwrap();
-    let fixtures: [(&str, fn() -> (String, Vec<RegWrite>)); 6] = [
+    let fixtures: [(&str, fn() -> (String, Vec<RegWrite>)); 7] = [
         ("scale", scale),
         ("arpeggio", arpeggio),
         ("gate-torture", gate_torture),
         ("sync", sync_sweep),
         ("ring", ring_bells),
         ("filter", filter_sweep),
+        ("grain", grain_source),
     ];
     for (name, gen) in fixtures {
         let (desc, mut writes) = gen();

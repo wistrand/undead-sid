@@ -57,6 +57,8 @@ All in `crates/`.
 | `mos6502`        | NMOS 6502 CPU core                                                |
 | `sid-player`     | PSID/RSID hosts, patch extraction, `sid2wav`, `sidterm`           |
 | `sid-instrument` | a playable instrument: notes in, samples out, knobs or a program  |
+| `sid-grains`     | experimental granular engine: each grain a whole chip of a tune   |
+| `sid-grains-web` | its WebAssembly build, behind the site's grain lab page           |
 | `sid-web`        | the WebAssembly build behind the `docs/` site                     |
 | `specmetric`     | spectral distance metric used to compare renders with recordings  |
 

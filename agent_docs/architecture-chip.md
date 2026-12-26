@@ -2,7 +2,8 @@
 
 `crates/sid-core/`: the MOS 6581/8580, clocked per chip cycle, driven by cycle-stamped
 register writes. Read "Chip model: settled facts" below before changing any chip
-parameter. How each fact was reached is in
+parameter, and "The cycle's cost" before changing `Sid::clock` or anything it calls.
+How each fact was reached is in
 [findings-measurements.md](findings-measurements.md); how to measure a change is in
 [architecture-validation.md](architecture-validation.md).
 
@@ -56,6 +57,50 @@ For displays and for muting a voice, none of it on the chip, in the snapshot or 
 - `FilterParams::response`: the filter's gain at a frequency, to draw its curve. It leaves
   out `input_a2` and `fc_mod`, so it holds for a quiet signal. Never call it in the sample
   path: it uses libm.
+
+## The cycle's cost
+
+`Sid::clock` runs a million times a second for each chip, and `SidRunner::process`
+calls it. Read this before changing either, or anything they call. What the cycle
+leaves out, and the rule that keeps each shortcut exact:
+
+| Shortcut                                  | Where                                                             | The rule                                                                                               |
+|-------------------------------------------|-------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------|
+| envelopes clocked only when one is due    | `Sid::env_lag`, `env_due`; `Envelope::cycles_to_event`, `advance` | always `flush_envelopes` before an envelope's registers or counters change, `retime_envelopes` after   |
+| the mix's terms worked out at the write   | `Sid::derive_mix`                                                 | always call it after `$17`, `$18`, the muted voices or a DC level change                               |
+| the noise output kept beside its register | `Oscillator::noise`                                               | always set it where `lfsr` is written                                                                  |
+| test bit and hard sync looked at when set | `Oscillator::tick_all`                                            | the short path is the long one with no test bit and no sync; one joint test for the three noise clocks |
+| one waveform alone read straight off      | `Oscillator::update_output_from`                                  | `combined` holds the rule for any selection; the single ones must read as it does                      |
+| the cycle of the next queued write        | `SidRunner::next_event`                                           | always set it where the queue changes                                                                  |
+| no calls in the cycle                     | `#[inline(always)]` down from `SidRunner::tick_cycle`             | a new function on the path gets it too                                                                 |
+
+- An envelope's value is never late: a step is taken in the cycle it falls in. Its
+  counters are late by `env_lag` cycles between steps, so never read them from
+  `Sid::env` directly: `Sid::caught_up` gives an envelope with the cycles it is owed,
+  as `envelope_rate_counter` and the snapshot use.
+- A settled envelope (holding at its sustain level, or at zero) is left for
+  `SETTLED_STRIDE` cycles at a time; `Envelope::advance` then runs its counters
+  through the matches it missed. A snapshot or a restore costs a little more for it.
+- None of it is in the snapshot or the `ev_*` ABI: every such field is derived, and
+  `Sid::load` works them out again.
+- Always check a change here with `core_probe golden` before and after (the text must
+  be the same) and the tests that hold each rule: `the_envelopes_are_never_late`,
+  `the_value_holds_for_the_cycles_the_envelope_says_it_can_be_left`,
+  `advancing_is_clocking_that_many_times`,
+  `one_waveform_alone_reads_as_the_rule_for_any_selection_does`,
+  `the_noise_output_is_kept_with_the_register`,
+  `the_three_count_alike_with_and_without_the_rare_bits_looked_at`.
+- The cycle is bound by the number of instructions in it, not by a chain of slow
+  ones: a dozen more instructions show as a few percent. The figures, and what was
+  tried and did not pay, are in "The core's cost for each cycle" in
+  [findings-measurements.md](findings-measurements.md).
+- Never replace `/ FULL_SCALE` in the mix with a multiplication: the constant is not a
+  power of two, so the samples would change, and the division is not what the cycle
+  waits for.
+- Open: a voice whose envelope stands at zero still runs its oscillator in every cycle
+  (inferred as the next gain, and not a small change: sync, ring modulation and OSC3
+  all read it). The wasm build has no SIMD, so its stage-2 sums are scalar; `simd128`
+  would be a decision about which hosts can load the module.
 
 ## The chip core, by subcomponent
 

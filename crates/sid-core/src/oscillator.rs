@@ -36,13 +36,19 @@ pub struct Oscillator {
     pub(crate) freq: u16,
     pub(crate) pw: u16, // 12-bit pulse width
     pub(crate) ctrl: u8,
-    pub(crate) lfsr: u32, // 23-bit noise shift register
-    wave_out: u16,        // latest 12-bit waveform DAC input
+    lfsr: u32,     // 23-bit noise shift register
+    wave_out: u16, // latest 12-bit waveform DAC input
+    // [noise_out] of `lfsr`, kept with it: the noise waveform is then one read a cycle
+    // where it was eight shifts. Derived, never serialized. Every write of `lfsr` sets it.
+    noise: u16,
 }
+
+/// What the noise waveform reads while the test bit holds the register at its seed.
+const NOISE_OF_SEED: u16 = noise_out(LFSR_SEED);
 
 impl Oscillator {
     pub fn new() -> Self {
-        Self { acc: 0, prev_acc: 0, freq: 0, pw: 0, ctrl: 0, lfsr: LFSR_SEED, wave_out: 0 }
+        Self { acc: 0, prev_acc: 0, freq: 0, pw: 0, ctrl: 0, lfsr: LFSR_SEED, wave_out: 0, noise: NOISE_OF_SEED }
     }
 
     pub(crate) fn set_ctrl(&mut self, v: u8) {
@@ -62,21 +68,35 @@ impl Oscillator {
     }
 
     /// One cycle of the three accumulators and noise registers, hard sync included.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn tick_all(osc: &mut [Oscillator; 3]) {
-        for o in osc.iter_mut() {
-            o.tick();
-        }
-        // Hard sync: edges are evaluated on the post-add values, before any resets are
-        // applied (a same-cycle chain of syncs is a die corner not modeled in phase 0).
-        let rose = [osc[0].msb_rose(), osc[1].msb_rose(), osc[2].msb_rose()];
-        for i in 0..3 {
-            if osc[i].sync_enabled() && rose[SYNC_SRC[i]] {
-                osc[i].sync_reset();
+        if (osc[0].ctrl | osc[1].ctrl | osc[2].ctrl) & (CTRL_TEST | CTRL_SYNC) == 0 {
+            // No voice holds its test bit or is synced, as in most cycles of most tunes:
+            // the three accumulators only count.
+            for o in osc.iter_mut() {
+                o.prev_acc = o.acc;
+                o.acc = (o.acc + o.freq as u32) & ACC_MASK;
+            }
+        } else {
+            for o in osc.iter_mut() {
+                o.tick();
+            }
+            // Hard sync: edges are evaluated on the post-add values, before any resets are
+            // applied (a same-cycle chain of syncs is a die corner not modeled in phase 0).
+            let rose = [osc[0].msb_rose(), osc[1].msb_rose(), osc[2].msb_rose()];
+            for i in 0..3 {
+                if osc[i].sync_enabled() && rose[SYNC_SRC[i]] {
+                    osc[i].sync_reset();
+                }
             }
         }
-        for o in osc.iter_mut() {
-            o.tick_noise();
+        // The noise registers: bit 19 of an accumulator rises once in 2^20 counts, so one
+        // test for the three of them stands before the three.
+        let rose19 = (osc[0].acc & !osc[0].prev_acc) | (osc[1].acc & !osc[1].prev_acc) | (osc[2].acc & !osc[2].prev_acc);
+        if rose19 & BIT19 != 0 {
+            for o in osc.iter_mut() {
+                o.tick_noise();
+            }
         }
     }
 
@@ -98,6 +118,7 @@ impl Oscillator {
         if self.test() {
             self.acc = 0;
             self.lfsr = LFSR_SEED;
+            self.noise = NOISE_OF_SEED;
             return;
         }
         let to = self.acc as u64 + self.freq as u64 * cycles;
@@ -107,6 +128,7 @@ impl Oscillator {
             for _ in rises(self.acc as u64)..rises(to) {
                 self.lfsr = lfsr_step(self.lfsr);
             }
+            self.noise = noise_out(self.lfsr);
         }
         self.acc = (to & ACC_MASK as u64) as u32;
     }
@@ -124,26 +146,31 @@ impl Oscillator {
         }
     }
 
+    #[inline(always)]
     pub(crate) fn test(&self) -> bool {
         self.ctrl & CTRL_TEST != 0
     }
 
+    #[inline(always)]
     pub(crate) fn sync_enabled(&self) -> bool {
         self.ctrl & CTRL_SYNC != 0
     }
 
     /// Current accumulator MSB (bit 23): the hard-sync and ring-mod source signal.
+    #[inline(always)]
     pub(crate) fn msb(&self) -> bool {
         self.acc & BIT23 != 0
     }
 
     /// MSB rose on this cycle's accumulator update (evaluated post-add, pre-sync-reset).
+    #[inline(always)]
     pub(crate) fn msb_rose(&self) -> bool {
         self.prev_acc & BIT23 == 0 && self.acc & BIT23 != 0
     }
 
     /// Phase-accumulator update for one chip cycle. Sync resets and noise clocking are
     /// applied by the chip afterwards because they depend on the other voices' new state.
+    #[inline(always)]
     pub(crate) fn tick(&mut self) {
         self.prev_acc = self.acc;
         if self.test() {
@@ -151,36 +178,58 @@ impl Oscillator {
             // reseeded instantly; the die fills it gradually while test is held.
             self.acc = 0;
             self.lfsr = LFSR_SEED;
+            self.noise = NOISE_OF_SEED;
         } else {
             self.acc = (self.acc + self.freq as u32) & ACC_MASK;
         }
     }
 
     /// Hard-sync reset, applied when this voice's sync source MSB rose this cycle.
+    #[inline(always)]
     pub(crate) fn sync_reset(&mut self) {
         self.acc = 0;
     }
 
     /// Clock the noise LFSR if accumulator bit 19 rose this cycle (post sync resets: a
     /// reset that clears bit 19 suppresses the edge).
+    #[inline(always)]
     pub(crate) fn tick_noise(&mut self) {
         if self.acc & BIT19 != 0 && self.prev_acc & BIT19 == 0 {
             self.lfsr = lfsr_step(self.lfsr);
+            self.noise = noise_out(self.lfsr);
         }
     }
 
     /// Recompute the 12-bit waveform output. `ring_msb` is the ring-mod source's MSB.
     pub(crate) fn update_output(&mut self, ring_msb: bool) {
-        if self.ctrl & 0xF0 == 0 {
+        self.update_output_from(if ring_msb { BIT23 } else { 0 });
+    }
+
+    /// [Oscillator::update_output], given the ring-mod source's accumulator. One waveform
+    /// alone, which is nearly every cycle of every tune, is read straight off: ANDed with
+    /// the all-ones start of the general rule it is itself, and that rule's pull-down
+    /// applies to combinations only.
+    #[inline(always)]
+    pub(crate) fn update_output_from(&mut self, ring_acc: u32) {
+        self.wave_out = match self.ctrl >> 4 {
             // No waveform selected: the DAC input floats and DECAYS toward zero.
             // Modeled as an exponential with tau ~1 ms (integer-only: keeps the
             // native/wasm bit-equality law), the 8580's ballpark. Tau was swept 1-33 ms
             // against SOASC with NO measurable effect (wave-0 sections ride under a
             // closed gate in the probe tunes), so the value is taste, not fit.
             // PROVISIONAL for the 6581, whose float decays over seconds.
-            self.wave_out -= (self.wave_out >> 10).max(u16::from(self.wave_out > 0));
-            return;
-        }
+            0 => self.wave_out - (self.wave_out >> 10).max(u16::from(self.wave_out > 0)),
+            1 => self.triangle_from(ring_acc),
+            2 => self.saw(),
+            4 => self.pulse(),
+            8 => self.noise,
+            _ => self.combined(ring_acc & BIT23 != 0),
+        };
+    }
+
+    /// Two or more waveforms selected at once.
+    #[inline(never)]
+    fn combined(&self, ring_msb: bool) -> u16 {
         let mut out = 0xFFFu16;
         if self.ctrl & CTRL_TRI != 0 {
             out &= self.triangle(ring_msb);
@@ -208,9 +257,10 @@ impl Oscillator {
             out &= (out >> 1) | 0x800;
             out &= (out >> 1) | 0x800;
         }
-        self.wave_out = out;
+        out
     }
 
+    #[inline(always)]
     pub(crate) fn output(&self) -> u16 {
         self.wave_out
     }
@@ -219,9 +269,19 @@ impl Oscillator {
     /// resolution, peak 0xFFE), folded by the MSB. Ring mod XORs the source MSB into
     /// the fold control.
     fn triangle(&self, ring_msb: bool) -> u16 {
-        let msb = (self.acc & BIT23 != 0) ^ (self.ctrl & CTRL_RING != 0 && ring_msb);
-        let v = if msb { !self.acc & ACC_MASK } else { self.acc };
-        (((v >> 12) & 0x7FF) << 1) as u16
+        self.triangle_from(if ring_msb { BIT23 } else { 0 })
+    }
+
+    /// [Oscillator::triangle], given the ring-mod source's accumulator. The fold control
+    /// is bit 23 of the accumulator, XORed with the source's when the ring bit is set
+    /// (that bit, shifted to bit 23, is the mask); spread over the word it inverts the
+    /// accumulator or leaves it.
+    #[inline(always)]
+    fn triangle_from(&self, ring_acc: u32) -> u16 {
+        const _: () = assert!((CTRL_RING as u32) << 21 == BIT23);
+        let fold = self.acc ^ (ring_acc & ((self.ctrl & CTRL_RING) as u32) << 21);
+        let flip = (((fold << 8) as i32) >> 31) as u32;
+        (((self.acc ^ flip) >> 11) & 0xFFE) as u16
     }
 
     /// Sawtooth: accumulator top 12 bits.
@@ -244,7 +304,7 @@ impl Oscillator {
     }
 
     fn noise(&self) -> u16 {
-        noise_out(self.lfsr)
+        self.noise
     }
 
     /// Fixed-layout state serialization (little-endian), for the runner snapshot.
@@ -265,6 +325,7 @@ impl Oscillator {
         self.pw = r.u16()? & 0xFFF;
         self.ctrl = r.u8()?;
         self.lfsr = r.u32()? & 0x7F_FFFF;
+        self.noise = noise_out(self.lfsr);
         self.wave_out = r.u16()? & 0xFFF;
         Some(())
     }
@@ -279,7 +340,7 @@ pub(crate) fn lfsr_step(lfsr: u32) -> u32 {
 
 /// Noise output: waveform bits 11..4 come from LFSR bits 20,18,14,11,9,5,2,0 (the
 /// published die mapping); bits 3..0 are zero.
-pub(crate) fn noise_out(lfsr: u32) -> u16 {
+pub(crate) const fn noise_out(lfsr: u32) -> u16 {
     ((((lfsr >> 20) & 1) << 11)
         | (((lfsr >> 18) & 1) << 10)
         | (((lfsr >> 14) & 1) << 9)
@@ -364,6 +425,7 @@ mod tests {
         }
         assert_ne!(o.acc, 0);
         o.lfsr = 0x1234;
+        o.noise = noise_out(o.lfsr);
         o.set_ctrl(CTRL_TEST | CTRL_SAW);
         o.tick();
         assert_eq!(o.acc, 0);
@@ -452,5 +514,92 @@ mod tests {
             o.update_output(false);
         }
         assert_eq!(o.output(), 0, "floating DAC must decay to silence");
+    }
+
+    /// A seeded xorshift32, for the tests that walk many states.
+    fn next(seed: &mut u32) -> u32 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 17;
+        *seed ^= *seed << 5;
+        *seed
+    }
+
+    fn any(seed: &mut u32) -> Oscillator {
+        let mut o = Oscillator::new();
+        o.acc = next(seed) & ACC_MASK;
+        o.prev_acc = next(seed) & ACC_MASK;
+        o.freq = next(seed) as u16;
+        // A pulse width near the accumulator's top bits half the time: the comparator's edge.
+        o.pw = if next(seed) & 1 == 0 { next(seed) as u16 & 0xFFF } else { ((o.acc >> 12) as u16).wrapping_add((next(seed) % 3) as u16).wrapping_sub(1) & 0xFFF };
+        o.lfsr = next(seed) & 0x7F_FFFF;
+        o.noise = noise_out(o.lfsr);
+        o.wave_out = next(seed) as u16 & 0xFFF;
+        o
+    }
+
+    #[test]
+    fn one_waveform_alone_reads_as_the_rule_for_any_selection_does() {
+        // The triangle as its doc comment has it, spelled out apart from the code.
+        let folded = |o: &Oscillator, ring_msb: bool| {
+            let msb = (o.acc & BIT23 != 0) ^ (o.ctrl & CTRL_RING != 0 && ring_msb);
+            let v = if msb { !o.acc & ACC_MASK } else { o.acc };
+            (((v >> 12) & 0x7FF) << 1) as u16
+        };
+        let mut seed = 0x5EED_0001;
+        for _ in 0..200_000 {
+            let mut o = any(&mut seed);
+            let ring_acc = next(&mut seed) & ACC_MASK;
+            let ring_msb = ring_acc & BIT23 != 0;
+            let flags = next(&mut seed) as u8 & 0x0F;
+            for sel in [CTRL_TRI, CTRL_SAW, CTRL_PULSE, CTRL_NOISE] {
+                o.ctrl = sel | flags;
+                assert_eq!(o.triangle(ring_msb), folded(&o, ring_msb));
+                o.update_output_from(ring_acc);
+                assert_eq!(o.wave_out, o.combined(ring_msb), "ctrl {:#04x}", o.ctrl);
+            }
+        }
+    }
+
+    #[test]
+    fn the_noise_output_is_kept_with_the_register() {
+        let mut seed = 0x5EED_0002;
+        let mut o = any(&mut seed);
+        for _ in 0..200_000 {
+            match next(&mut seed) % 64 {
+                0 => o.set_ctrl(next(&mut seed) as u8),
+                1 => o.freq = next(&mut seed) as u16,
+                2 => o.advance((next(&mut seed) % 5_000) as u64, next(&mut seed) & 1 != 0),
+                _ => {
+                    o.tick();
+                    o.tick_noise();
+                }
+            }
+            assert_eq!(o.noise, noise_out(o.lfsr));
+        }
+    }
+
+    #[test]
+    fn the_three_count_alike_with_and_without_the_rare_bits_looked_at() {
+        // tick_all leaves out the test bit and hard sync when no voice has either set.
+        let mut seed = 0x5EED_0003;
+        for round in 0..200_000 {
+            let mut osc = [any(&mut seed), any(&mut seed), any(&mut seed)];
+            for o in &mut osc {
+                o.ctrl = next(&mut seed) as u8 & !(CTRL_TEST | CTRL_SYNC);
+                if round % 4 == 0 {
+                    // About to raise bit 19: the noise register's clock.
+                    o.acc = (o.acc & !0xF_FFFF) | (BIT19 - 1 - next(&mut seed) % 0x1_0000);
+                }
+            }
+            let mut each = osc.clone();
+            for o in &mut each {
+                o.tick();
+                o.tick_noise();
+            }
+            Oscillator::tick_all(&mut osc);
+            for (a, b) in osc.iter().zip(&each) {
+                assert_eq!((a.acc, a.prev_acc, a.lfsr, a.noise), (b.acc, b.prev_acc, b.lfsr, b.noise));
+            }
+        }
     }
 }

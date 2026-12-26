@@ -38,6 +38,10 @@ pub const fn rate_period(rate: u8) -> u16 {
 /// Where the rate counter wraps: 15 bits.
 pub const RATE_COUNTER_WRAP: u16 = 0x8000;
 
+/// How long a settled envelope is left unclocked at the least ([Envelope::cycles_to_event]).
+/// It bounds the matches one [Envelope::advance] then has to run at the fastest rate.
+const SETTLED_STRIDE: u32 = 1024;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
     Attack,
@@ -95,6 +99,7 @@ impl Envelope {
     }
 
     /// Current 8-bit envelope value (the ENV3 readback for voice 3).
+    #[inline(always)]
     pub fn value(&self) -> u8 {
         self.env
     }
@@ -114,6 +119,40 @@ impl Envelope {
         self.rate_counter = phase & 0x7FFF;
     }
 
+    /// The rate counter's period in the envelope's present state.
+    #[inline(always)]
+    fn period(&self) -> u16 {
+        let nibble = match self.state {
+            State::Attack => self.attack,
+            State::DecaySustain => self.decay,
+            State::Release => self.release,
+        };
+        RATE_PERIODS[nibble as usize]
+    }
+
+    /// Whether nothing a match of the rate counter does can be seen until a register is
+    /// written: the envelope holds at its sustain level, or has reached zero. Its
+    /// counters still run, and [Envelope::advance] runs them.
+    fn settled(&self) -> bool {
+        match self.state {
+            State::Attack => false,
+            State::DecaySustain => self.env == 0 || self.env == self.sustain_level(),
+            State::Release => self.env == 0,
+        }
+    }
+
+    /// The most cycles the envelope may be left unclocked without its value being late:
+    /// to the rate counter's next match, at least 1, or [SETTLED_STRIDE] and more while
+    /// it is settled. The caller makes up for them with [Envelope::advance].
+    pub(crate) fn cycles_to_event(&self) -> u32 {
+        let to_match = (self.period().wrapping_sub(self.rate_counter + 1) & 0x7FFF) as u32 + 1;
+        if self.settled() {
+            to_match.max(SETTLED_STRIDE)
+        } else {
+            to_match
+        }
+    }
+
     /// Sustain hold level: the 4-bit register replicated into both nibbles.
     fn sustain_level(&self) -> u8 {
         self.sustain * 0x11
@@ -124,6 +163,7 @@ impl Envelope {
     /// bit drains the envelope stood here from 2026-07-13 to 2026-12-19; the recordings
     /// score the same or better without it on every tune that holds the bit (see "The
     /// test bit and the envelope" in agent_docs/findings-measurements.md).
+    #[inline(always)]
     pub(crate) fn clock(&mut self) {
         self.rate_counter = (self.rate_counter + 1) & 0x7FFF;
         let nibble = match self.state {
@@ -410,5 +450,67 @@ mod tests {
         e.set_gate(false);
         run(&mut e, 60_000);
         assert!(e.value() < mid, "release must fall from the interrupted attack");
+    }
+
+    /// A seeded xorshift32, for the tests that walk many states.
+    fn next(seed: &mut u32) -> u32 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 17;
+        *seed ^= *seed << 5;
+        *seed
+    }
+
+    /// A register write of any kind, or none.
+    fn stir(e: &mut Envelope, seed: &mut u32) {
+        let val = next(seed) as u8;
+        match next(seed) % 4 {
+            0 => e.set_gate(val & 1 != 0),
+            1 => e.set_ad(val),
+            2 => e.set_sr(val),
+            _ => {}
+        }
+    }
+
+    fn state(e: &Envelope) -> Vec<u8> {
+        let mut out = Vec::new();
+        e.save(&mut out);
+        out
+    }
+
+    #[test]
+    fn advancing_is_clocking_that_many_times() {
+        let mut seed = 0x1234_5678;
+        let mut e = Envelope::new();
+        for _ in 0..4_000 {
+            stir(&mut e, &mut seed);
+            let cycles = match next(&mut seed) % 4 {
+                0 => next(&mut seed) % 3,
+                1 => next(&mut seed) % 40,
+                2 => next(&mut seed) % 3_000,
+                _ => next(&mut seed) % 70_000,
+            } as u64;
+            let mut skipped = e.clone();
+            skipped.advance(cycles);
+            run(&mut e, cycles);
+            assert_eq!(state(&skipped), state(&e), "{cycles} cycles");
+        }
+    }
+
+    #[test]
+    fn the_value_holds_for_the_cycles_the_envelope_says_it_can_be_left() {
+        // The chip clocks its envelopes only when one of them is due (chip.rs, Sid::clock).
+        let mut seed = 0x0BAD_5EED;
+        let mut e = Envelope::new();
+        for _ in 0..3_000 {
+            stir(&mut e, &mut seed);
+            let due = e.cycles_to_event();
+            assert!(due >= 1);
+            let mut left = e.clone();
+            for cycle in 1..due {
+                left.clock();
+                assert_eq!(left.value(), e.value(), "cycle {cycle} of {due}");
+            }
+            run(&mut e, (next(&mut seed) % 20_000) as u64);
+        }
     }
 }
