@@ -465,6 +465,12 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
   bypassed grain runs no filter of its own. One run each; the figures move by a
   point or so between runs. Open: the arpeggio thresholds
   against real tunes; which of them the plugin takes.
+- A position for each note, `Engine::note_position` (2026-12-27, asked for from
+  the plugin's side): where a held note's grains start, in capture samples from
+  the cursor, so that two notes read two places or a new note starts elsewhere
+  while another plays its tail. A call of its own, kept when a note is held again
+  in place, zero for a new note, clamped into the capture as a scattered start is.
+  In the engine only: the lab page and `gr_*` do not use it.
 - Whether a grain needs an output path of its own: asked 2026-12-27, the user left
   it open.
 - The user stopped the granular work here on 2026-12-27; the plugin's front end is

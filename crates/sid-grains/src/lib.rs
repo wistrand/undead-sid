@@ -537,6 +537,8 @@ struct Note {
     /// `cents` is the note itself, from MIDI note 0 ([Engine::note_on_at]).
     absolute: bool,
     level: f32,
+    /// Where its grains start, in capture samples from the cursor ([Engine::note_position]).
+    offset: i64,
     /// As [Engine::due] and [Engine::next], for this note's grains.
     due: u64,
     next: u64,
@@ -818,7 +820,7 @@ impl Engine {
         };
         let bus = Filter::with_clock(params, rate.saturating_mul(OVERSAMPLE));
         let bus = [bus.clone(), bus];
-        Engine { capture, rate, settings: Settings::default(), slots, limit, window: window_table(), tuning: Tuning::new(), cursor: 0, due, next: due, gap_seed: (seed ^ 0x9E37_79B9).max(1), change_seed: (seed ^ 0x7F4A_7C15).max(1), bus, gated: false, notes: [Note { held: false, id: 0, cents: 0, absolute: false, level: 0.0, due: 0, next: 0 }; NOTES], seed: seed.max(1), started: 0, dropped: 0 }
+        Engine { capture, rate, settings: Settings::default(), slots, limit, window: window_table(), tuning: Tuning::new(), cursor: 0, due, next: due, gap_seed: (seed ^ 0x9E37_79B9).max(1), change_seed: (seed ^ 0x7F4A_7C15).max(1), bus, gated: false, notes: [Note { held: false, id: 0, cents: 0, absolute: false, level: 0.0, offset: 0, due: 0, next: 0 }; NOTES], seed: seed.max(1), started: 0, dropped: 0 }
     }
 
     pub fn capture(&self) -> &Capture {
@@ -877,8 +879,22 @@ impl Engine {
         let at = self.notes.iter().position(|n| n.held && n.id == id).or_else(|| self.notes.iter().position(|n| !n.held));
         if let Some(at) = at {
             let even = (self.rate as u64) << 16;
-            let (due, next) = if self.notes[at].held { (self.notes[at].due, self.notes[at].next) } else { (even, even) };
-            self.notes[at] = Note { held: true, id, cents, absolute, level: level.max(0.0), due, next };
+            // Held again in place it keeps its stream and its position; a new note has neither.
+            let (due, next, offset) = if self.notes[at].held { (self.notes[at].due, self.notes[at].next, self.notes[at].offset) } else { (even, even, 0) };
+            self.notes[at] = Note { held: true, id, cents, absolute, level: level.max(0.0), offset, due, next };
+        }
+    }
+
+    /// Where the grains of the held note `id` start: `offset` capture samples from
+    /// the cursor, either way, with the scatter round that. Zero, which a note has
+    /// when it is first held, is the cursor itself. For the grains that start from
+    /// now on, like the settings; pitch and level are not touched, so it can be
+    /// called as often as a position moves. A start is kept inside the capture as a
+    /// scattered one is: held at its first or last sample, never wrapped. Nothing for
+    /// an id that is not held, and nothing is heard of it without [Engine::set_gated].
+    pub fn note_position(&mut self, id: u32, offset: i64) {
+        for n in self.notes.iter_mut().filter(|n| n.held && n.id == id) {
+            n.offset = offset;
         }
     }
 
@@ -951,9 +967,9 @@ impl Engine {
 
     /// Start the grain that is due now, in the first chip that is free: `cents` from
     /// the settings' pitch (with `absolute`, from MIDI note 0: [Engine::note_on_at]),
-    /// at `level` times their level. Returns what `due` has to reach for the grain
-    /// after it.
-    fn start_grain(&mut self, cents: i32, absolute: bool, level: f32) -> u64 {
+    /// at `level` times their level, `offset` samples from the cursor. Returns what
+    /// `due` has to reach for the grain after it.
+    fn start_grain(&mut self, cents: i32, absolute: bool, level: f32, offset: i64) -> u64 {
         // One draw for the gap for each grain that was due, started or not.
         self.gap_seed ^= self.gap_seed << 13;
         self.gap_seed ^= self.gap_seed >> 17;
@@ -983,7 +999,7 @@ impl Engine {
             self.dropped += 1;
             return next;
         };
-        let start = ((self.cursor >> 16) as i64 + scatter).clamp(0, total as i64 - 1) as u64;
+        let start = ((self.cursor >> 16) as i64).saturating_add(offset).saturating_add(scatter).clamp(0, total as i64 - 1) as u64;
         let start = if s.seek_sound { self.capture.sounding_from(start, s.scatter as u64, total) } else { start };
         // At the end of the capture a grain is shorter, and windowed over what it has.
         let length = (s.length.max(1) as u64).min(total - start) as u32;
@@ -1029,12 +1045,13 @@ impl Engine {
                 // The notes in the order of their places: one order, one output.
                 if let Some(at) = self.notes.iter().position(|n| n.held && n.due >= n.next) {
                     self.notes[at].due -= self.notes[at].next;
-                    self.notes[at].next = self.start_grain(self.notes[at].cents, self.notes[at].absolute, self.notes[at].level);
+                    let note = self.notes[at];
+                    self.notes[at].next = self.start_grain(note.cents, note.absolute, note.level, note.offset);
                     continue;
                 }
             } else if self.due >= self.next {
                 self.due -= self.next;
-                self.next = self.start_grain(0, false, 1.0);
+                self.next = self.start_grain(0, false, 1.0, 0);
                 continue;
             }
             // Up to the sample the next grain is due on, and no more than a chunk.

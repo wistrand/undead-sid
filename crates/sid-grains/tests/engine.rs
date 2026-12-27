@@ -596,3 +596,46 @@ fn a_note_played_by_its_pitch_is_that_pitch_whatever_the_tune_plays() {
     render(&mut engine, 2_000, 128);
     assert!(engine.grains().all(|g| g.pitch == 2 * ONE && g.muted == 0));
 }
+
+#[test]
+fn a_held_note_has_a_position_of_its_own_from_the_cursor() {
+    let mut engine = Engine::new(capture(), RATE, 16, 3);
+    engine.set_settings(Settings { frozen: true, length: 3_000, density: 40 * ONE, scatter: 0, ..Settings::default() });
+    engine.seek(50_000);
+    // The starts of the grains that sound, after the old ones have played out.
+    let starts = |engine: &mut Engine| {
+        render(engine, 6_000, 128);
+        engine.grains().map(|g| g.start).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+    };
+    // Without the gate there are no notes: the cursor, whatever is asked.
+    engine.note_on(1, 0, 1.0);
+    engine.note_position(1, 9_000);
+    assert_eq!(starts(&mut engine), [50_000]);
+    engine.note_off(1);
+    engine.set_gated(true);
+    // Two notes read two places; one never placed is on the cursor.
+    engine.note_on(1, 0, 1.0);
+    engine.note_on(2, 700, 1.0);
+    engine.note_on(3, 1200, 1.0);
+    engine.note_position(1, -20_000);
+    engine.note_position(2, 12_345);
+    assert_eq!(starts(&mut engine), [30_000, 50_000, 62_345]);
+    // Held again in place a note keeps its position; let go and held anew it has none.
+    engine.note_on(1, 300, 0.5);
+    engine.note_off(2);
+    engine.note_on(2, 700, 1.0);
+    assert_eq!(starts(&mut engine), [30_000, 50_000]);
+    // Kept inside the capture, as a scattered start is; a note not held takes none.
+    // At the far end a grain is the last sample alone, over before it is seen.
+    engine.note_position(1, i64::MIN);
+    engine.note_position(2, i64::MAX);
+    engine.note_position(77, 5);
+    engine.note_off(3);
+    assert_eq!(starts(&mut engine), [0]);
+    // With scatter, round the note's own place.
+    engine.set_settings(Settings { scatter: 500, ..engine.settings() });
+    engine.note_off(2);
+    engine.note_position(1, -20_000);
+    let near = starts(&mut engine);
+    assert!(near.len() >= 2 && near.iter().all(|&s| (29_500..=30_500).contains(&s)), "{near:?}");
+}
