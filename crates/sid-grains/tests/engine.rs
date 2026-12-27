@@ -710,3 +710,130 @@ fn a_following_filter_a_loop_and_a_seek_give_one_output_whatever_the_block_size(
     }
     assert!(whole.2 > 30 && whole.0.iter().any(|&b| f32::from_bits(b).abs() > 0.01));
 }
+
+#[test]
+fn a_burst_is_so_many_grains_over_the_strum_and_then_nothing() {
+    let mut engine = Engine::new(capture(), RATE, 16, 9);
+    // No density: a burst does not go by it.
+    engine.set_settings(Settings { frozen: true, length: 6_000, density: 0, burst: 3, strum: 1_440, ..Settings::default() });
+    engine.seek(40_000);
+    engine.set_gated(true);
+    engine.note_on(1, 0, 1.0);
+    // Even steps without jitter: the first at once, the last where the strum ends.
+    for (samples, started) in [(1, 1), (719, 1), (1, 2), (719, 2), (1, 3), (30_000, 3)] {
+        render(&mut engine, samples, 100);
+        assert_eq!(engine.started(), started, "after {samples} more");
+    }
+    // Held again it is struck again, held or not; and no strum is one sample.
+    engine.set_settings(Settings { strum: 0, burst: 2, ..engine.settings() });
+    engine.note_on(1, 0, 1.0);
+    render(&mut engine, 1, 1);
+    assert_eq!(engine.started(), 5);
+    engine.note_off(1);
+    engine.note_on(1, 0, 1.0);
+    engine.note_on(2, 700, 1.0);
+    render(&mut engine, 1, 1);
+    assert_eq!(engine.started(), 9);
+    render(&mut engine, 20_000, 128);
+    assert_eq!(engine.started(), 9);
+    // Let go before the strum is over, the key still sounds whole; damped, it does not.
+    engine.set_settings(Settings { strum: 2_000, burst: 3, ..engine.settings() });
+    engine.note_on(3, 0, 1.0);
+    render(&mut engine, 10, 10);
+    engine.note_off(3);
+    render(&mut engine, 3_000, 128);
+    assert_eq!(engine.started(), 12);
+    engine.set_settings(Settings { damp: 100, ..engine.settings() });
+    engine.note_on(3, 0, 1.0);
+    render(&mut engine, 10, 10);
+    engine.note_off(3);
+    render(&mut engine, 3_000, 128);
+    assert_eq!(engine.started(), 13);
+    engine.set_settings(Settings { damp: 0, ..engine.settings() });
+    // More keys than places while bursts are still to start: none is cut short.
+    engine.set_settings(Settings { strum: 2_000, burst: 2, length: 1_000, ..engine.settings() });
+    engine.note_off(1);
+    engine.note_off(2);
+    for id in 10..20 {
+        engine.note_on(id, 0, 0.1);
+        engine.note_off(id);
+    }
+    engine.note_on(99, 0, 0.1);
+    render(&mut engine, 3_000, 128);
+    assert_eq!(engine.started(), 13 + 20, "the eleventh key had no place");
+    // With jitter the gaps are uneven, the count the same.
+    engine.set_settings(Settings { strum: 4_000, burst: 5, jitter: 0.8, ..engine.settings() });
+    engine.note_on(1, 0, 1.0);
+    let mut at = Vec::new();
+    for sample in 0..12_000 {
+        let before = engine.started();
+        render(&mut engine, 1, 1);
+        at.extend((before..engine.started()).map(|_| sample));
+    }
+    assert_eq!(at.len(), 5);
+    let gaps: Vec<i32> = at.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(at[0] == 0 && gaps.iter().any(|&g| g != gaps[0]) && gaps.iter().all(|&g| (200..=1_800).contains(&g)), "{gaps:?}");
+    // Without a burst the note is a stream again.
+    engine.set_settings(Settings { burst: 0, density: 50 * ONE, jitter: 0.0, ..engine.settings() });
+    engine.note_on(1, 0, 1.0);
+    let before = engine.started();
+    render(&mut engine, 48_000, 128);
+    assert!((49..=51).contains(&(engine.started() - before)));
+}
+
+#[test]
+fn a_note_let_go_with_damping_fades_its_grains_and_frees_their_chips() {
+    // One grain as long as the render for each note, struck together; the first note
+    // let go after 5000 samples.
+    let run = |damp: u32, notes: u32| {
+        let mut engine = Engine::new(capture(), RATE, 4, 9);
+        engine.set_settings(Settings { frozen: true, length: 30_000, density: 0, burst: 1, attack: 0.01, release: 0.01, damp, level: 1.0, ..Settings::default() });
+        engine.seek(40_000);
+        engine.set_gated(true);
+        for id in 1..=notes {
+            engine.note_on(id, 0, 1.0);
+        }
+        let mut out = render(&mut engine, 5_000, 128).0;
+        engine.note_off(1);
+        out.extend(render(&mut engine, 479, 37).0);
+        let sounding = engine.grains().count();
+        out.extend(render(&mut engine, 4_521, 128).0);
+        (out, sounding, engine.grains().count())
+    };
+    // Alone: a straight line down from where it was let go, then nothing.
+    let (rings, ..) = run(0, 1);
+    let (damped, sounding, after) = run(480, 1);
+    assert_eq!((sounding, after), (1, 0), "the fade's last sample, then the chip is free");
+    assert!(damped[..5_000] == rings[..5_000] && rings[5_000..5_480].iter().any(|x| x.abs() > 0.02));
+    for k in 0..480 {
+        let want = rings[5_000 + k] * ((480 - k) as f32 / 480.0);
+        assert!((damped[5_000 + k] - want).abs() < 1e-6, "sample {k} of the fade");
+    }
+    assert!(damped[5_480..].iter().all(|&x| x == 0.0));
+    // Another note's grain is not touched, and without damping both play on.
+    assert_eq!((run(480, 2).1, run(480, 2).2), (2, 1));
+    assert_eq!((run(0, 2).1, run(0, 2).2), (2, 2));
+}
+
+#[test]
+fn a_struck_and_damped_note_gives_one_output_whatever_the_block_size() {
+    let run = |block: usize| {
+        let mut engine = Engine::new(capture(), RATE, 12, 7);
+        engine.set_settings(Settings { burst: 3, strum: 1_500, jitter: 0.5, damp: 700, release: 0.05, attack: 0.02, length: 20_000, detune_cents: 12, ..busy() });
+        engine.set_gated(true);
+        engine.note_on(1, 0, 1.0);
+        let (mut l, mut r) = render(&mut engine, 2_011, block);
+        engine.note_on(2, 400, 0.7);
+        engine.note_off(1);
+        for part in [render(&mut engine, 300, block), { engine.note_on(1, -500, 0.9); render(&mut engine, 9_000, block) }, { engine.note_off(2); engine.note_off(1); render(&mut engine, 3_000, block) }] {
+            l.extend(part.0);
+            r.extend(part.1);
+        }
+        (bits(&l), bits(&r), engine.started(), engine.grains().count())
+    };
+    let whole = run(20_000);
+    for block in [1, 63, 64, 128, 173, 4_096] {
+        assert!(run(block) == whole, "blocks of {block}");
+    }
+    assert!(whole.2 == 9 && whole.3 == 0 && whole.0.iter().any(|&b| f32::from_bits(b).abs() > 0.01), "{} started, {} sound", whole.2, whole.3);
+}

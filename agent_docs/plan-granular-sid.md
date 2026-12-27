@@ -1,7 +1,7 @@
 # Plan: granular SID
 
 Status: steps 1 to 6 are done (2026-12-26), and of step 7 the browser front end: a
-lab page, `docs/grains.html`, with what trying it added on 2026-12-27 (a shared filter, voice masks, pulse width, held arpeggios, notes by their pitch; see step 7 and "Open"). Left: the plugin's front end, in `undead-sid-synth`. A browser prototype of the controls
+lab page, `docs/grains.html`, with what trying it added on 2026-12-27 (a shared filter, voice masks, pulse width, held arpeggios, notes by their pitch; see step 7 and "Open"). The plugin's front end is in `undead-sid-synth`, which plays a patch's own note as grains and asked for what "Open" lists for it (a note's writes, loop bounds, struck notes). A browser prototype of the controls
 exists outside this repository; its sound code is a simplified chip in JavaScript and
 is not a reference for anything here.
 
@@ -485,6 +485,22 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
     capture at the capture's own speed whatever its pitch, so it ends `length`
     samples after its start, and a caller that wants whole grains inside gives
     bounds that end that much earlier.
+  - For struck and plucked notes (asked for 2026-12-27, the same day, after the
+    plugin played its patches as grains: a held key that keeps starting grains
+    makes a pluck a roll of plucks). All four are `Settings` fields, off by
+    default, PROVISIONAL and not judged by ear: `burst` (a held note is that many
+    grains and then nothing; held again, in place or not, it is struck again; let
+    go before they have all started it still starts the rest, and keeps its place
+    of the `NOTES` until then),
+    `strum` (the samples a burst's starts are laid over, even steps made uneven
+    by the jitter; the density has no part in a burst), `release` (the share of a
+    grain its window falls for; less than the attack leaves gives a flat top, so
+    a grain as long as a note is the note as captured) and `damp` (a note let go
+    fades its grains out over so many samples and frees their chips, and what its
+    burst had left is not started). A grain
+    knows the note it was started for (`Slot::owner`). A burst of one grain with
+    a flat top is the captured note played back at a chip each; what grains add
+    is two or three a few cents apart.
   - The following shared filter read the tune's registers at the start of each
     chunk, and a chunk ended where the caller's block did, so its output could
     depend on the block size. Found from the code, 2026-12-27, when asked whether

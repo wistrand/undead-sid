@@ -8,7 +8,9 @@
 //! - [Engine]: a pool of runners made ahead, grains started by output sample, mixed in
 //!   a fixed order. [Engine::process] allocates nothing and takes no snapshot.
 //! - [Settings]: taken when a grain starts, but for the shared filter ([Bus]), which
-//!   is after the mix and in force at once.
+//!   is after the mix, and the cursor's loop ([Settings::bounds]): both in force at
+//!   once. What makes a note a burst is taken when the note is held, and the damping
+//!   when it is let go.
 //!
 //! What decides a sample is integer arithmetic and f32/f64 addition and multiplication
 //! in a spelled-out order: no libm, no clock, and randomness from generators made of
@@ -468,6 +470,27 @@ pub struct Settings {
     /// may be shorter or longer by. At 0 the grains come as a steady pulse, which has
     /// a pitch of its own at the density.
     pub jitter: f32,
+    /// The share of a grain its window takes to fall, at its end, 0 to 1, and no more
+    /// than the attack leaves. 1, the default, is all of that: a window that rises
+    /// and falls and has no top. Less leaves a flat top between the two, so that a
+    /// grain as long as a note plays the note as it was captured; 0 ends at full
+    /// level (with the click that is). PROVISIONAL, as the three below.
+    pub release: f32,
+    /// With a number, a held note is that many grains and then nothing until it is
+    /// held again ([Engine::note_on] of its id, held or not, starts the grains
+    /// again): a key struck, where 0 is a key that goes on starting grains at the
+    /// density. Taken when the note is held, with the strum. The first on the next
+    /// sample; the density has no part in the others ([Settings::strum]). Let go
+    /// before they have all started, the note still starts the rest
+    /// ([Engine::note_off]), and its place of the [NOTES] is taken until then.
+    pub burst: u32,
+    /// The samples a burst's starts are laid over, the first at once: even steps,
+    /// each longer or shorter by the jitter's share. 0 is all on one sample.
+    pub strum: u32,
+    /// With a number, a note let go takes its grains with it: they fade to nothing
+    /// over this many samples and their chips are free. 0: they play to their ends.
+    /// Taken when the note is let go.
+    pub damp: u32,
     /// A grain that would start where the tune is silent starts where it sounds nearest
     /// instead, within the scatter. Needs a capture with peaks; without, nothing.
     pub seek_sound: bool,
@@ -529,7 +552,7 @@ impl Default for Bus {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { frozen: false, scan: ONE / 4, length: 12_000, density: 16 * ONE, scatter: 0, pitch_cents: 0, detune_cents: 0, cutoff_cents: 0, spread: 0.0, attack: 0.5, jitter: 0.0, seek_sound: false, voices: 3, pulse_offset: 0, pulse_scatter: 0, hold_pitch: false, bus: Bus::default(), bounds: None, level: 0.5 }
+        Settings { frozen: false, scan: ONE / 4, length: 12_000, density: 16 * ONE, scatter: 0, pitch_cents: 0, detune_cents: 0, cutoff_cents: 0, spread: 0.0, attack: 0.5, jitter: 0.0, release: 1.0, burst: 0, strum: 0, damp: 0, seek_sound: false, voices: 3, pulse_offset: 0, pulse_scatter: 0, hold_pitch: false, bus: Bus::default(), bounds: None, level: 0.5 }
     }
 }
 
@@ -550,6 +573,19 @@ struct Note {
     /// As [Engine::due] and [Engine::next], for this note's grains.
     due: u64,
     next: u64,
+    /// A note of so many grains ([Settings::burst]): those still to start, the
+    /// samples until the next of them, and the even step between two.
+    burst: bool,
+    left: u32,
+    wait: u64,
+    step: u64,
+}
+
+impl Note {
+    /// Held, or let go with grains of its burst still to start: its place is taken.
+    fn live(&self) -> bool {
+        self.held || self.burst && self.left > 0
+    }
 }
 
 /// A grain that sounds, for a display.
@@ -594,8 +630,13 @@ struct Slot {
     muted: u8,
     pan: f32,
     gain: [f32; 2],
-    /// Samples the window rises for ([rise_of]).
+    /// Samples the window rises for ([rise_of]) and falls for ([fall_of]).
     rise: u32,
+    fall: u32,
+    /// The note it was started for, and once that is let go with [Settings::damp],
+    /// the samples it still has and the samples the fade is long.
+    owner: Option<u32>,
+    fade: Option<(u32, u32)>,
     /// The lowest and highest sample so far of each [SHAPE]th of the grain, under its
     /// window and before its level.
     shape: [[f32; 2]; SHAPE],
@@ -822,7 +863,7 @@ impl Engine {
                 let mut runner = SidRunner::with_clock(capture.model, rate, capture.clock_hz);
                 runner.set_noise_floor(capture.hiss);
                 runner.reserve_events(QUEUE);
-                Slot { runner, active: false, serial: 0, sample: 0, start: 0, branch: 0, age: 0, length: 0, next_write: 0, registers: [0; 25], edit: Edit::NONE, muted: 0, pan: 0.5, gain: [0.0; 2], rise: 0, shape: [[0.0; 2]; SHAPE], scope: [0.0; SCOPE] }
+                Slot { runner, active: false, serial: 0, sample: 0, start: 0, branch: 0, age: 0, length: 0, next_write: 0, registers: [0; 25], edit: Edit::NONE, muted: 0, pan: 0.5, gain: [0.0; 2], rise: 0, fall: 0, owner: None, fade: None, shape: [[0.0; 2]; SHAPE], scope: [0.0; SCOPE] }
             })
             .collect();
         // The first grain is due on the first sample.
@@ -834,7 +875,7 @@ impl Engine {
         };
         let bus = Filter::with_clock(params, rate.saturating_mul(OVERSAMPLE));
         let bus = [bus.clone(), bus];
-        Engine { capture, rate, settings: Settings::default(), slots, limit, window: window_table(), tuning: Tuning::new(), cursor: 0, due, next: due, gap_seed: (seed ^ 0x9E37_79B9).max(1), change_seed: (seed ^ 0x7F4A_7C15).max(1), bus, phase: 0, follow: (0, 0, 0), gated: false, notes: [Note { held: false, id: 0, cents: 0, absolute: false, level: 0.0, offset: 0, due: 0, next: 0 }; NOTES], seed: seed.max(1), started: 0, dropped: 0 }
+        Engine { capture, rate, settings: Settings::default(), slots, limit, window: window_table(), tuning: Tuning::new(), cursor: 0, due, next: due, gap_seed: (seed ^ 0x9E37_79B9).max(1), change_seed: (seed ^ 0x7F4A_7C15).max(1), bus, phase: 0, follow: (0, 0, 0), gated: false, notes: [Note { held: false, id: 0, cents: 0, absolute: false, level: 0.0, offset: 0, due: 0, next: 0, burst: false, left: 0, wait: 0, step: 0 }; NOTES], seed: seed.max(1), started: 0, dropped: 0 }
     }
 
     pub fn capture(&self) -> &Capture {
@@ -890,12 +931,15 @@ impl Engine {
     }
 
     fn hold_note(&mut self, id: u32, cents: i32, absolute: bool, level: f32) {
-        let at = self.notes.iter().position(|n| n.held && n.id == id).or_else(|| self.notes.iter().position(|n| !n.held));
+        let at = self.notes.iter().position(|n| n.live() && n.id == id).or_else(|| self.notes.iter().position(|n| !n.live()));
         if let Some(at) = at {
             let even = (self.rate as u64) << 16;
             // Held again in place it keeps its stream and its position; a new note has neither.
             let (due, next, offset) = if self.notes[at].held { (self.notes[at].due, self.notes[at].next, self.notes[at].offset) } else { (even, even, 0) };
-            self.notes[at] = Note { held: true, id, cents, absolute, level: level.max(0.0), offset, due, next };
+            // A burst is a key struck: struck again its grains start again, in place or not.
+            let (burst, strum) = (self.settings.burst, self.settings.strum);
+            let step = strum as u64 / (burst.max(2) - 1) as u64;
+            self.notes[at] = Note { held: true, id, cents, absolute, level: level.max(0.0), offset, due, next, burst: burst > 0, left: burst, wait: 0, step };
         }
     }
 
@@ -907,15 +951,27 @@ impl Engine {
     /// scattered one is: held at its first or last sample, never wrapped. Nothing for
     /// an id that is not held, and nothing is heard of it without [Engine::set_gated].
     pub fn note_position(&mut self, id: u32, offset: i64) {
-        for n in self.notes.iter_mut().filter(|n| n.held && n.id == id) {
+        for n in self.notes.iter_mut().filter(|n| n.live() && n.id == id) {
             n.offset = offset;
         }
     }
 
-    /// Let a note go: no more grains start for it. Those that sound are its release.
+    /// Let a note go: no more grains start for it, but those a burst still has to
+    /// start ([Settings::burst]): a key struck sounds whole however short it is held.
+    /// Those that sound are its release. With [Settings::damp] they fade out over
+    /// that long instead, and what a burst had left is not started.
     pub fn note_off(&mut self, id: u32) {
+        let damp = self.settings.damp;
         for n in self.notes.iter_mut().filter(|n| n.id == id) {
             n.held = false;
+            if damp > 0 {
+                n.left = 0;
+            }
+        }
+        if damp > 0 {
+            for slot in self.slots.iter_mut().filter(|slot| slot.active && slot.owner == Some(id) && slot.fade.is_none()) {
+                slot.fade = Some((damp, damp));
+            }
         }
     }
 
@@ -976,7 +1032,8 @@ impl Engine {
 
     /// The window at sample `age` of a grain `length` samples long.
     pub fn window(&self, age: u32, length: u32) -> f32 {
-        window_at(&self.window, window_pos(age, rise_of(self.settings.attack, length), length))
+        let rise = rise_of(self.settings.attack, length);
+        window_at(&self.window, window_pos(age, rise, fall_of(self.settings.release, rise, length), length))
     }
 
     fn random(&mut self) -> u32 {
@@ -996,7 +1053,7 @@ impl Engine {
     /// the settings' pitch (with `absolute`, from MIDI note 0: [Engine::note_on_at]),
     /// at `level` times their level, `offset` samples from the cursor. Returns what
     /// `due` has to reach for the grain after it.
-    fn start_grain(&mut self, cents: i32, absolute: bool, level: f32, offset: i64) -> u64 {
+    fn start_grain(&mut self, cents: i32, absolute: bool, level: f32, offset: i64, owner: Option<u32>) -> u64 {
         // One draw for the gap for each grain that was due, started or not.
         self.gap_seed ^= self.gap_seed << 13;
         self.gap_seed ^= self.gap_seed >> 17;
@@ -1056,6 +1113,9 @@ impl Engine {
         // Full on both sides in the middle, one side falling away from it.
         slot.gain = [level * (2.0 * (1.0 - pan)).min(1.0), level * (2.0 * pan).min(1.0)];
         slot.rise = rise_of(s.attack, length);
+        slot.fall = fall_of(s.release, slot.rise, length);
+        slot.owner = owner;
+        slot.fade = None;
         slot.shape = [[0.0; 2]; SHAPE];
         slot.scope = [0.0; SCOPE];
         next
@@ -1073,25 +1133,35 @@ impl Engine {
         while done < left.len() {
             if self.gated {
                 // The notes in the order of their places: one order, one output.
-                if let Some(at) = self.notes.iter().position(|n| n.held && n.due >= n.next) {
-                    self.notes[at].due -= self.notes[at].next;
+                if let Some(at) = self.notes.iter().position(|n| if n.burst { n.left > 0 && n.wait == 0 } else { n.held && n.due >= n.next }) {
                     let note = self.notes[at];
-                    self.notes[at].next = self.start_grain(note.cents, note.absolute, note.level, note.offset);
+                    let next = self.start_grain(note.cents, note.absolute, note.level, note.offset, Some(note.id));
+                    let even = (self.rate as u64) << 16;
+                    let n = &mut self.notes[at];
+                    if note.burst {
+                        // The rest over the strum, each gap uneven by what the
+                        // stream's would be.
+                        n.left -= 1;
+                        n.wait = (note.step as u128 * next as u128 / even as u128) as u64;
+                    } else {
+                        n.due -= note.next;
+                        n.next = next;
+                    }
                     continue;
                 }
             } else if self.due >= self.next {
                 self.due -= self.next;
-                self.next = self.start_grain(0, false, 1.0, 0);
+                self.next = self.start_grain(0, false, 1.0, 0, None);
                 continue;
             }
             // Up to the sample the next grain is due on, and no more than a chunk.
             let density = self.settings.density as u64;
-            let to_next = if density == 0 {
-                u64::MAX
-            } else if self.gated {
-                self.notes.iter().filter(|n| n.held).map(|n| (n.next - n.due).div_ceil(density)).min().unwrap_or(u64::MAX)
+            let stream = |due: u64, next: u64| if density == 0 { u64::MAX } else { (next - due).div_ceil(density) };
+            let to_next = if self.gated {
+                let wait = |n: &Note| if !n.burst { stream(n.due, n.next) } else if n.left > 0 { n.wait } else { u64::MAX };
+                self.notes.iter().filter(|n| n.live()).map(wait).min().unwrap_or(u64::MAX)
             } else {
-                (self.next - self.due).div_ceil(density)
+                stream(self.due, self.next)
             };
             if self.phase == 0 {
                 let reg = self.capture.registers_near(self.capture.cycle_of(self.cursor >> 16, self.rate));
@@ -1103,22 +1173,29 @@ impl Engine {
             let mut raw = [0.0f32; CHUNK];
             for slot in self.slots.iter_mut().filter(|slot| slot.active) {
                 let m = n.min((slot.length - slot.age) as usize);
+                let m = slot.fade.map_or(m, |(left, _)| m.min(left as usize));
                 slot.render(&self.capture, self.rate, &mut raw[..m]);
                 for i in 0..m {
                     slot.scope[(slot.age as usize + i) % SCOPE] = raw[i];
-                    let x = raw[i] * window_at(&self.window, window_pos(slot.age + i as u32, slot.rise, slot.length));
+                    let x = raw[i] * window_at(&self.window, window_pos(slot.age + i as u32, slot.rise, slot.fall, slot.length));
+                    let x = slot.fade.map_or(x, |(left, of)| x * ((left - i as u32) as f32 / of as f32));
                     let pair = &mut slot.shape[((slot.age as u64 + i as u64) * SHAPE as u64 / slot.length as u64) as usize];
                     *pair = [pair[0].min(x), pair[1].max(x)];
                     l[i] += x * slot.gain[0];
                     r[i] += x * slot.gain[1];
                 }
                 slot.age += m as u32;
-                slot.active = slot.age < slot.length;
+                slot.fade = slot.fade.map(|(left, of)| (left - m as u32, of));
+                slot.active = slot.age < slot.length && slot.fade.is_none_or(|(left, _)| left > 0);
             }
             self.shared_filter(l, r);
             if self.gated {
-                for note in self.notes.iter_mut().filter(|n| n.held) {
-                    note.due += density * n as u64;
+                for note in self.notes.iter_mut().filter(|n| n.live()) {
+                    if note.burst {
+                        note.wait = note.wait.saturating_sub(n as u64);
+                    } else {
+                        note.due += density * n as u64;
+                    }
                 }
             } else {
                 self.due += density * n as u64;
@@ -1176,14 +1253,28 @@ fn rise_of(attack: f32, length: u32) -> u32 {
     ((attack.clamp(0.0, 1.0) as f64 * length as f64 + 0.5) as u32).min(length)
 }
 
+/// The samples of a grain `length` long its window falls for at its end, at this
+/// release ([Settings::release]): no more than the `rise` leaves. Not a number is all of that.
+fn fall_of(release: f32, rise: u32, length: u32) -> u32 {
+    let rest = length - rise.min(length);
+    if release.is_nan() {
+        return rest;
+    }
+    ((release.clamp(0.0, 1.0) as f64 * length as f64 + 0.5) as u32).min(rest)
+}
+
 /// Where in the window's table sample `age` of a grain is, 32.32 in table steps: the
-/// table's first half over the `rise` samples, its second over the rest.
-fn window_pos(age: u32, rise: u32, length: u32) -> u64 {
+/// table's first half over the `rise` samples, its middle (the top) until the last
+/// `fall`, its second half over those.
+fn window_pos(age: u32, rise: u32, fall: u32, length: u32) -> u64 {
     const HALF: u64 = (WINDOW as u64 / 2) << 32;
+    let top = length.saturating_sub(fall).max(rise);
     if age < rise {
         age as u64 * (HALF / rise as u64)
+    } else if age < top {
+        HALF
     } else {
-        HALF + (age - rise) as u64 * (HALF / (length - rise).max(1) as u64)
+        HALF + (age - top) as u64 * (HALF / (length.saturating_sub(top)).max(1) as u64)
     }
 }
 
@@ -1413,9 +1504,40 @@ mod tests {
     }
 
     #[test]
+    fn a_release_shorter_than_the_rest_leaves_the_window_a_flat_top() {
+        let table = window_table();
+        let at = |age: u32, attack: f32, release: f32, length: u32| {
+            let rise = rise_of(attack, length);
+            window_at(&table, window_pos(age, rise, fall_of(release, rise, length), length))
+        };
+        // A tenth up, a tenth down, the top between them.
+        assert_eq!(at(0, 0.1, 0.1, 4_800), 0.0);
+        assert!((at(240, 0.1, 0.1, 4_800) - 0.5).abs() < 1e-3);
+        assert!((480..=4_320).all(|age| at(age, 0.1, 0.1, 4_800) == 1.0));
+        assert!((at(4_560, 0.1, 0.1, 4_800) - 0.5).abs() < 1e-3 && at(4_799, 0.1, 0.1, 4_800) < 1e-3);
+        // No release ends at the top; more than the attack leaves is what it leaves.
+        assert_eq!(at(4_799, 0.1, 0.0, 4_800), 1.0);
+        for age in [0, 100, 480, 2_000, 4_799] {
+            assert_eq!(at(age, 0.1, 0.95, 4_800), at(age, 0.1, 1.0, 4_800));
+            assert_eq!(at(age, 0.1, f32::NAN, 4_800), at(age, 0.1, 1.0, 4_800));
+        }
+        for (attack, release) in [(0.0, 0.0), (1.0, 0.0), (0.5, 0.5), (0.3, -2.0), (f32::NAN, 0.2), (0.7, 9.0)] {
+            for length in [1u32, 2, 3, 7, 48_000] {
+                for age in [0, length / 2, length - 1] {
+                    let w = at(age, attack, release, length);
+                    assert!((0.0..=1.0).contains(&w), "{attack} {release} {length} {age}: {w}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_window_rises_for_the_attacks_share_and_falls_for_the_rest() {
         let table = window_table();
-        let at = |age: u32, attack: f32, length: u32| window_at(&table, window_pos(age, rise_of(attack, length), length));
+        let at = |age: u32, attack: f32, length: u32| {
+            let rise = rise_of(attack, length);
+            window_at(&table, window_pos(age, rise, fall_of(1.0, rise, length), length))
+        };
         // A tenth to rise: the top after 480 of 4800, half way up after 240, and half
         // way down in the middle of what is left.
         assert_eq!(at(0, 0.1, 4_800), 0.0);
@@ -1445,9 +1567,9 @@ mod tests {
         }
         // Read at a grain's own length, between the entries.
         assert_eq!(window_at(&table, 0), 0.0);
-        let mid = window_at(&table, window_pos(2_400, 2_400, 4_800));
+        let mid = window_at(&table, window_pos(2_400, 2_400, 2_400, 4_800));
         assert!((mid - 1.0).abs() < 1e-5, "{mid}");
-        let quarter = window_at(&table, window_pos(1_000, 2_000, 4_000));
+        let quarter = window_at(&table, window_pos(1_000, 2_000, 2_000, 4_000));
         assert!((quarter - 0.5).abs() < 1e-4, "{quarter}");
     }
 }
