@@ -37,7 +37,9 @@
 //! - `gr_seek(seconds)`, `gr_cursor() -> seconds`, `gr_max_grains(n)`.
 //! - `gr_gated(on)`: with `on`, grains start for held notes only. `gr_note_on(id,
 //!   cents, level)` holds a note, its grains `cents` from the pitch set and at `level`
-//!   times the level set; `gr_note_off(id)` lets it go.
+//!   times the level set; `gr_note_off(id)` lets it go. `gr_note_at(id, cents, level)`
+//!   holds a note by its pitch, `cents` from MIDI note 0: each grain one voice, moved
+//!   onto the note.
 //! - `gr_render(n) -> produced`: the next `n` samples into `gr_left_ptr()` and
 //!   `gr_right_ptr()` (`OUT_CAP` each). Each side goes through one C64 output path
 //!   after the mix (PROVISIONAL: the plan's open question of a path for each grain;
@@ -460,6 +462,15 @@ pub extern "C" fn gr_gated(on: u32) {
 pub extern "C" fn gr_note_on(id: u32, cents: f64, level: f64) {
     if let Some(st) = state().as_mut() {
         st.engine.note_on(id, cents as i32, level as f32);
+    }
+}
+
+/// A note by its pitch, whatever the tune plays there: `cents` from MIDI note 0
+/// (`Engine::note_on_at`). Let go by `gr_note_off`.
+#[no_mangle]
+pub extern "C" fn gr_note_at(id: u32, cents: f64, level: f64) {
+    if let Some(st) = state().as_mut() {
+        st.engine.note_on_at(id, cents as i32, level as f32);
     }
 }
 

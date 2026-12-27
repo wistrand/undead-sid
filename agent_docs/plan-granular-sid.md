@@ -1,7 +1,7 @@
 # Plan: granular SID
 
 Status: steps 1 to 6 are done (2026-12-26), and of step 7 the browser front end: a
-lab page, `docs/grains.html`. Left: the plugin's front end, in `undead-sid-synth`. A browser prototype of the controls
+lab page, `docs/grains.html`, with what trying it added on 2026-12-27 (a shared filter, voice masks, pulse width, held arpeggios, notes by their pitch; see step 7 and "Open"). Left: the plugin's front end, in `undead-sid-synth`. A browser prototype of the controls
 exists outside this repository; its sound code is a simplified chip in JavaScript and
 is not a reference for anything here.
 
@@ -117,7 +117,21 @@ so that a repeated write does not shift twice.
 - Cutoff: a change in cents through the chip model's own cutoff curve, clamped to
   the 11-bit code (`Capture::cutoff_shifted` in `crates/sid-grains/`: the curve as a
   table, the nearest value on it).
-- Window: Hann, from a table. Then pan, sum with headroom.
+- Pulse width: an offset added to each voice's 12-bit width, kept between
+  `PULSE_LOW` and `PULSE_HIGH` unless the tune's own is outside. Recomputed from
+  the unmodified pair when either byte is written.
+- Bypass, under the shared filter: the routing and mode bits cleared (`Slot::enqueue_bypass`),
+  again whenever the tune writes either register.
+- Held arpeggios and an anchored voice: frequency writes of the tune left out
+  (`Capture::in_arpeggio`, `Slot::near_anchor`). What passes is written as both bytes
+  from the unmodified pair: the chip may have missed the other.
+- Voices left out of a grain's mix are not a register edit: `SidRunner::set_muted`
+  at the branch, cleared before the next grain's history is restored.
+- Window: Hann, from a table, with its own attack. Then pan, sum with headroom, and
+  the shared filter if it is on.
+
+The page's settings beyond the prototype's are listed under step 7; each is off by
+default, and the engine's output with all of them off is what it was before them.
 
 Left out of the engine: the prototype's "Reset" (a fresh chip started from the
 register image). It is what `crates/sid-instrument/` already does, and is a contrast
@@ -313,7 +327,10 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
      picture moved.
    - The roll moves only when the cursor would leave it (a frozen cursor may sit
      anywhere, a scanning one is kept out of the last part); a preset changes the
-     settings and leaves the cursor where it is.
+     settings and leaves the cursor where it is. Since 2026-12-27 a drag in the
+     roll moves the roll, a click puts the cursor there and a drag with shift
+     held drags the cursor; a roll dragged off the cursor stays until the cursor
+     is moved, the wheel is turned or the roll is dragged back over it.
    - The file last opened is kept in the browser's local storage with its subsong
      and captured again on a reload, not played: a browser gives no sound before a
      click. The Play button follows the audio context's real state for the same
@@ -326,8 +343,8 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
      (0 in the engine, 35 % on the page).
    - Keys over an instrument play real notes (2026-12-26): the page knows the note
      the instrument was captured at (`gr_instruments`), so a key is that many
-     cents from it, Q middle C, a MIDI note itself. Over a tune a key stays an
-     interval: a tune has no one root. Why notes from keys still sound out of tune
+     cents from it, Q middle C, a MIDI note itself. Over a tune a key stayed an
+     interval until 2026-12-27 (`Engine::note_on_at`, below): a tune has no one root. Why notes from keys still sound out of tune
      over a tune: all three voices move together, the scatter and the scan mix the
      tune's own notes, detune adds to each grain, and the cutoff does not follow.
    - Found in a review of the page and its wasm (2026-12-26) and fixed: a file
@@ -386,6 +403,18 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
        through it; a drum's pitch sweep can count as an arpeggio. Inferred, not
        measured, as the cause of the choppiness: every grain steps its pitch
        each frame, and the grains are out of step with each other.
+     - Notes by their pitch over a whole tune, `Engine::note_on_at` (the user:
+       keys over a tune sounded out of tune, since a key was an interval and
+       moved the tune's chord as a block): each grain of such a note has one
+       voice, its pitch edit the ratio that takes the voice's frequency register
+       at the grain's start to the note's, and the voice is anchored: the tune's
+       later writes to it pass within a semitone of the start (a vibrato) and
+       are left out beyond (`Slot::near_anchor`; PROVISIONAL). The page sends
+       these over a tune while "one voice on the note" is ticked (the default; without it a key
+       is an interval as before), and intervals from the root over an instrument. Measured
+       2026-12-27 over instruments of the two demo tunes: the interval path is
+       within 8 cents at -12 to +12 semitones, so the engine's transposition was
+       not the cause.
      The draws for voices and pulse come from a generator of their own
      (`change_seed`). Tested: pulse and bypass in the crate's parity test, the
      voices against a plain runner, the filter finite at every corner of its
@@ -395,6 +424,10 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
      the shared filter can thump. Not built from the proposal: interval sets
      (the layers removed the same day), per-voice pitch, waveform swaps, ring
      and sync, envelope edits, lineage.
+   - Fixed on the page 2026-12-27: the drawn keyboard showed with "notes from
+     keys" off (a `display` rule over the `hidden` attribute), and its white keys
+     had gaps (every key took a slot of the row; the black ones now lie over the
+     joins).
    - Silence looked for (2026-12-26): frozen at 78 places in each of four tunes
      under each preset, the page's wasm in Node gave sound at every one (the
      grains' peak 0.2 to 0.9 of the capture's there). What is silent by design: a
@@ -413,3 +446,10 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
   after the mix. Sharing is not what the chip does and would fail the parity test;
   it is a question of cost only, for after step 1.
 - Tunes that play samples through the volume register: not looked at.
+- The shared filter, voice masks, pulse width, held arpeggios and notes by their
+  pitch (step 7, 2026-12-27) are built and tested but not judged by ear, and their
+  constants are PROVISIONAL. Open: whether the shared filter should be a preset's
+  default; its cost, with `runner_cost` or `render_grains`; the arpeggio thresholds
+  against real tunes; which of them the plugin takes.
+- `render_grains` knows none of the 2026-12-27 settings: it renders the prototype's
+  presets only.

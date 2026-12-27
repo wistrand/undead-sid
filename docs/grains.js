@@ -5,14 +5,14 @@
 
 // Changed whenever grains.js, grains-worklet.js or sid_grains.wasm change together, with
 // the ?v= in grains.html.
-const BUILD = '20261227i';
+const BUILD = '20261227k';
 const statsLine = document.createElement('span');
 // Chips made for the pool. "grains at once" picks how many of them are used.
 const POOL = 64;
 
 const $ = (id) => document.getElementById(id);
 const el = {};
-for (const id of ['player', 'file', 'title', 'by', 'tags', 'playBtn', 'prevBtn', 'nextBtn', 'song', 'model', 'chip', 'clock', 'seconds', 'source', 'note', 'vol', 'map', 'stats', 'frozen', 'auto', 'keys', 'skip', 'hold', 'voices', 'filter', 'fmode', 'piano', 'status',
+for (const id of ['player', 'file', 'title', 'by', 'tags', 'playBtn', 'prevBtn', 'nextBtn', 'song', 'model', 'chip', 'clock', 'seconds', 'source', 'note', 'vol', 'map', 'stats', 'frozen', 'auto', 'keys', 'skip', 'hold', 'abs', 'voices', 'filter', 'fmode', 'piano', 'status',
   'scan', 'length', 'density', 'scatter', 'max', 'pitch', 'detune', 'cutoff', 'spread', 'level', 'attack', 'jitter', 'pw', 'pws', 'fcut', 'fres', 'drive']) el[id] = $(id);
 
 const SLIDERS = {
@@ -509,18 +509,22 @@ let roots = [];           // the MIDI note each instrument of the tune is captur
 const held = new Map();   // semitone -> how many sources hold it (a key, a pointer, MIDI)
 const pianoKeys = new Map();
 
-// A key's pitch against the capture's. Over a tune it is an interval, Q the tune's own
-// pitch; over an instrument it is the note itself, Q middle C (MIDI 60), as a MIDI
-// keyboard has it.
+// A key is the note itself, Q middle C (MIDI 60), as a MIDI keyboard has it. Over an
+// instrument that is an interval from the note it was captured at; over a tune, which
+// has no one pitch, the engine moves a voice of each grain onto the note (absolute).
+// That last is a choice ("one voice on the note"); without it a key over a tune is an
+// interval, Q the tune's own pitch, and moves all three voices together.
+const absolute = () => !(tune && tune.root != null) && el.abs.checked;
 function noteCents(semitone) {
-  return tune && tune.root != null ? (60 + semitone - tune.root) * 100 : semitone * 100;
+  if (tune && tune.root != null) return (60 + semitone - tune.root) * 100;
+  return (absolute() ? 60 + semitone : semitone) * 100;
 }
 
 function note(semitone, on, level = 1) {
   if (!el.keys.checked || !node) return;
   const count = (held.get(semitone) || 0) + (on ? 1 : -1);
   if (count <= 0) held.delete(semitone); else held.set(semitone, count);
-  if (on && count === 1) node.port.postMessage({ type: 'note', on: true, id: semitone + 1000, cents: noteCents(semitone), level });
+  if (on && count === 1) node.port.postMessage({ type: 'note', on: true, id: semitone + 1000, cents: noteCents(semitone), absolute: absolute(), level });
   if (!on && count === 0) node.port.postMessage({ type: 'note', on: false, id: semitone + 1000 });
   const key = pianoKeys.get(semitone);
   if (key) key.classList.toggle('down', held.has(semitone));
@@ -636,6 +640,8 @@ el.frozen.addEventListener('change', send);
 el.auto.addEventListener('change', send);
 el.skip.addEventListener('change', send);
 el.hold.addEventListener('change', send);
+// Notes held are of the kind they were pressed as: let them go.
+el.abs.addEventListener('change', releaseAll);
 for (const id of ['voices', 'filter', 'fmode']) el[id].addEventListener('change', send);
 el.keys.addEventListener('change', keysMode);
 window.addEventListener('blur', releaseAll);

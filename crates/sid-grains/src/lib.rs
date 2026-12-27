@@ -7,10 +7,12 @@
 //!   ahead, off the audio thread: it allocates and runs the whole tune once.
 //! - [Engine]: a pool of runners made ahead, grains started by output sample, mixed in
 //!   a fixed order. [Engine::process] allocates nothing and takes no snapshot.
-//! - [Settings]: taken when a grain starts.
+//! - [Settings]: taken when a grain starts, but for the shared filter ([Bus]), which
+//!   is after the mix and in force at once.
 //!
 //! What decides a sample is integer arithmetic and f32/f64 addition and multiplication
-//! in a spelled-out order: no libm, no clock, and randomness from one seeded generator.
+//! in a spelled-out order: no libm, no clock, and randomness from generators made of
+//! one seed, one for each kind of draw so that a new kind leaves the others' as they were.
 //! The same capture, settings, seed and calls give the same samples whatever the block
 //! size and whatever the target.
 //!
@@ -355,13 +357,19 @@ struct Edit {
     /// The tune's writes to a voice's frequency registers are left out while that
     /// voice plays an arpeggio: it stays on the note it has there.
     hold: bool,
+    /// The one voice a grain of a note played by its pitch has ([Engine::note_on_at]),
+    /// 3 for none, and that voice's frequency register where the grain starts. The
+    /// tune's writes to it pass while they stay near that (a vibrato) and are left
+    /// out when they do not (the tune's next note): the grain keeps its note.
+    anchor_voice: u8,
+    anchor: u16,
     /// No voice goes to the grain's own filter, and the filter gives nothing: the
     /// voices as they are, for the engine's shared filter ([Bus]).
     bypass: bool,
 }
 
 impl Edit {
-    const NONE: Edit = Edit { pitch: ONE, cutoff: 1.0, pulse: 0, hold: false, bypass: false };
+    const NONE: Edit = Edit { pitch: ONE, cutoff: 1.0, pulse: 0, hold: false, anchor_voice: 3, anchor: 0, bypass: false };
 
     fn pulse_width(&self, width: u16) -> u16 {
         let width = (width & 0x0FFF) as i32;
@@ -526,6 +534,8 @@ struct Note {
     held: bool,
     id: u32,
     cents: i32,
+    /// `cents` is the note itself, from MIDI note 0 ([Engine::note_on_at]).
+    absolute: bool,
     level: f32,
     /// As [Engine::due] and [Engine::next], for this note's grains.
     due: u64,
@@ -612,6 +622,20 @@ impl Slot {
         self.runner.enqueue(cycle, 0x18, mode & if routing & 0x04 != 0 { 0x0F } else { 0x8F });
     }
 
+    /// Whether the pitch `voice` is being given by the write at `cycle`, once the
+    /// writes that belong with it are in, is within a semitone of the grain's anchor.
+    fn near_anchor(&self, capture: &Capture, voice: usize, cycle: u64) -> bool {
+        let mut reg = [self.registers[voice * 7], self.registers[voice * 7 + 1]];
+        let burst = capture.clock_hz as u64 / ARP_BURSTS;
+        for w in capture.writes[self.next_write..].iter().take_while(|w| w.cycle - cycle <= burst) {
+            if w.addr < 21 && w.addr as usize / 7 == voice && w.addr % 7 < 2 {
+                reg[w.addr as usize % 7] = w.val;
+            }
+        }
+        let (f, a) = (u16::from_le_bytes(reg) as u32, self.edit.anchor as u32);
+        f * 16 >= a * 15 && f * 16 <= a * 17
+    }
+
     /// Queue the tune's writes below `bound`, with the edit on those at or after the
     /// branch.
     fn feed(&mut self, capture: &Capture, bound: u64) {
@@ -621,7 +645,11 @@ impl Slot {
                 *r = w.val;
             }
             let edited = w.cycle >= self.branch;
-            if edited && self.edit.hold && w.addr < 21 && w.addr % 7 < 2 {
+            if edited && w.addr < 21 && w.addr % 7 < 2 && w.addr / 7 == self.edit.anchor_voice {
+                if self.near_anchor(capture, w.addr as usize / 7, w.cycle) {
+                    self.enqueue_frequency(w.addr as usize / 7, w.cycle);
+                }
+            } else if edited && self.edit.hold && w.addr < 21 && w.addr % 7 < 2 {
                 // In an arpeggio, kept in `registers` only: the voice stays where it
                 // was. Out of one, both bytes: the chip may have missed the other.
                 if !capture.in_arpeggio(w.addr as usize / 7, w.cycle) {
@@ -650,9 +678,11 @@ impl Slot {
 
     /// Bring the runner to capture sample `start` with the tune's own history behind it
     /// and `edit` in force from that sample on, with `voices` of its three in the mix
-    /// from there, picked by `draw` ([Settings::voices]). Whatever it played or had
-    /// queued is gone.
-    fn begin(&mut self, capture: &Capture, rate: u32, start: u64, edit: Edit, voices: u8, draw: u32) {
+    /// from there, picked by `draw` ([Settings::voices]). With `target` and one voice,
+    /// the edit's pitch is what takes that voice from the frequency register it has
+    /// there to `target`, and the voice is anchored. Whatever it played or had queued
+    /// is gone.
+    fn begin(&mut self, capture: &Capture, rate: u32, start: u64, edit: Edit, voices: u8, draw: u32, target: Option<f64>) {
         let settle = resync_settle_samples(rate) as u64;
         // The latest checkpoint that leaves the settle before the grain. Tested before
         // subtracting: a grain near the start has none, and starts from cycle zero.
@@ -682,6 +712,18 @@ impl Slot {
             self.render(capture, rate, &mut thrown_away[..n]);
         }
         debug_assert!(self.runner.cycle() == self.branch);
+        self.muted = left_out(&self.registers, voices, draw);
+        if let (Some(target), 2) = (target, self.muted.count_ones()) {
+            let voice = (!self.muted & 0x07).trailing_zeros() as usize;
+            let now = u16::from_le_bytes([self.registers[voice * 7], self.registers[voice * 7 + 1]]);
+            // A voice at zero has no pitch to move.
+            if now > 0 {
+                self.edit.pitch = (target / now as f64 * ONE as f64 + 0.5).clamp(1.0, u32::MAX as f64) as u32;
+                self.edit.anchor_voice = voice as u8;
+                self.edit.anchor = now;
+            }
+        }
+        let edit = self.edit;
         // The edit, made at the branch on the registers as they stand: the tune may
         // never write them again. Left out altogether at unity.
         if edit.pitch != ONE {
@@ -700,7 +742,6 @@ impl Slot {
         if edit.bypass {
             self.enqueue_bypass(self.branch);
         }
-        self.muted = left_out(&self.registers, voices, draw);
         self.runner.set_muted(self.muted);
     }
 }
@@ -777,7 +818,7 @@ impl Engine {
         };
         let bus = Filter::with_clock(params, rate.saturating_mul(OVERSAMPLE));
         let bus = [bus.clone(), bus];
-        Engine { capture, rate, settings: Settings::default(), slots, limit, window: window_table(), tuning: Tuning::new(), cursor: 0, due, next: due, gap_seed: (seed ^ 0x9E37_79B9).max(1), change_seed: (seed ^ 0x7F4A_7C15).max(1), bus, gated: false, notes: [Note { held: false, id: 0, cents: 0, level: 0.0, due: 0, next: 0 }; NOTES], seed: seed.max(1), started: 0, dropped: 0 }
+        Engine { capture, rate, settings: Settings::default(), slots, limit, window: window_table(), tuning: Tuning::new(), cursor: 0, due, next: due, gap_seed: (seed ^ 0x9E37_79B9).max(1), change_seed: (seed ^ 0x7F4A_7C15).max(1), bus, gated: false, notes: [Note { held: false, id: 0, cents: 0, absolute: false, level: 0.0, due: 0, next: 0 }; NOTES], seed: seed.max(1), started: 0, dropped: 0 }
     }
 
     pub fn capture(&self) -> &Capture {
@@ -820,11 +861,24 @@ impl Engine {
     /// [Engine::note_off]; an id held already is changed in place. With [NOTES] held
     /// the note is left out.
     pub fn note_on(&mut self, id: u32, cents: i32, level: f32) {
+        self.hold_note(id, cents, false, level);
+    }
+
+    /// [Engine::note_on] for a note played by its pitch, whatever the tune plays:
+    /// `cents` from MIDI note 0 (6900 is the A of 440 Hz). Each of its grains has one
+    /// voice of the three ([Settings::voices] as 1), moved so that the pitch that
+    /// voice has where the grain starts is the note's, with the settings' pitch and
+    /// detune on top, and kept there when the tune goes on to another note.
+    pub fn note_on_at(&mut self, id: u32, cents: i32, level: f32) {
+        self.hold_note(id, cents, true, level);
+    }
+
+    fn hold_note(&mut self, id: u32, cents: i32, absolute: bool, level: f32) {
         let at = self.notes.iter().position(|n| n.held && n.id == id).or_else(|| self.notes.iter().position(|n| !n.held));
         if let Some(at) = at {
             let even = (self.rate as u64) << 16;
             let (due, next) = if self.notes[at].held { (self.notes[at].due, self.notes[at].next) } else { (even, even) };
-            self.notes[at] = Note { held: true, id, cents, level: level.max(0.0), due, next };
+            self.notes[at] = Note { held: true, id, cents, absolute, level: level.max(0.0), due, next };
         }
     }
 
@@ -896,9 +950,10 @@ impl Engine {
     }
 
     /// Start the grain that is due now, in the first chip that is free: `cents` from
-    /// the settings' pitch, at `level` times their level. Returns what `due` has to
-    /// reach for the grain after it.
-    fn start_grain(&mut self, cents: i32, level: f32) -> u64 {
+    /// the settings' pitch (with `absolute`, from MIDI note 0: [Engine::note_on_at]),
+    /// at `level` times their level. Returns what `due` has to reach for the grain
+    /// after it.
+    fn start_grain(&mut self, cents: i32, absolute: bool, level: f32) -> u64 {
         // One draw for the gap for each grain that was due, started or not.
         self.gap_seed ^= self.gap_seed << 13;
         self.gap_seed ^= self.gap_seed >> 17;
@@ -939,12 +994,16 @@ impl Engine {
         // Under the shared filter the grain's own is out of the way, and the cutoff
         // setting is the shared one's.
         let cutoff = if s.cutoff_cents == 0 || s.bus.on { 1.0 } else { self.tuning.ratio(s.cutoff_cents) };
-        let edit = Edit { pitch: self.tuning.ratio_fixed(cents), cutoff, pulse, hold: s.hold_pitch, bypass: s.bus.on };
+        // A note by its pitch: the frequency register the note is on this chip's clock,
+        // for the grain to take its voice to. 440 Hz is MIDI note 69.
+        let target = absolute.then(|| 440.0 * self.tuning.ratio(cents.saturating_sub(6_900)) * 16_777_216.0 / self.capture.clock_hz as f64);
+        let pitch = if absolute { ONE } else { self.tuning.ratio_fixed(cents) };
+        let edit = Edit { pitch, cutoff, pulse, hold: s.hold_pitch, bypass: s.bus.on, ..Edit::NONE };
         let pan = (0.5 + side * s.spread.clamp(0.0, 1.0)).clamp(0.0, 1.0);
         let serial = self.started;
         self.started += 1;
         let slot = &mut self.slots[slot];
-        slot.begin(&self.capture, self.rate, start, edit, s.voices, voice_draw);
+        slot.begin(&self.capture, self.rate, start, edit, if absolute { 1 } else { s.voices }, voice_draw, target);
         slot.active = true;
         slot.serial = serial;
         slot.age = 0;
@@ -970,12 +1029,12 @@ impl Engine {
                 // The notes in the order of their places: one order, one output.
                 if let Some(at) = self.notes.iter().position(|n| n.held && n.due >= n.next) {
                     self.notes[at].due -= self.notes[at].next;
-                    self.notes[at].next = self.start_grain(self.notes[at].cents, self.notes[at].level);
+                    self.notes[at].next = self.start_grain(self.notes[at].cents, self.notes[at].absolute, self.notes[at].level);
                     continue;
                 }
             } else if self.due >= self.next {
                 self.due -= self.next;
-                self.next = self.start_grain(0, 1.0);
+                self.next = self.start_grain(0, false, 1.0);
                 continue;
             }
             // Up to the sample the next grain is due on, and no more than a chunk.
@@ -1200,7 +1259,7 @@ mod tests {
                         let what = format!("{model:?}, clock {clock_hz}, {rate} Hz, from {start}, {edit:?}");
                         let capture = &engine.capture;
                         let slot = &mut engine.slots[0];
-                        slot.begin(capture, rate, start, edit, 3, 0);
+                        slot.begin(capture, rate, start, edit, 3, 0, None);
                         let mut grain = vec![0.0f32; len];
                         for part in grain.chunks_mut(1 + round * 13) {
                             slot.render(capture, rate, part);
@@ -1253,7 +1312,7 @@ mod tests {
             let edit = Edit { hold: true, pitch: if round % 2 == 0 { ONE } else { tuning.ratio_fixed(700) }, ..Edit::NONE };
             let capture = &engine.capture;
             let slot = &mut engine.slots[0];
-            slot.begin(capture, rate, start, edit, 3, 0);
+            slot.begin(capture, rate, start, edit, 3, 0, None);
             let mut grain = vec![0.0f32; 12_000];
             slot.render(capture, rate, &mut grain);
             let want = whole(capture, &edited(capture, capture.cycle_of(start, rate), edit), rate);

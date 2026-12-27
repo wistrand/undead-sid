@@ -137,6 +137,7 @@
         <label class="check"><input type="checkbox" id="skip" checked> keep out of silence</label>
         <label class="check"><input type="checkbox" id="hold"> hold arpeggios</label>
         <label class="check"><input type="checkbox" id="keys"> notes from keys (k)</label>
+        <label class="check"><input type="checkbox" id="abs" checked> one voice on the note</label>
         <label class="check">voices <select id="voices"><option value="3">all three</option><option value="2">two of them</option><option value="1">one of them</option></select></label>
         <label class="check">filter <select id="filter"><option value="own">each grain's own</option><option value="follow">shared, as the tune's</option><option value="manual">shared, set here</option></select></label>
         <label class="check">kind <select id="fmode"><option value="16">low pass</option><option value="32">band pass</option><option value="64">high pass</option><option value="80">notch</option></select></label>
@@ -178,8 +179,9 @@
         held for most of "note, s" and let go, at the pitch the tune first plays it, and
         cut where its sound ends: many instruments are over in a fraction of a second. With "notes from keys", grains start only while a note is
         held, at the note's pitch from the marked key: on the two rows from Z and from Q
-        (over a tune a key is an interval and Q the tune's own pitch; over an instrument a key
-        is the note itself and Q middle C), on the keys drawn, or on a MIDI keyboard. A change
+        (a key is the note itself and Q middle C; over a whole tune, with "one voice on the note", each grain of a note plays one
+        voice of the three, moved onto the note and kept there while the tune goes on; without it a key is an interval,
+        Q the tune's own pitch, and all three voices move together), on the keys drawn, or on a MIDI keyboard. A change
         applies to the grains that start after it. "attack" is the share of a grain its
         window takes to rise: 50 % is the even window, a few percent makes a note from
         the keys start at once. "keep out of silence" starts a grain where the tune sounds
@@ -211,6 +213,6 @@
   </div>
 </footer>
 
-<script src="grains.js?v=20261227i"></script>
+<script src="grains.js?v=20261227k"></script>
 </body>
 </html>

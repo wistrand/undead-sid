@@ -121,7 +121,8 @@ class GrainProcessor extends AudioWorkletProcessor {
     } else if (m.type === 'note') {
       // A note held over a new capture is gone with the instance before.
       if (!this.x) return;
-      if (m.on) this.x.gr_note_on(m.id, m.cents, m.level);
+      if (m.on && m.absolute) this.x.gr_note_at(m.id, m.cents, m.level);
+      else if (m.on) this.x.gr_note_on(m.id, m.cents, m.level);
       else this.x.gr_note_off(m.id);
     } else if (m.type === 'seek') {
       if (this.x) { this.x.gr_seek(m.seconds); this.report(); }

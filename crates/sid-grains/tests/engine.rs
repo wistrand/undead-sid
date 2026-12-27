@@ -548,3 +548,51 @@ fn without_an_arpeggio_the_hold_changes_nothing() {
     assert!((0..3).all(|v| capture().arpeggios(v).is_empty()));
     assert!(sound(true, 1) == sound(false, 1));
 }
+
+#[test]
+fn a_note_played_by_its_pitch_is_that_pitch_whatever_the_tune_plays() {
+    // Voice 2 alone, a sawtooth: one note for half a second, then one a fourth up.
+    let half = PAL_CLOCK_HZ as u64 / 2;
+    let mut writes = Vec::new();
+    for (cycle, addr, val) in [(0u64, 8u8, 0x1Du8), (0, 7, 0x45), (0, 12, 0x00), (0, 13, 0xF0), (0, 11, 0x21), (half, 7, 0x12), (half + 9, 8, 0x27)] {
+        writes.push(sid_core::RegWrite { cycle, addr, val });
+    }
+    let make = || Capture::settled(ChipModel::Mos8580, PAL_CLOCK_HZ, false, Some(0x0F), writes.clone(), 2 * half, 200);
+    // Cycles of the wave a second: each time it has been well above zero and comes well under.
+    let hz = |s: &[f32]| {
+        let (mut up, mut count) = (false, 0);
+        for &x in s {
+            if x > 0.02 {
+                up = true;
+            } else if x < -0.02 && up {
+                up = false;
+                count += 1;
+            }
+        }
+        count as f64 * RATE as f64 / s.len() as f64
+    };
+    for (midi, want) in [(69, 440.0), (57, 220.0), (76, 659.26)] {
+        // In the first note, in the second, and from the first into the second.
+        for at in [4_000u64, 30_000, 20_000] {
+            let mut engine = Engine::new(make(), RATE, 12, 3);
+            // One grain: several at once would each add a jump to a cycle.
+            engine.set_settings(Settings { frozen: true, length: 12_000, density: ONE / 100, level: 1.0, ..Settings::default() });
+            engine.set_gated(true);
+            engine.seek(at);
+            engine.note_on_at(1, midi * 100, 1.0);
+            let (left, _) = render(&mut engine, 10_000, 128);
+            assert!(engine.grains().count() == 1 && engine.grains().all(|g| g.muted == 0b101), "one voice, the one that sounds");
+            let got = hz(&left[3_000..9_000]);
+            // Counted over an eighth of a second: to a cycle, which is 8 Hz.
+            assert!((got - want).abs() < 9.0, "note {midi} from {at}: {got} Hz for {want}");
+        }
+    }
+    // The plain note is an interval, as it was: the tune's own pitch moved.
+    let mut engine = Engine::new(make(), RATE, 12, 3);
+    engine.set_settings(Settings { frozen: true, length: 12_000, density: 12 * ONE, ..Settings::default() });
+    engine.set_gated(true);
+    engine.seek(4_000);
+    engine.note_on(1, 1200, 1.0);
+    render(&mut engine, 2_000, 128);
+    assert!(engine.grains().all(|g| g.pitch == 2 * ONE && g.muted == 0));
+}
