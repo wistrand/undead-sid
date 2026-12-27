@@ -46,7 +46,7 @@
 use sid_core::analog::OutputPath;
 use sid_core::envelope::{rate_period, RATE_COUNTER_WRAP};
 use sid_core::filter::{MODE_BP, MODE_HP, MODE_LP};
-use sid_core::{SidRunner, PAL_CLOCK_HZ};
+use sid_core::{RegWrite, SidRunner, PAL_CLOCK_HZ};
 
 pub use sid_core::ChipModel;
 
@@ -716,6 +716,9 @@ struct Chip {
     samples: u64,
     /// The last value written to each register, or [UNKNOWN].
     written: [u16; REGS],
+    /// Every write sent to the chip, in the order sent, where they are kept
+    /// ([note_writes]). Never on a real-time thread: it grows.
+    log: Option<Vec<RegWrite>>,
 }
 
 impl Chip {
@@ -736,7 +739,15 @@ impl Chip {
         }
         let mut written = [UNKNOWN; REGS];
         written[0x18] = MASTER_VOLUME as u16;
-        Chip { runner, samples, written }
+        Chip { runner, samples, written, log: None }
+    }
+
+    /// A write to the chip at `cycle`, kept too where writes are kept.
+    fn put(&mut self, cycle: u64, addr: u8, value: u8) {
+        self.runner.enqueue(cycle, addr, value);
+        if let Some(log) = &mut self.log {
+            log.push(RegWrite { cycle, addr, val: value });
+        }
     }
 
     /// The sample whose rendering clocks chip cycle `cycle`: a write for that cycle
@@ -1159,7 +1170,7 @@ impl Instrument {
             chip.runner.clear_envelopes();
             for voice in 0..VOICES {
                 let addr = voice * 7 + 4;
-                chip.runner.enqueue(at, addr as u8, CTRL_TEST);
+                chip.put(at, addr as u8, CTRL_TEST);
                 chip.written[addr] = CTRL_TEST as u16;
                 writes += 1;
             }
@@ -1178,14 +1189,14 @@ impl Instrument {
                 if voice.retrigger && value & CTRL_GATE != 0 && gate_is_up {
                     // The envelope restarts on a gate edge, seen when the register is
                     // written: off and on again in the same cycle is enough.
-                    chip.runner.enqueue(at, addr as u8, value & !CTRL_GATE);
+                    chip.put(at, addr as u8, value & !CTRL_GATE);
                     chip.written[addr] = (value & !CTRL_GATE) as u16;
                     writes += 1;
                 }
                 voice.retrigger = false;
             }
             if chip.written[addr] != value as u16 {
-                chip.runner.enqueue(at, addr as u8, value);
+                chip.put(at, addr as u8, value);
                 chip.written[addr] = value as u16;
                 writes += 1;
             }
@@ -1333,10 +1344,13 @@ impl Instrument {
         }
 
         let mut writes = 0;
-        let Chip { runner, written, .. } = &mut self.chips[self.active];
+        let Chip { runner, written, log, .. } = &mut self.chips[self.active];
         let mut write = |written: &mut [u16; REGS], addr: usize, value: u8, cycle: u64| {
             if written[addr] != value as u16 {
                 runner.enqueue(cycle, addr as u8, value);
+                if let Some(log) = log.as_mut() {
+                    log.push(RegWrite { cycle, addr: addr as u8, val: value });
+                }
                 written[addr] = value as u16;
                 writes += 1;
             }
@@ -1455,11 +1469,109 @@ impl Instrument {
     }
 }
 
+/// The writes of [note_writes].
+pub struct NoteWrites {
+    /// In order of cycle, from cycle zero: where the note was asked for. Every cycle
+    /// is below [NoteWrites::cycles]. Each of the 25 registers is written at least
+    /// once but the volume register where the patch leaves it as it starts.
+    pub writes: Vec<RegWrite>,
+    /// The stretch the list covers.
+    pub cycles: u64,
+    /// The clock the cycles count: the instrument's chip always runs on the PAL clock.
+    pub clock_hz: u32,
+    /// The volume register before the first write: a chip that plays the list starts
+    /// settled on it (`SidRunner::start_settled`), as the instrument's own does.
+    pub start_volume: u8,
+}
+
+/// One note as an [Instrument] plays it, as the register writes it sends its chip:
+/// `note` (with `chord`, [Instrument::note_on_chord]) asked for at cycle zero on an
+/// instrument that has played nothing, let go after `held_cycles` and followed for
+/// `cycles` in all. What a capture of the granular engine is made from when the
+/// source is a patch and not a tune (agent_docs/plan-granular-sid.md).
+///
+/// The same arguments give the same writes. They are the writes of a real instrument
+/// run at `sample_rate`, so they move with it: the instrument writes at the start of
+/// a sample, and counts its ticks in samples. `tight` is [Instrument::set_tight]; with
+/// it the gate rises some cycles after zero. The pitch bend is at rest, and the
+/// note starts on a tick, where a played one starts anywhere in it.
+///
+/// Builds an instrument and allocates: not for a real-time thread.
+pub fn note_writes(model: ChipModel, sample_rate: u32, patch: &Patch, tight: bool, note: u8, chord: u8, held_cycles: u64, cycles: u64) -> NoteWrites {
+    let mut instrument = Instrument::new(model, sample_rate);
+    instrument.set_patch(patch);
+    instrument.set_tight(tight);
+    let chip = &mut instrument.chips[instrument.active];
+    let (zero, rate) = (chip.runner.cycle(), chip.runner.sample_rate() as u128);
+    chip.log = Some(Vec::new());
+    instrument.note_on_chord(note, chord);
+    let total = (cycles as u128 * rate).div_ceil(PAL_CLOCK_HZ as u128) as u64;
+    let held = ((held_cycles as u128 * rate / PAL_CLOCK_HZ as u128) as u64).min(total);
+    let mut scratch = [0.0f32; 256];
+    for stretch in [held, total - held] {
+        let mut left = stretch;
+        while left > 0 {
+            let n = left.min(scratch.len() as u64) as usize;
+            instrument.render(&mut scratch[..n]);
+            left -= n as u64;
+        }
+        instrument.note_off(note);
+    }
+    let mut writes = instrument.chips[instrument.active].log.take().unwrap_or_default();
+    for w in &mut writes {
+        w.cycle -= zero;
+    }
+    // A gate held back is sent ahead of its cycle: stable, so one cycle keeps its order.
+    writes.sort_by_key(|w| w.cycle);
+    writes.retain(|w| w.cycle < cycles);
+    NoteWrites { writes, cycles, clock_hz: PAL_CLOCK_HZ, start_volume: MASTER_VOLUME }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const RATE: u32 = 48_000;
+
+    #[test]
+    fn a_notes_writes_are_what_the_instrument_sends_its_chip() {
+        let (held, cycles) = (PAL_CLOCK_HZ as u64 / 4, PAL_CLOCK_HZ as u64 / 2);
+        for tight in [false, true] {
+            for model in [ChipModel::Mos6581, ChipModel::Mos8580] {
+                let patch = Patch::default();
+                let got = note_writes(model, RATE, &patch, tight, 57, 0, held, cycles);
+                let again = note_writes(model, RATE, &patch, tight, 57, 0, held, cycles);
+                assert!(got.writes.iter().zip(&again.writes).all(|(a, b)| (a.cycle, a.addr, a.val) == (b.cycle, b.addr, b.val)) && got.writes.len() == again.writes.len());
+                assert!(got.writes.windows(2).all(|w| w[0].cycle <= w[1].cycle) && got.writes.iter().all(|w| w.cycle < cycles));
+                // The gate of the first voice: up at the start, down where the note was let go.
+                let gate: Vec<(u64, bool)> = got.writes.iter().filter(|w| w.addr == 4).map(|w| (w.cycle, w.val & CTRL_GATE != 0)).collect();
+                let up = gate.iter().find(|g| g.1).expect("a gate").0;
+                let down = gate.iter().rev().find(|g| !g.1 && g.0 > up).expect("a release").0;
+                let sample = PAL_CLOCK_HZ as u64 / RATE as u64 + 1;
+                // Held back, a gate waits 12 ms at the most, and the note keeps its length.
+                let late = if tight { PAL_CLOCK_HZ as u64 * 12 / 1000 } else { 0 };
+                assert!(up <= late, "gate up at {up}");
+                assert!(down + sample >= held && down <= held + late + sample, "gate down at {down}");
+                // The same registers as an instrument played the same way has sent.
+                let mut live = Instrument::new(model, RATE);
+                live.set_patch(&patch);
+                live.set_tight(tight);
+                live.note_on(57);
+                let held_samples = (held * RATE as u64 / PAL_CLOCK_HZ as u64) as usize;
+                let total = (cycles * RATE as u64).div_ceil(PAL_CLOCK_HZ as u64) as usize;
+                render(&mut live, held_samples);
+                live.note_off(57);
+                render(&mut live, total - held_samples);
+                let mut regs = [0u8; REGS];
+                regs[0x18] = got.start_volume;
+                for w in &got.writes {
+                    regs[w.addr as usize] = w.val;
+                }
+                assert_eq!(regs, live.registers());
+                assert_eq!(regs[0] as u16 | (regs[1] as u16) << 8, freq_register(57));
+            }
+        }
+    }
 
     fn peak(samples: &[f32]) -> f32 {
         samples.iter().fold(0.0, |m, s| m.max(s.abs()))

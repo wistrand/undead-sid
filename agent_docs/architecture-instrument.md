@@ -32,6 +32,7 @@ Instrument::render(out)
 | pitch              | `freq_register_fine`, `TOP_OCTAVE`    | 1/256-semitone pitch to the frequency register, by table              |
 | two chips          | `Instrument::chips`, `set_model`      | both revisions allocated, only the active one clocked                 |
 | display            | `registers`, `envelope`, `held_note`  | what the chip was last sent, envelope levels, held notes; safe to call on the audio thread |
+| a note as writes   | `note_writes`, `Chip::log`            | one note of a patch as the register writes sent to the chip, for a capture of the granular engine ([plan-granular-sid.md](plan-granular-sid.md)); allocates, never on the audio thread |
 
 ## Decisions and why
 
@@ -217,6 +218,10 @@ Local to this crate. The global ones are in `CLAUDE.md`.
   one render only the last shows, so a gate off and on again within it is not seen.
   During a wait the envelope registers hold the rates that shorten it, not the old
   note's.
+- `note_writes` runs a whole instrument, both chips settled first, to get one note's
+  writes: the gate timing of `set_tight` reads the chip's envelope counter, so the
+  writes cannot be had without a chip. Its note starts at the start of a tick and with
+  the pitch bend at rest. The writes move with the sample rate, as the instrument's do.
 - Events between renders are not ordered in time: two changes before one render both land
   on its first sample.
 

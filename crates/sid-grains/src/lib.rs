@@ -487,6 +487,14 @@ pub struct Settings {
     pub hold_pitch: bool,
     /// The filter all grains share. Unlike the rest it is in force at once.
     pub bus: Bus,
+    /// The stretch of the capture the cursor loops in, as its first sample and the
+    /// one after its last: the scan wraps from the end to the start on the sample,
+    /// and a grain starts inside it whatever the scatter and its note's position say,
+    /// held at the edge and not wrapped. A grain that starts there still runs its
+    /// length, past the end. None is the whole capture. In force at once: a cursor
+    /// outside is held to the nearer edge. Kept inside the capture, and at least one
+    /// sample long.
+    pub bounds: Option<[u64; 2]>,
     /// A grain's level.
     pub level: f32,
 }
@@ -521,7 +529,7 @@ impl Default for Bus {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { frozen: false, scan: ONE / 4, length: 12_000, density: 16 * ONE, scatter: 0, pitch_cents: 0, detune_cents: 0, cutoff_cents: 0, spread: 0.0, attack: 0.5, jitter: 0.0, seek_sound: false, voices: 3, pulse_offset: 0, pulse_scatter: 0, hold_pitch: false, bus: Bus::default(), level: 0.5 }
+        Settings { frozen: false, scan: ONE / 4, length: 12_000, density: 16 * ONE, scatter: 0, pitch_cents: 0, detune_cents: 0, cutoff_cents: 0, spread: 0.0, attack: 0.5, jitter: 0.0, seek_sound: false, voices: 3, pulse_offset: 0, pulse_scatter: 0, hold_pitch: false, bus: Bus::default(), bounds: None, level: 0.5 }
     }
 }
 
@@ -790,6 +798,12 @@ pub struct Engine {
     change_seed: u32,
     /// The shared filter of each side ([Bus]).
     bus: [Filter; 2],
+    /// Samples since the engine started, modulo [CHUNK], and the tune's cutoff,
+    /// resonance and mode as read where the cursor was when that was last zero: a
+    /// following shared filter changes on samples counted from the start, not on
+    /// where the caller's blocks end.
+    phase: usize,
+    follow: (u16, u8, u8),
     /// Grains start for held notes only ([Engine::set_gated]).
     gated: bool,
     notes: [Note; NOTES],
@@ -820,7 +834,7 @@ impl Engine {
         };
         let bus = Filter::with_clock(params, rate.saturating_mul(OVERSAMPLE));
         let bus = [bus.clone(), bus];
-        Engine { capture, rate, settings: Settings::default(), slots, limit, window: window_table(), tuning: Tuning::new(), cursor: 0, due, next: due, gap_seed: (seed ^ 0x9E37_79B9).max(1), change_seed: (seed ^ 0x7F4A_7C15).max(1), bus, gated: false, notes: [Note { held: false, id: 0, cents: 0, absolute: false, level: 0.0, offset: 0, due: 0, next: 0 }; NOTES], seed: seed.max(1), started: 0, dropped: 0 }
+        Engine { capture, rate, settings: Settings::default(), slots, limit, window: window_table(), tuning: Tuning::new(), cursor: 0, due, next: due, gap_seed: (seed ^ 0x9E37_79B9).max(1), change_seed: (seed ^ 0x7F4A_7C15).max(1), bus, phase: 0, follow: (0, 0, 0), gated: false, notes: [Note { held: false, id: 0, cents: 0, absolute: false, level: 0.0, offset: 0, due: 0, next: 0 }; NOTES], seed: seed.max(1), started: 0, dropped: 0 }
     }
 
     pub fn capture(&self) -> &Capture {
@@ -905,9 +919,22 @@ impl Engine {
         }
     }
 
-    /// Put the cursor on a sample of the capture.
+    /// Put the cursor on a sample of the capture, held inside [Settings::bounds].
     pub fn seek(&mut self, sample: u64) {
-        self.cursor = sample.min(self.capture.samples(self.rate) - 1) << 16;
+        let (from, to) = self.span();
+        self.cursor = sample.clamp(from, to - 1) << 16;
+    }
+
+    /// [Settings::bounds] as they are in force: inside the capture, a sample at least.
+    fn span(&self) -> (u64, u64) {
+        let total = self.capture.samples(self.rate);
+        match self.settings.bounds {
+            Some([from, to]) => {
+                let from = from.min(total - 1);
+                (from, to.clamp(from + 1, total))
+            }
+            None => (0, total),
+        }
     }
 
     /// The cursor, in samples of the capture.
@@ -999,8 +1026,9 @@ impl Engine {
             self.dropped += 1;
             return next;
         };
-        let start = ((self.cursor >> 16) as i64).saturating_add(offset).saturating_add(scatter).clamp(0, total as i64 - 1) as u64;
-        let start = if s.seek_sound { self.capture.sounding_from(start, s.scatter as u64, total) } else { start };
+        let (from, to) = self.span();
+        let start = ((self.cursor >> 16) as i64).saturating_add(offset).saturating_add(scatter).clamp(from as i64, to as i64 - 1) as u64;
+        let start = if s.seek_sound { self.capture.sounding_from(start, s.scatter as u64, total).clamp(from, to - 1) } else { start };
         // At the end of the capture a grain is shorter, and windowed over what it has.
         let length = (s.length.max(1) as u64).min(total - start) as u32;
         let cents = s.pitch_cents.saturating_add(cents).saturating_add(detune as i32);
@@ -1038,7 +1066,9 @@ impl Engine {
         assert!(left.len() == right.len());
         left.fill(0.0);
         right.fill(0.0);
-        let wrap = self.capture.samples(self.rate) << 16;
+        let (from, to) = self.span();
+        let (from, to) = (from << 16, to << 16);
+        self.cursor = self.cursor.clamp(from, to - 1);
         let mut done = 0;
         while done < left.len() {
             if self.gated {
@@ -1063,7 +1093,12 @@ impl Engine {
             } else {
                 (self.next - self.due).div_ceil(density)
             };
-            let n = (left.len() - done).min(CHUNK).min(to_next.min(CHUNK as u64) as usize);
+            if self.phase == 0 {
+                let reg = self.capture.registers_near(self.capture.cycle_of(self.cursor >> 16, self.rate));
+                self.follow = ((reg[0x16] as u16) << 3 | (reg[0x15] & 7) as u16, reg[0x17] >> 4, reg[0x18] & (MODE_LP | MODE_BP | MODE_HP));
+            }
+            let n = (left.len() - done).min(CHUNK - self.phase).min(to_next.min(CHUNK as u64) as usize);
+            self.phase = (self.phase + n) % CHUNK;
             let (l, r) = (&mut left[done..done + n], &mut right[done..done + n]);
             let mut raw = [0.0f32; CHUNK];
             for slot in self.slots.iter_mut().filter(|slot| slot.active) {
@@ -1089,7 +1124,8 @@ impl Engine {
                 self.due += density * n as u64;
             }
             if !self.settings.frozen {
-                self.cursor = (self.cursor + self.settings.scan as u64 * n as u64) % wrap;
+                let cursor = self.cursor + self.settings.scan as u64 * n as u64;
+                self.cursor = if cursor >= to { from + (cursor - from) % (to - from) } else { cursor };
             }
             done += n;
         }
@@ -1107,11 +1143,9 @@ impl Engine {
             return;
         }
         let (fc, res, mode) = if b.follow {
-            let at = self.capture.cycle_of(self.cursor >> 16, self.rate);
-            let reg = self.capture.registers_near(at);
-            let fc = (reg[0x16] as u16) << 3 | (reg[0x15] & 7) as u16;
+            let (fc, res, mode) = self.follow;
             let fc = if self.settings.cutoff_cents == 0 { fc } else { self.capture.cutoff_shifted(fc, self.tuning.ratio(self.settings.cutoff_cents)) };
-            (fc, reg[0x17] >> 4, reg[0x18] & (MODE_LP | MODE_BP | MODE_HP))
+            (fc, res, mode)
         } else {
             (b.cutoff.min(2047), b.resonance.min(15), b.mode & (MODE_LP | MODE_BP | MODE_HP))
         };

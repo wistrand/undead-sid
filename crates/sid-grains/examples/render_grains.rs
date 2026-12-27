@@ -94,6 +94,7 @@ fn main() {
         pulse_scatter: number("--pulse-scatter", 0) as u32,
         hold_pitch: args.iter().any(|a| a == "--hold"),
         bus,
+        bounds: None,
         // About the level of one chip when the windows overlap this many deep.
         level: 1.0 / ((density as f32 * length as f32 / 1000.0).max(1.0)).sqrt_by_steps(),
     });

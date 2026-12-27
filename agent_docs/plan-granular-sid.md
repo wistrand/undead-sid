@@ -471,7 +471,30 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
   while another plays its tail. A call of its own, kept when a note is held again
   in place, zero for a new note, clamped into the capture as a scattered start is.
   In the engine only: the lab page and `gr_*` do not use it.
+- For grains in the plugin (asked for from the plugin's side, 2026-12-27; neither is
+  used by the lab page here or by `gr_*`):
+  - `sid_instrument::note_writes`: one note of a `Patch` as the writes an
+    `Instrument` sends its chip, for a `Capture` made from a patch with no tune and
+    no `Song`. They depend on the whole patch, the gate timing (`set_tight`), the
+    sample rate, the note and its chord; not on the output level, and the pitch
+    bend is at rest.
+  - `Settings::bounds`: the stretch of the capture the cursor loops in, and that
+    grains start in after the scatter and a note's position. One note of an
+    instrument is mostly silence after its sound, and a scan over the whole of it
+    is mostly silent. A grain's start is held, not its end: a grain plays the
+    capture at the capture's own speed whatever its pitch, so it ends `length`
+    samples after its start, and a caller that wants whole grains inside gives
+    bounds that end that much earlier.
+  - The following shared filter read the tune's registers at the start of each
+    chunk, and a chunk ended where the caller's block did, so its output could
+    depend on the block size. Found from the code, 2026-12-27, when asked whether
+    one seed still gives one output; not shown on a tune. It now reads them every
+    `CHUNK` samples counted from the engine's start (`Engine::phase`).
+  - Reported from the plugin's lab, not looked into here: `Capture::peaks` reads a
+    pulse swept to full width as loud (a needle once a period, as tall as the wave
+    and not heard), so `Settings::seek_sound` can take silence of that kind for
+    sound.
 - Whether a grain needs an output path of its own: asked 2026-12-27, the user left
   it open.
-- The user stopped the granular work here on 2026-12-27; the plugin's front end is
-  not started and no handover is written.
+- The user stopped the lab page's work here on 2026-12-27. The plugin's front end is
+  the plugin repository's to plan; it has asked for the two additions above.

@@ -639,3 +639,74 @@ fn a_held_note_has_a_position_of_its_own_from_the_cursor() {
     let near = starts(&mut engine);
     assert!(near.len() >= 2 && near.iter().all(|&s| (29_500..=30_500).contains(&s)), "{near:?}");
 }
+
+#[test]
+fn the_cursor_loops_inside_its_bounds_and_grains_start_there() {
+    let mut engine = Engine::new(capture(), RATE, 16, 5);
+    let total = engine.capture().samples(RATE);
+    assert!(total > 80_000);
+    engine.set_settings(Settings { frozen: false, scan: ONE, length: 1_000, density: 100 * ONE, scatter: 0, bounds: Some([20_000, 26_000]), ..Settings::default() });
+    // A seek is held inside, at the edge.
+    engine.seek(total - 1);
+    assert_eq!(engine.cursor(), 25_999);
+    engine.seek(0);
+    assert_eq!(engine.cursor(), 20_000);
+    // The scan wraps on the sample, whatever the blocks.
+    let mut at = 0u64;
+    for block in [1usize, 37, 64, 500, 4_096, 9_001] {
+        render(&mut engine, block, block);
+        at += block as u64;
+        assert_eq!(engine.cursor(), 20_000 + at % 6_000, "after blocks of {block}");
+        assert!(engine.grains().all(|g| (20_000..26_000).contains(&g.start)));
+    }
+    assert!(engine.started() > 20);
+    // A note's position and the scatter do not take a start outside: held, not wrapped.
+    let starts = |engine: &mut Engine| {
+        render(engine, 3_000, 128);
+        engine.grains().map(|g| g.start).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+    };
+    engine.set_settings(Settings { frozen: true, scatter: 4_000, ..engine.settings() });
+    engine.seek(23_000);
+    engine.set_gated(true);
+    engine.note_on(1, 0, 1.0);
+    engine.note_position(1, 50_000);
+    assert_eq!(starts(&mut engine), [25_999]);
+    engine.note_position(1, -50_000);
+    assert_eq!(starts(&mut engine), [20_000]);
+    engine.note_position(1, 0);
+    let near = starts(&mut engine);
+    assert!(near.len() >= 2 && near.iter().all(|&s| (20_000..26_000).contains(&s)), "{near:?}");
+    // New bounds are in force at once: a cursor outside is held to the nearer edge.
+    engine.set_settings(Settings { bounds: Some([40_000, 41_000]), ..engine.settings() });
+    render(&mut engine, 1, 1);
+    assert_eq!(engine.cursor(), 40_000);
+    // Bounds that make no stretch are a sample of the capture.
+    engine.set_settings(Settings { bounds: Some([total + 5, 3]), frozen: false, ..engine.settings() });
+    render(&mut engine, 500, 64);
+    assert_eq!(engine.cursor(), total - 1);
+    // And none is the whole capture again.
+    engine.set_settings(Settings { bounds: None, ..engine.settings() });
+    render(&mut engine, 500, 64);
+    assert_eq!(engine.cursor(), 499);
+}
+
+#[test]
+fn a_following_filter_a_loop_and_a_seek_give_one_output_whatever_the_block_size() {
+    let run = |block: usize| {
+        let mut engine = Engine::new(capture(), RATE, 12, 7);
+        engine.set_settings(Settings { scan: 3 * ONE, bounds: Some([10_000, 40_000]), bus: Bus { on: true, follow: true, ..Bus::default() }, ..busy() });
+        let (mut l, mut r) = render(&mut engine, 30_011, block);
+        // The same changes on the same samples.
+        engine.seek(35_000);
+        engine.set_settings(Settings { scan: 5 * ONE, cutoff_cents: 900, bounds: Some([30_000, 70_000]), ..engine.settings() });
+        let (l2, r2) = render(&mut engine, 30_000, block);
+        l.extend(l2);
+        r.extend(r2);
+        (bits(&l), bits(&r), engine.started(), engine.cursor())
+    };
+    let whole = run(60_011);
+    for block in [1, 63, 64, 128, 173, 4_096] {
+        assert!(run(block) == whole, "blocks of {block}");
+    }
+    assert!(whole.2 > 30 && whole.0.iter().any(|&b| f32::from_bits(b).abs() > 0.01));
+}
