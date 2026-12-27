@@ -3,6 +3,13 @@
 //!
 //! Usage: render_grains <trace.regstream> <out.wav> [--preset NAME] [--secs N] [--grains N]
 //!        [--rate HZ] [--model 6581|8580] [--clock pal|ntsc] [--seed N] [--tail FRAMES]
+//!        [--voices 1|2|3] [--pulse N] [--pulse-scatter N] [--hold]
+//!        [--bus follow|lp|bp|hp|notch] [--bus-cutoff 0..2047] [--bus-res 0..15] [--drive X]
+//!
+//! The second and third lines are the settings beyond the prototype's: how many voices
+//! a grain plays, its pulse width moved (signed, in register steps) and scattered, a
+//! voice held through an arpeggio, and the shared filter: `follow` for the tune's own
+//! settings at the cursor, or a kind with the cutoff, resonance and drive given.
 //!
 //! The presets are the prototype's, as starting points (agent_docs/plan-granular-sid.md,
 //! "Controls"): amber-haze, frozen-glass, bit-rain, low-orbit, single-grain. A start
@@ -10,7 +17,7 @@
 //! machine they were taken on.
 
 use sid_core::{trace, ChipModel, NTSC_CLOCK_HZ, PAL_CLOCK_HZ};
-use sid_grains::{Capture, Engine, Settings, ONE};
+use sid_grains::{Bus, Capture, Engine, Settings, ONE};
 use std::io::Write;
 use std::time::Instant;
 
@@ -29,7 +36,7 @@ const PRESETS: [(&str, u64, bool, u64, u32, u64, i32, u32, i32); 5] = [
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: render_grains <trace.regstream> <out.wav> [--preset NAME] [--secs N] [--grains N] [--rate HZ] [--model 6581|8580] [--clock pal|ntsc] [--seed N] [--tail FRAMES]");
+        eprintln!("usage: render_grains <trace.regstream> <out.wav> [--preset NAME] [--secs N] [--grains N] [--rate HZ] [--model 6581|8580] [--clock pal|ntsc] [--seed N] [--tail FRAMES] [--voices 1|2|3] [--pulse N] [--pulse-scatter N] [--hold] [--bus follow|lp|bp|hp|notch] [--bus-cutoff N] [--bus-res N] [--drive X]");
         std::process::exit(2);
     }
     let option = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str);
@@ -49,6 +56,18 @@ fn main() {
         panic!("unknown --preset {name} ({})", PRESETS.map(|p| p.0).join("|"));
     };
     let rate = number("--rate", 48_000) as u32;
+    let drive = option("--drive").map_or(1.0, |s| s.parse::<f32>().expect("--drive takes a number"));
+    let filter = |mode: u8| Bus { on: true, follow: false, cutoff: number("--bus-cutoff", 1024).min(2047) as u16, resonance: number("--bus-res", 8).min(15) as u8, mode, drive };
+    let bus = match option("--bus") {
+        None => Bus::default(),
+        Some("follow") => Bus { on: true, follow: true, drive, ..Bus::default() },
+        Some("lp") => filter(0x10),
+        Some("bp") => filter(0x20),
+        Some("hp") => filter(0x40),
+        Some("notch") => filter(0x50),
+        Some(other) => panic!("unknown --bus {other} (follow|lp|bp|hp|notch)"),
+    };
+    let pulse_offset = option("--pulse").map_or(0, |s| s.parse::<i32>().expect("--pulse takes a whole number"));
     let ms = |t: u64| t * rate as u64 / 1000;
 
     let writes = trace::parse(&std::fs::read_to_string(&args[1]).expect("read trace")).expect("parse trace");
@@ -70,11 +89,11 @@ fn main() {
         attack: 0.5,
         jitter: 0.0,
         seek_sound: false,
-        voices: 3,
-        pulse_offset: 0,
-        pulse_scatter: 0,
-        hold_pitch: false,
-        bus: Default::default(),
+        voices: number("--voices", 3) as u8,
+        pulse_offset,
+        pulse_scatter: number("--pulse-scatter", 0) as u32,
+        hold_pitch: args.iter().any(|a| a == "--hold"),
+        bus,
         // About the level of one chip when the windows overlap this many deep.
         level: 1.0 / ((density as f32 * length as f32 / 1000.0).max(1.0)).sqrt_by_steps(),
     });

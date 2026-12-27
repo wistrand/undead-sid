@@ -5,7 +5,7 @@
 
 // Changed whenever grains.js, grains-worklet.js or sid_grains.wasm change together, with
 // the ?v= in grains.html.
-const BUILD = '20261227k';
+const BUILD = '20261227m';
 const statsLine = document.createElement('span');
 // Chips made for the pool. "grains at once" picks how many of them are used.
 const POOL = 64;
@@ -92,7 +92,29 @@ function settings() {
   };
 }
 
+// The sliders, boxes and lists are kept in the browser between visits, as the file is.
+const SETTINGS = 'undead-sid.grains.settings';
+const BOXES = ['frozen', 'auto', 'skip', 'hold', 'abs'];
+const LISTS = ['voices', 'filter', 'fmode'];
+function keepSettings() {
+  const kept = {};
+  for (const id in SLIDERS) kept[id] = el[id].value;
+  for (const id of BOXES) kept[id] = el[id].checked;
+  for (const id of LISTS) kept[id] = el[id].value;
+  try { localStorage.setItem(SETTINGS, JSON.stringify(kept)); } catch (err) { /* no storage: nothing kept */ }
+}
+function restoreSettings() {
+  let kept = null;
+  try { kept = JSON.parse(localStorage.getItem(SETTINGS)); } catch (err) { return; }
+  if (!kept || typeof kept !== 'object') return;
+  // A range input keeps a value within its own limits; a list only one it has.
+  for (const id in SLIDERS) if (id in kept && Number.isFinite(Number(kept[id]))) el[id].value = kept[id];
+  for (const id of BOXES) if (typeof kept[id] === 'boolean') el[id].checked = kept[id];
+  for (const id of LISTS) if ([...el[id].options].some((o) => o.value === kept[id])) el[id].value = kept[id];
+}
+
 function send() {
+  keepSettings();
   for (const id in SLIDERS) el[id].nextElementSibling.textContent = SLIDERS[id](Number(el[id].value));
   if (node) node.port.postMessage({ type: 'set', settings: settings(), max: Number(el.max.value) });
 }
@@ -641,7 +663,7 @@ el.auto.addEventListener('change', send);
 el.skip.addEventListener('change', send);
 el.hold.addEventListener('change', send);
 // Notes held are of the kind they were pressed as: let them go.
-el.abs.addEventListener('change', releaseAll);
+el.abs.addEventListener('change', () => { releaseAll(); keepSettings(); });
 for (const id of ['voices', 'filter', 'fmode']) el[id].addEventListener('change', send);
 el.keys.addEventListener('change', keysMode);
 window.addEventListener('blur', releaseAll);
@@ -738,6 +760,7 @@ window.addEventListener('keyup', (e) => {
 
 // A reload can bring the boxes back ticked as they were left: the page follows them.
 el.piano.hidden = !el.keys.checked;
+restoreSettings();
 send();
 requestAnimationFrame(draw);
 restore();

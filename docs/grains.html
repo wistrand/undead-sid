@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>undead-sid: grain lab</title>
 <meta name="description" content="An experiment: granular synthesis in which each grain is a whole SID chip branched from a point in a tune.">
-<meta name="robots" content="noindex">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 240'%3E%3Crect width='240' height='240' rx='52' fill='%238b7ff0'/%3E%3Cpath d='M40 120H82' fill='none' stroke='%234b419f' stroke-width='14' stroke-linecap='square'/%3E%3Cpath d='M90 120V84H126V156H162V84H200' fill='none' stroke='%230e0d1a' stroke-width='14' stroke-linecap='square'/%3E%3C/svg%3E">
 <meta name="theme-color" content="#0e0d1a">
 <meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)">
@@ -139,7 +138,7 @@
         <label class="check"><input type="checkbox" id="keys"> notes from keys (k)</label>
         <label class="check"><input type="checkbox" id="abs" checked> one voice on the note</label>
         <label class="check">voices <select id="voices"><option value="3">all three</option><option value="2">two of them</option><option value="1">one of them</option></select></label>
-        <label class="check">filter <select id="filter"><option value="own">each grain's own</option><option value="follow">shared, as the tune's</option><option value="manual">shared, set here</option></select></label>
+        <label class="check">filter <select id="filter"><option value="manual" selected>shared, set here</option><option value="follow">shared, as the tune's</option><option value="own">each grain's own</option></select></label>
         <label class="check">kind <select id="fmode"><option value="16">low pass</option><option value="32">band pass</option><option value="64">high pass</option><option value="80">notch</option></select></label>
       </div>
 
@@ -213,6 +212,6 @@
   </div>
 </footer>
 
-<script src="grains.js?v=20261227k"></script>
+<script src="grains.js?v=20261227m"></script>
 </body>
 </html>

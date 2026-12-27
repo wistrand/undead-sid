@@ -354,7 +354,8 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
      the cursor by the roll's time scale; a capture that failed after a reload
      left the next one silent. Not fixed, known: the worklet's text reader takes
      no character outside the basic plane (a tune's text has none), and
-     `gr_grains` still fills the shapes and scopes the page no longer draws.
+     `gr_grains` still filled the shapes and scopes the page no longer draws
+     (taken out 2026-12-27).
    - For a fuller sound (2026-12-26; the user found the result often choppy):
      `Settings::seek_sound`, a grain that would start in the tune's silence starts
      where the tune sounds nearest, within the scatter (`Capture::sounding_from`
@@ -433,8 +434,13 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
      grains' peak 0.2 to 0.9 of the capture's there). What is silent by design: a
      cursor at the very end of a capture (a grain has no length left), notes from
      keys with none held, and an instrument after its sound has ended.
-   - Not built for the page: a `.STR` file beside a `.MUS`, keeping settings
-     between visits (the file is kept), a choice of the instrument's note other than the one the tune
+   - Leftovers done 2026-12-27 at the user's word: the sliders, boxes and lists
+     are kept in the browser between visits (`keepSettings` in `docs/grains.js`);
+     `gr_grains` no longer fills shapes and scopes, and `gr_shapes_ptr` and
+     `gr_scopes_ptr` are gone (the engine still keeps both for each grain,
+     `Engine::shape` and `scope`, with their tests); the page is no longer
+     `noindex`; `render_grains` takes the settings of that day.
+   - Not built for the page: a `.STR` file beside a `.MUS`, a choice of the instrument's note other than the one the tune
      first plays (the wasm takes it; the page sends none).
 
 ## Open
@@ -445,11 +451,21 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
 - Whether a grain needs the whole C64 output path each, or the grains can share one
   after the mix. Sharing is not what the chip does and would fail the parity test;
   it is a question of cost only, for after step 1.
-- Tunes that play samples through the volume register: not looked at.
+- Tunes that play samples through the volume register: work fine (the user, by ear
+  on the lab page, 2026-12-27). Not measured.
 - The shared filter, voice masks, pulse width, held arpeggios and notes by their
   pitch (step 7, 2026-12-27) are built and tested but not judged by ear, and their
-  constants are PROVISIONAL. Open: whether the shared filter should be a preset's
-  default; its cost, with `runner_cost` or `render_grains`; the arpeggio thresholds
+  constants are PROVISIONAL. Decided by the user 2026-12-27: the shared filter is the page's default,
+  set by hand ("shared, set here"; the engine's own default stays off, so that its
+  tests and the parity of a plain grain hold). Its cost, measured 2026-12-27 with
+  `render_grains` on the fixture, 48 kHz, 10 s, the machine of step 5's figures, as
+  shares of real time without and with it: amber-haze (9 grains at once) 8580 7.7
+  and 6.6 %, 6581 10.6 and 8.7 %; frozen-glass (14 at once) 8580 10.5 and 10.7 %,
+  6581 18.1 and 14.6 %. So it costs nothing to speak of, and saves on the 6581: a
+  bypassed grain runs no filter of its own. One run each; the figures move by a
+  point or so between runs. Open: the arpeggio thresholds
   against real tunes; which of them the plugin takes.
-- `render_grains` knows none of the 2026-12-27 settings: it renders the prototype's
-  presets only.
+- Whether a grain needs an output path of its own: asked 2026-12-27, the user left
+  it open.
+- The user stopped the granular work here on 2026-12-27; the plugin's front end is
+  not started and no handover is written.

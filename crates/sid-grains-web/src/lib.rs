@@ -47,12 +47,7 @@
 //! - `gr_grains() -> count` and `gr_grains_ptr()`: the grains that sound,
 //!   `GRAIN_WORDS` u32 each: start sample in the capture, samples played, samples in
 //!   all, pitch ratio in 16.16, pan in 0..=65535 from the left, cutoff ratio in 16.16,
-//!   and the grain's number counted from the load. The same call fills
-//!   `gr_shapes_ptr()`: for each of those grains `SHAPE` pairs of f32, the lowest and
-//!   highest sample of each stretch of the grain so far, under its window and before
-//!   its level (`Engine::shape`); and `gr_scopes_ptr()`: for each `SCOPE` f32, the
-//!   grain's last samples before its window, oldest first (`Engine::scope`).
-//!   The page draws neither since 2026-12-26; they are still filled.
+//!   and the grain's number counted from the load.
 //! - `gr_overview(columns, from, to) -> count` and `gr_overview_ptr()`: the stretch of
 //!   the capture from `from` to `to` seconds as `columns` (at most `OVERVIEW_CAP`)
 //!   evenly spaced register images, `OVERVIEW_BYTES` each: for each voice the
@@ -70,7 +65,7 @@
 use core::ptr::addr_of_mut;
 use sid_core::analog::OutputPath;
 use sid_core::ChipModel;
-use sid_grains::{Bus, Capture, Engine, Settings, ONE, PEAK_RATE, SCOPE, SHAPE};
+use sid_grains::{Bus, Capture, Engine, Settings, ONE, PEAK_RATE};
 use sid_player::capture::{instrument_root, instrument_writes, tune_writes, INSTRUMENT_VOLUME};
 use sid_player::song::Song;
 use sid_player::stream::TuneStream;
@@ -123,8 +118,6 @@ static mut TEXT: [u8; TEXT_CAP] = [0; TEXT_CAP];
 static mut TEXT_LEN: usize = 0;
 static mut GRAINS: [u32; GRAIN_WORDS * GRAIN_CAP] = [0; GRAIN_WORDS * GRAIN_CAP];
 static mut OVERVIEW: [u8; OVERVIEW_BYTES * OVERVIEW_CAP] = [0; OVERVIEW_BYTES * OVERVIEW_CAP];
-static mut SCOPES: [f32; SCOPE * GRAIN_CAP] = [0.0; SCOPE * GRAIN_CAP];
-static mut SHAPES: [f32; 2 * SHAPE * GRAIN_CAP] = [0.0; 2 * SHAPE * GRAIN_CAP];
 
 fn state() -> &'static mut Option<State> {
     unsafe { &mut *addr_of_mut!(STATE) }
@@ -192,16 +185,6 @@ pub extern "C" fn gr_overview(columns: u32, from: f64, to: f64) -> u32 {
         column[11] = r[0x18];
     }
     columns as u32
-}
-
-#[no_mangle]
-pub extern "C" fn gr_scopes_ptr() -> u32 {
-    addr_of_mut!(SCOPES) as u32
-}
-
-#[no_mangle]
-pub extern "C" fn gr_shapes_ptr() -> u32 {
-    addr_of_mut!(SHAPES) as u32
 }
 
 #[no_mangle]
@@ -496,14 +479,8 @@ pub extern "C" fn gr_render(n: u32) -> u32 {
 pub extern "C" fn gr_grains() -> u32 {
     let Some(st) = state().as_ref() else { return 0 };
     let out = unsafe { &mut *addr_of_mut!(GRAINS) };
-    let shapes = unsafe { &mut *addr_of_mut!(SHAPES) };
-    let scopes = unsafe { &mut *addr_of_mut!(SCOPES) };
     let mut count = 0;
-    for (((g, words), shape), scope) in st.engine.grains().zip(out.chunks_exact_mut(GRAIN_WORDS)).zip(shapes.chunks_exact_mut(2 * SHAPE)).zip(scopes.chunks_exact_mut(SCOPE)) {
-        st.engine.scope(g.chip, scope);
-        for (pair, to) in st.engine.shape(g.chip).iter().zip(shape.chunks_exact_mut(2)) {
-            to.copy_from_slice(pair);
-        }
+    for (g, words) in st.engine.grains().zip(out.chunks_exact_mut(GRAIN_WORDS)) {
         words[6] = g.serial as u32;
         words[0] = g.start.min(u32::MAX as u64) as u32;
         words[1] = g.age;

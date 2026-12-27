@@ -53,7 +53,7 @@ cargo build --release --workspace --examples           # + the example tools
 ./target/release/examples/compose [out.sid]            # the demo tune; then copy it to docs/tunes/clean_room.sid
 ./target/release/examples/render_trace t.regstream out.wav 48000 50 --c64 --model 8580
 cargo test -p sid-core                                 # likewise -p sid-player, -p sid-instrument, -p sid-grains, -p specmetric
-./target/release/examples/render_grains crates/sid-core/fixtures/grain.regstream out.wav [--preset amber-haze|frozen-glass|bit-rain|low-orbit|single-grain] [--secs N] [--grains N] [--model 6581|8580]   # the granular engine on a trace: a stereo WAV, grains started and dropped, the longest block
+./target/release/examples/render_grains crates/sid-core/fixtures/grain.regstream out.wav [--preset amber-haze|frozen-glass|bit-rain|low-orbit|single-grain] [--secs N] [--grains N] [--model 6581|8580] [--voices 1|2|3] [--pulse N] [--pulse-scatter N] [--hold] [--bus follow|lp|bp|hp|notch] [--bus-cutoff N] [--bus-res N] [--drive X]   # the granular engine on a trace: a stereo WAV, grains started and dropped, the longest block, the share of real time
 SIDPATCH_WRITE_VECTORS=1 cargo test -p sid-player --test sidpatch_vectors   # write the format's expected test results again (crates/sid-player/tests/sidpatch/README.md)
 cargo run --release -p sid-instrument --example render_chord -- [6581|8580] [out.wav]   # a scripted phrase through the instrument
 cargo test -p mos6502 --release                        # needs ./scripts/fetch-dormann.sh once
