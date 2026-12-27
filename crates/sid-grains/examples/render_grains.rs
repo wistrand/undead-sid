@@ -69,6 +69,12 @@ fn main() {
         spread: 0.7,
         attack: 0.5,
         jitter: 0.0,
+        seek_sound: false,
+        voices: 3,
+        pulse_offset: 0,
+        pulse_scatter: 0,
+        hold_pitch: false,
+        bus: Default::default(),
         // About the level of one chip when the windows overlap this many deep.
         level: 1.0 / ((density as f32 * length as f32 / 1000.0).max(1.0)).sqrt_by_steps(),
     });

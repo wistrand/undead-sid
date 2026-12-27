@@ -338,6 +338,63 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
      left the next one silent. Not fixed, known: the worklet's text reader takes
      no character outside the basic plane (a tune's text has none), and
      `gr_grains` still fills the shapes and scopes the page no longer draws.
+   - For a fuller sound (2026-12-26; the user found the result often choppy):
+     `Settings::seek_sound`, a grain that would start in the tune's silence starts
+     where the tune sounds nearest, within the scatter (`Capture::sounding_from`
+     over the peaks: sound is a swing over `LOUD_STRETCHES` stretches above
+     `LOUD_SHARE` of the capture's, both PROVISIONAL). The page has
+     it, and two presets made for it ("Full pad", "Deep pad": long grains,
+     an overlap of 7 to 8, uneven, wide). Layers, pitch changes a grain took one
+     of (an octave under or over, a fifth), were built with it and removed on
+     2026-12-27 at the user's word. Inferred, not measured, as the
+     causes of the choppiness: grains cut from the gaps between a tune's notes;
+     an overlap under about 4; grains dropped at the limit when several notes are
+     held, each a stream of its own. A grain that starts in sound can still run
+     into a gap: only its start is moved.
+   - For the chip's character in the cloud (2026-12-27, from a proposal the user
+     brought; its own figures were measured outside this repository and are not
+     repeated here). Three things, all off by default, and with them off the
+     output is what it was, bit for bit:
+     - A shared filter, `Settings::bus` (`Bus`): one `sid_core::filter::Filter`
+       for each output side after the mix, in `Engine::shared_filter`. With it on
+       a grain's edit has `bypass`: its routing and mode bits are cleared from its
+       first sample on (voice 3's off bit too if that voice was routed, or it
+       would vanish), so every voice of every grain meets in the one filter.
+       Cutoff, resonance and mode are set by hand or follow the tune's registers
+       at the cursor (`Capture::registers_near`, the cutoff moved by
+       `Settings::cutoff_cents`; where the tune has no mode on, the mix passes).
+       The filter is clocked `OVERSAMPLE` times a sample with the input held and
+       the last output taken. `drive` scales the input and is undone after.
+       PROVISIONAL: `OVERSAMPLE`, `BUS_LIMIT`, and any drive above 1, which is
+       outside what the filter was fitted on. Unlike the other settings the bus
+       is in force at once; a grain in flight keeps the routing it started with.
+     - Voice masks, `Settings::voices`: a grain plays one or two of the three
+       voices, the others left out by `SidRunner::set_muted` from its first
+       sample (`left_out`: a voice with gate and waveform is kept first).
+     - Pulse width, `Settings::pulse_offset` and `pulse_scatter`: added to every
+       voice's width in the registers, kept between `PULSE_LOW` and `PULSE_HIGH`
+       unless the tune's own is outside.
+     - Held arpeggios, `Settings::hold_pitch` (the user: tunes with many
+       arpeggios give choppy clouds): a grain leaves a voice's frequency writes
+       out while that voice plays an arpeggio, so each grain has one note of
+       the chord. Where a voice arpeggiates is found at capture (`arpeggios`:
+       `ARP_JUMPS` jumps of two semitones or more, each within a `ARP_GAPS`th of
+       a second of the last; PROVISIONAL, reasoned and not measured on tunes).
+       The first build held every voice for the whole grain and gave long
+       beeps; withdrawn the same day. Known: an arpeggio that runs on through
+       a change of chord is one stretch, so a grain keeps the old chord's note
+       through it; a drum's pitch sweep can count as an arpeggio. Inferred, not
+       measured, as the cause of the choppiness: every grain steps its pitch
+       each frame, and the grains are out of step with each other.
+     The draws for voices and pulse come from a generator of their own
+     (`change_seed`). Tested: pulse and bypass in the crate's parity test, the
+     voices against a plain runner, the filter finite at every corner of its
+     registers on both models. Not measured: the cost, and whether it sounds
+     like one chip; both for the user's ear and `runner_cost`. Known: on a 6581
+     a change of routing moves a DC level, so a grain with a short attack under
+     the shared filter can thump. Not built from the proposal: interval sets
+     (the layers removed the same day), per-voice pitch, waveform swaps, ring
+     and sync, envelope edits, lineage.
    - Silence looked for (2026-12-26): frozen at 78 places in each of four tunes
      under each preset, the page's wasm in Node gave sound at every one (the
      grains' peak 0.2 to 0.9 of the capture's there). What is silent by design: a

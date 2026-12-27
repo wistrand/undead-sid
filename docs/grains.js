@@ -5,15 +5,15 @@
 
 // Changed whenever grains.js, grains-worklet.js or sid_grains.wasm change together, with
 // the ?v= in grains.html.
-const BUILD = '20261227c';
+const BUILD = '20261227i';
 const statsLine = document.createElement('span');
 // Chips made for the pool. "grains at once" picks how many of them are used.
 const POOL = 64;
 
 const $ = (id) => document.getElementById(id);
 const el = {};
-for (const id of ['player', 'file', 'title', 'by', 'tags', 'playBtn', 'prevBtn', 'nextBtn', 'song', 'model', 'chip', 'clock', 'seconds', 'source', 'note', 'vol', 'map', 'stats', 'frozen', 'auto', 'keys', 'piano', 'status',
-  'scan', 'length', 'density', 'scatter', 'max', 'pitch', 'detune', 'cutoff', 'spread', 'level', 'attack', 'jitter']) el[id] = $(id);
+for (const id of ['player', 'file', 'title', 'by', 'tags', 'playBtn', 'prevBtn', 'nextBtn', 'song', 'model', 'chip', 'clock', 'seconds', 'source', 'note', 'vol', 'map', 'stats', 'frozen', 'auto', 'keys', 'skip', 'hold', 'voices', 'filter', 'fmode', 'piano', 'status',
+  'scan', 'length', 'density', 'scatter', 'max', 'pitch', 'detune', 'cutoff', 'spread', 'level', 'attack', 'jitter', 'pw', 'pws', 'fcut', 'fres', 'drive']) el[id] = $(id);
 
 const SLIDERS = {
   scan: (v) => v.toFixed(2) + 'x',
@@ -27,6 +27,11 @@ const SLIDERS = {
   spread: (v) => v.toFixed(2),
   level: (v) => v.toFixed(2),
   jitter: (v) => v + ' %',
+  pw: (v) => (v > 0 ? '+' : '') + v,
+  pws: (v) => '+/-' + v,
+  fcut: (v) => String(v),
+  fres: (v) => String(v),
+  drive: (v) => v.toFixed(2) + 'x',
   attack: (v) => v + ' %, ' + Math.round(v / 100 * Number(el.length.value)) + ' ms',
 };
 
@@ -36,6 +41,9 @@ const PRESETS = {
   glass: { start: 2.31, frozen: true, length: 520, density: 26, scatter: 65, pitch: 12, detune: 9, cutoff: 7 },
   rain: { start: 1.2, frozen: false, length: 65, density: 38, scatter: 1000, pitch: 7, detune: 700, cutoff: 10 },
   orbit: { start: 3.35, frozen: false, length: 590, density: 18, scatter: 400, pitch: -12, detune: 14, cutoff: -9 },
+  // Made here for a full sound: long grains well overlapped, uneven, wide.
+  pad: { frozen: false, length: 700, density: 10, scatter: 90, pitch: 0, detune: 9, cutoff: 0, spread: 0.85, attack: 35, jitter: 60 },
+  deep: { frozen: false, length: 900, density: 9, scatter: 150, pitch: 0, detune: 14, cutoff: 0, spread: 1, attack: 45, jitter: 70 },
   single: { start: 1.3, frozen: true, length: 240, density: 2, scatter: 0, pitch: 0, detune: 0, cutoff: 0 },
 };
 
@@ -69,6 +77,17 @@ function settings() {
     spread: v('spread'),
     attack: v('attack') / 100,
     jitter: v('jitter') / 100,
+    seekSound: el.skip.checked,
+    voices: Number(el.voices.value),
+    hold: el.hold.checked,
+    pulse: v('pw'),
+    pulseScatter: v('pws'),
+    bus: el.filter.value !== 'own',
+    follow: el.filter.value === 'follow',
+    busMode: Number(el.fmode.value),
+    busCutoff: v('fcut'),
+    busResonance: v('fres'),
+    drive: v('drive'),
     level: el.auto.checked ? v('level') / Math.sqrt(overlap) : v('level'),
   };
 }
@@ -204,6 +223,7 @@ function onWorklet(m) {
     overview = null; pending = null; peaks = null; outWave.fill(0); outPart = [0, 0, 0];
     tune.id = ++captures;
     view = { t0: 0, t1: Math.min(CLOSE, tune.seconds) };
+    panned = false;
     // The tune's instruments, once for each capture of the tune.
     if (!alone) {
       el.source.replaceChildren(new Option('the whole tune', '-1'));
@@ -316,12 +336,13 @@ function draw() {
   const lead = playing ? Math.min(0.1, (performance.now() - stateAt) / 1000) : 0;
   const cursor = Math.min(tune.seconds, state.cursor + (el.frozen.checked || dragging ? 0 : lead * Number(el.scan.value)));
   const span = view.t1 - view.t0;
-  if (!dragging) {
+  if (!dragging && !panned) {
     // The stretch shown moves only when it has to: a frozen cursor may sit anywhere
     // in it, a scanning one is kept out of its last part so that what comes is seen.
     // Not while the pointer holds the cursor: the picture would run from under it.
     // It moves a share of the way each frame, so a click far off glides and a scan
-    // rides along.
+    // rides along. Not after the roll was dragged away from the cursor either, until
+    // the cursor is moved by hand or the roll is dragged back over it.
     const still = el.frozen.checked || !playing || Number(el.scan.value) === 0;
     const low = view.t0 + span * 0.02, high = view.t0 + span * (still ? 0.98 : 0.7);
     const off = cursor < low ? cursor - low : cursor > high ? cursor - high : 0;
@@ -613,6 +634,9 @@ el.vol.addEventListener('input', () => { if (gain) gain.gain.value = el.vol.valu
 for (const id in SLIDERS) el[id].addEventListener('input', send);
 el.frozen.addEventListener('change', send);
 el.auto.addEventListener('change', send);
+el.skip.addEventListener('change', send);
+el.hold.addEventListener('change', send);
+for (const id of ['voices', 'filter', 'fmode']) el[id].addEventListener('change', send);
 el.keys.addEventListener('change', keysMode);
 window.addEventListener('blur', releaseAll);
 
@@ -620,6 +644,8 @@ for (const b of document.querySelectorAll('[data-preset]')) {
   b.addEventListener('click', () => {
     const p = PRESETS[b.dataset.preset];
     for (const id of ['length', 'density', 'scatter', 'pitch', 'detune', 'cutoff']) el[id].value = p[id];
+    // The first presets say nothing of these and leave them as they are.
+    for (const id of ['spread', 'attack', 'jitter']) if (id in p) el[id].value = p[id];
     el.frozen.checked = p.frozen;
     // The cursor stays where it is: the settings change under what plays.
     send();
@@ -627,15 +653,39 @@ for (const b of document.querySelectorAll('[data-preset]')) {
 }
 
 let dragging = false;
+let panned = false;        // the roll was dragged off the cursor: it stays where it was put
+let press = null;          // where the pointer went down, and the stretch shown then
 const seekAt = (e) => {
   const box = el.map.getBoundingClientRect();
   if (tune) seek(view.t0 + (e.clientX - box.left) / box.width * (view.t1 - view.t0));
 };
 // The cursor is moved in the roll only: the grains under it have a time scale of their own.
-el.map.addEventListener('pointerdown', (e) => { if (e.clientY - el.map.getBoundingClientRect().top > el.map.clientHeight * TOP) return; dragging = true; el.map.setPointerCapture(e.pointerId); seekAt(e); });
-el.map.addEventListener('pointermove', (e) => { if (dragging) seekAt(e); });
-el.map.addEventListener('pointerup', () => { dragging = false; });
-el.map.addEventListener('pointercancel', () => { dragging = false; });
+// A click puts the cursor there; a drag moves the roll under the pointer; with shift
+// held the drag moves the cursor, as a click all along it.
+el.map.addEventListener('pointerdown', (e) => {
+  if (!tune || e.button !== 0 || e.clientY - el.map.getBoundingClientRect().top > el.map.clientHeight * TOP) return;
+  dragging = true;
+  press = { x: e.clientX, t0: view.t0, moved: false, scrub: e.shiftKey };
+  el.map.setPointerCapture(e.pointerId);
+  if (press.scrub) { panned = false; seekAt(e); }
+});
+el.map.addEventListener('pointermove', (e) => {
+  if (!dragging || !press) return;
+  if (press.scrub) { seekAt(e); return; }
+  const dx = e.clientX - press.x;
+  if (!press.moved && Math.abs(dx) < 4) return;
+  press.moved = true;
+  const span = view.t1 - view.t0;
+  const t0 = Math.max(0, Math.min(tune.seconds - span, press.t0 - dx / el.map.getBoundingClientRect().width * span));
+  view = { t0, t1: t0 + span };
+  // Free of the cursor only while the cursor is outside what is shown.
+  panned = state.cursor < t0 || state.cursor > t0 + span;
+});
+el.map.addEventListener('pointerup', (e) => {
+  if (dragging && press && !press.moved && !press.scrub) { panned = false; seekAt(e); }
+  dragging = false; press = null;
+});
+el.map.addEventListener('pointercancel', () => { dragging = false; press = null; });
 // The wheel zooms the capture round the cursor.
 el.map.addEventListener('wheel', (e) => {
   if (!tune) return;
@@ -645,6 +695,7 @@ el.map.addEventListener('wheel', (e) => {
   const where = Math.max(0, Math.min(1, (state.cursor - view.t0) / (view.t1 - view.t0)));
   const t0 = Math.max(0, Math.min(tune.seconds - span, state.cursor - span * where));
   view = { t0, t1: t0 + span };
+  panned = false;
 }, { passive: false });
 // A double click goes between all of the capture and the close view.
 el.map.addEventListener('dblclick', () => {
@@ -652,6 +703,7 @@ el.map.addEventListener('dblclick', () => {
   const span = view.t1 - view.t0 < tune.seconds * 0.99 ? tune.seconds : Math.min(CLOSE, tune.seconds);
   const t0 = Math.max(0, Math.min(tune.seconds - span, state.cursor - span * FOLLOW));
   view = { t0, t1: t0 + span };
+  panned = false;
 });
 
 // With notes from keys on, the note keys are taken from the whole window, whatever has

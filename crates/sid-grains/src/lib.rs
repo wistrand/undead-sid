@@ -18,7 +18,7 @@
 //! of the tune with the grain's edit in force from the grain's first sample on (the
 //! tests here, and `crates/sid-core/tests/one_grain.rs` for the unmodified case).
 
-use sid_core::filter::FilterParams;
+use sid_core::filter::{Filter, FilterParams, MODE_BP, MODE_HP, MODE_LP};
 use sid_core::runner::{resync_settle_samples, SidRunner};
 use sid_core::{ChipModel, RegWrite};
 
@@ -41,6 +41,36 @@ pub const SHAPE: usize = 48;
 
 /// The last samples of a grain kept for a display ([Engine::scope]).
 pub const SCOPE: usize = 384;
+
+/// What [Capture::sounding_from] calls sound: see where `loud` is made.
+const LOUD_STRETCHES: usize = 8;
+const LOUD_SHARE: f32 = 0.08;
+
+/// How many times the output rate the shared filter is clocked at ([Bus]). The loop
+/// is the chip's, made for a megahertz: at the output rate itself it does not hold
+/// together at a high cutoff. PROVISIONAL: 8 is taken from a test outside this
+/// repository that found it stable from 2 up; `the_shared_filter_stays_whole` holds it.
+const OVERSAMPLE: u32 = 8;
+
+/// The shared filter's input is kept within this many times the chip's full scale:
+/// the input stage's curve turns back past it. PROVISIONAL, like any drive above 1,
+/// which is outside what the filter was fitted on.
+const BUS_LIMIT: f64 = 1.2;
+
+/// What an edited pulse width is kept between, unless the tune's own is outside:
+/// nearer the ends the pulse goes thin and then silent. PROVISIONAL.
+const PULSE_LOW: i32 = 0x180;
+const PULSE_HIGH: i32 = 0xE80;
+
+/// What [Capture] takes for an arpeggio: a voice whose pitch jumps by at least a
+/// ninth part (about two semitones, more than a vibrato or a slide moves in a step)
+/// [ARP_JUMPS] times or more, each within a [ARP_GAPS]th of a second of the last.
+/// PROVISIONAL: chosen by reasoning about how tunes step a chord, not measured on any.
+const ARP_JUMPS: usize = 3;
+const ARP_GAPS: u64 = 14;
+/// Writes to a voice's two frequency registers this many to a second apart or closer
+/// are one change of its pitch.
+const ARP_BURSTS: u64 = 500;
 
 /// Steps of the window table over a grain's length.
 const WINDOW: usize = 1024;
@@ -67,6 +97,50 @@ pub struct Capture {
     cutoff_hz: Vec<f64>,
     /// The lowest and highest sample of each of so many equal stretches, for a display.
     peaks: Vec<[f32; 2]>,
+    /// For each stretch of `peaks`, whether the tune sounds there ([Capture::sounding_from]).
+    loud: Vec<bool>,
+    /// For each voice the stretches, in cycles and in order, where it plays an
+    /// arpeggio ([arpeggios]).
+    arps: [Vec<[u64; 2]>; 3],
+}
+
+/// Where each voice arpeggiates: from the first jump of a run of them up to the last
+/// (see [ARP_JUMPS]).
+fn arpeggios(writes: &[RegWrite], clock_hz: u32) -> [Vec<[u64; 2]>; 3] {
+    let (gap, burst) = (clock_hz as u64 / ARP_GAPS, clock_hz as u64 / ARP_BURSTS);
+    let mut out = [Vec::new(), Vec::new(), Vec::new()];
+    for (voice, spans) in out.iter_mut().enumerate() {
+        // The pitch after each change of it, with the cycle the change began on.
+        let mut changes: Vec<(u64, u16)> = Vec::new();
+        let mut reg = [0u8; 2];
+        for w in writes.iter().filter(|w| w.addr as usize / 7 == voice && w.addr % 7 < 2 && w.addr < 21) {
+            reg[w.addr as usize % 7] = w.val;
+            let f = u16::from_le_bytes(reg);
+            match changes.last_mut() {
+                Some(last) if w.cycle - last.0 <= burst => last.1 = f,
+                _ => changes.push((w.cycle, f)),
+            }
+        }
+        let jumps: Vec<u64> = changes
+            .windows(2)
+            .filter(|p| {
+                let (a, b) = (p[0].1 as u32, p[1].1 as u32);
+                a > 0 && b > 0 && (b * 8 >= a * 9 || a * 8 >= b * 9)
+            })
+            .map(|p| p[1].0)
+            .collect();
+        let mut from = 0;
+        for i in 1..=jumps.len() {
+            if i == jumps.len() || jumps[i] - jumps[i - 1] > gap {
+                if i - from >= ARP_JUMPS {
+                    // Up to the last jump, which passes: it may as well be the note after.
+                    spans.push([jumps[from], jumps[i - 1]]);
+                }
+                from = i;
+            }
+        }
+    }
+    out
 }
 
 impl Capture {
@@ -153,8 +227,16 @@ impl Capture {
             hear(&mut runner, &mut folded, samples);
         }
         // A stretch no sample fell in (more stretches than samples) is silence.
-        let peaks = folded.into_iter().map(|pair| if pair[0] > pair[1] { [0.0, 0.0] } else { pair }).collect();
-        Capture { model, clock_hz, hiss, total_cycles, writes, checkpoints, cutoff_hz, peaks }
+        let peaks: Vec<[f32; 2]> = folded.into_iter().map(|pair| if pair[0] > pair[1] { [0.0, 0.0] } else { pair }).collect();
+        // Where the tune sounds: its swing over LOUD_STRETCHES stretches from there is
+        // more than LOUD_SHARE of the whole capture's. Over several, because one
+        // stretch of a low note's flat top has no swing; by the swing, because a 6581's
+        // silence is not at zero.
+        let swing = |part: &[[f32; 2]]| part.iter().fold(f32::MIN, |m, p| m.max(p[1])) - part.iter().fold(f32::MAX, |m, p| m.min(p[0]));
+        let top = if peaks.is_empty() { 0.0 } else { swing(&peaks) };
+        let loud = (0..peaks.len()).map(|i| top > 0.0 && swing(&peaks[i..(i + LOUD_STRETCHES).min(peaks.len())]) > top * LOUD_SHARE).collect();
+        let arps = arpeggios(&writes, clock_hz);
+        Capture { model, clock_hz, hiss, total_cycles, writes, checkpoints, cutoff_hz, peaks, loud, arps }
     }
 
     pub fn model(&self) -> ChipModel {
@@ -207,6 +289,43 @@ impl Capture {
         (sample as u128 * self.clock_hz as u128).div_ceil(rate as u128) as u64
     }
 
+    /// `start`, or where the tune sounds nearest it within `radius` samples either way,
+    /// if it is silent at `start`: a sample of a capture `total` samples long. `start`
+    /// itself for a capture without peaks, or with no sound that near.
+    fn sounding_from(&self, start: u64, radius: u64, total: u64) -> u64 {
+        let n = self.loud.len() as u64;
+        if n == 0 || radius == 0 {
+            return start;
+        }
+        let at = ((start as u128 * n as u128 / total as u128) as u64).min(n - 1);
+        if self.loud[at as usize] {
+            return start;
+        }
+        let sample = |stretch: u64| ((stretch as u128 * total as u128).div_ceil(n as u128) as u64).min(total - 1);
+        for d in 1..=(radius as u128 * n as u128 / total as u128) as u64 + 1 {
+            if at + d < n && self.loud[(at + d) as usize] {
+                return sample(at + d);
+            }
+            if d <= at && self.loud[(at - d) as usize] {
+                return sample(at - d);
+            }
+        }
+        start
+    }
+
+    /// Whether `voice` plays an arpeggio on `cycle`.
+    fn in_arpeggio(&self, voice: usize, cycle: u64) -> bool {
+        let spans = &self.arps[voice];
+        let after = spans.partition_point(|s| s[0] <= cycle);
+        after > 0 && cycle < spans[after - 1][1]
+    }
+
+    /// The stretches, in cycles, where `voice` (0 to 2) plays an arpeggio: what
+    /// [Settings::hold_pitch] holds.
+    pub fn arpeggios(&self, voice: usize) -> &[[u64; 2]] {
+        &self.arps[voice]
+    }
+
     /// The cutoff register value whose cutoff is nearest `ratio` times that of `fc`, on
     /// the chip model's own curve.
     fn cutoff_shifted(&self, fc: u16, ratio: f64) -> u16 {
@@ -231,10 +350,23 @@ struct Edit {
     pitch: u32,
     /// The filter's cutoff times this, through the chip model's curve.
     cutoff: f64,
+    /// Added to each voice's 12-bit pulse width.
+    pulse: i32,
+    /// The tune's writes to a voice's frequency registers are left out while that
+    /// voice plays an arpeggio: it stays on the note it has there.
+    hold: bool,
+    /// No voice goes to the grain's own filter, and the filter gives nothing: the
+    /// voices as they are, for the engine's shared filter ([Bus]).
+    bypass: bool,
 }
 
 impl Edit {
-    const NONE: Edit = Edit { pitch: ONE, cutoff: 1.0 };
+    const NONE: Edit = Edit { pitch: ONE, cutoff: 1.0, pulse: 0, hold: false, bypass: false };
+
+    fn pulse_width(&self, width: u16) -> u16 {
+        let width = (width & 0x0FFF) as i32;
+        (width + self.pulse).clamp(width.min(PULSE_LOW), width.max(PULSE_HIGH)) as u16
+    }
 
     fn frequency(&self, freq: u16) -> u16 {
         ((freq as u64 * self.pitch as u64 + 0x8000) >> 16).min(0xFFFF) as u16
@@ -328,13 +460,60 @@ pub struct Settings {
     /// may be shorter or longer by. At 0 the grains come as a steady pulse, which has
     /// a pitch of its own at the density.
     pub jitter: f32,
+    /// A grain that would start where the tune is silent starts where it sounds nearest
+    /// instead, within the scatter. Needs a capture with peaks; without, nothing.
+    pub seek_sound: bool,
+    /// How many of the three voices a grain plays: 1 or 2, drawn for each grain, the
+    /// others left out of its mix (they still sync and ring-modulate). Anything else
+    /// is all three. A voice with its gate on is kept before one without.
+    pub voices: u8,
+    /// Added to every voice's 12-bit pulse width, for every grain.
+    pub pulse_offset: i32,
+    /// Each grain's own change of the pulse width on top, within this much either way.
+    pub pulse_scatter: u32,
+    /// A voice that plays an arpeggio stays, in a grain, on the note it has where the
+    /// grain starts or where the arpeggio does, until the arpeggio is over: stepping
+    /// the pitch many times a second makes a cloud of grains flutter, and held, each
+    /// grain has one note of the chord. The other voices follow the tune. What an
+    /// arpeggio is: [Capture::arpeggios].
+    pub hold_pitch: bool,
+    /// The filter all grains share. Unlike the rest it is in force at once.
+    pub bus: Bus,
     /// A grain's level.
     pub level: f32,
 }
 
+/// One filter of the chip's kind for each output side, after the grains are mixed:
+/// with it on, a grain's voices go past its own filter (the routing and mode bits of
+/// its chip cleared from its first sample on) and all of them meet in this one, so
+/// that the grains distort against each other as the voices of one chip do.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Bus {
+    pub on: bool,
+    /// Cutoff, resonance and mode are the tune's own where the cursor is, the cutoff
+    /// moved by [Settings::cutoff_cents]; where the tune has no filter mode on, the
+    /// mix passes as it is. Without, they are the three below.
+    pub follow: bool,
+    /// The 11-bit cutoff register.
+    pub cutoff: u16,
+    /// The resonance nibble.
+    pub resonance: u8,
+    /// `sid_core::filter`'s mode bits.
+    pub mode: u8,
+    /// The mix times this into the filter, and divided by it after: how hard the
+    /// filter's input stage is driven. 1 is the level of one chip.
+    pub drive: f32,
+}
+
+impl Default for Bus {
+    fn default() -> Bus {
+        Bus { on: false, follow: true, cutoff: 1024, resonance: 8, mode: MODE_LP, drive: 1.0 }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { frozen: false, scan: ONE / 4, length: 12_000, density: 16 * ONE, scatter: 0, pitch_cents: 0, detune_cents: 0, cutoff_cents: 0, spread: 0.0, attack: 0.5, jitter: 0.0, level: 0.5 }
+        Settings { frozen: false, scan: ONE / 4, length: 12_000, density: 16 * ONE, scatter: 0, pitch_cents: 0, detune_cents: 0, cutoff_cents: 0, spread: 0.0, attack: 0.5, jitter: 0.0, seek_sound: false, voices: 3, pulse_offset: 0, pulse_scatter: 0, hold_pitch: false, bus: Bus::default(), level: 0.5 }
     }
 }
 
@@ -369,6 +548,9 @@ pub struct GrainView {
     pub cutoff: f64,
     /// 0 left, 1 right.
     pub pan: f32,
+    /// The voices left out of it, bit 0 for voice 1, and what is added to its pulse widths.
+    pub muted: u8,
+    pub pulse: i32,
     /// Which chip of the pool plays it: for [Engine::shape].
     pub chip: usize,
 }
@@ -388,6 +570,8 @@ struct Slot {
     /// tune must not shift twice.
     registers: [u8; 25],
     edit: Edit,
+    /// The voices left out of the mix.
+    muted: u8,
     pan: f32,
     gain: [f32; 2],
     /// Samples the window rises for ([rise_of]).
@@ -413,6 +597,21 @@ impl Slot {
         self.runner.enqueue(cycle, 0x16, (fc >> 3) as u8);
     }
 
+    fn enqueue_pulse(&mut self, voice: usize, cycle: u64) {
+        let width = self.edit.pulse_width(u16::from_le_bytes([self.registers[voice * 7 + 2], self.registers[voice * 7 + 3]]));
+        self.runner.enqueue(cycle, voice as u8 * 7 + 2, width as u8);
+        self.runner.enqueue(cycle, voice as u8 * 7 + 3, (width >> 8) as u8);
+    }
+
+    /// The routing and mode registers with no voice routed and no mode on. Voice 3's
+    /// off bit goes too if the voice was routed: on the chip it silences the voice
+    /// only when it goes past the filter, so a routed one would vanish here.
+    fn enqueue_bypass(&mut self, cycle: u64) {
+        let (routing, mode) = (self.registers[0x17], self.registers[0x18]);
+        self.runner.enqueue(cycle, 0x17, routing & 0xF0);
+        self.runner.enqueue(cycle, 0x18, mode & if routing & 0x04 != 0 { 0x0F } else { 0x8F });
+    }
+
     /// Queue the tune's writes below `bound`, with the edit on those at or after the
     /// branch.
     fn feed(&mut self, capture: &Capture, bound: u64) {
@@ -422,8 +621,18 @@ impl Slot {
                 *r = w.val;
             }
             let edited = w.cycle >= self.branch;
-            if edited && self.edit.pitch != ONE && w.addr < 21 && w.addr % 7 < 2 {
+            if edited && self.edit.hold && w.addr < 21 && w.addr % 7 < 2 {
+                // In an arpeggio, kept in `registers` only: the voice stays where it
+                // was. Out of one, both bytes: the chip may have missed the other.
+                if !capture.in_arpeggio(w.addr as usize / 7, w.cycle) {
+                    self.enqueue_frequency(w.addr as usize / 7, w.cycle);
+                }
+            } else if edited && self.edit.pitch != ONE && w.addr < 21 && w.addr % 7 < 2 {
                 self.enqueue_frequency(w.addr as usize / 7, w.cycle);
+            } else if edited && self.edit.pulse != 0 && w.addr < 21 && (w.addr % 7 == 2 || w.addr % 7 == 3) {
+                self.enqueue_pulse(w.addr as usize / 7, w.cycle);
+            } else if edited && self.edit.bypass && (w.addr == 0x17 || w.addr == 0x18) {
+                self.enqueue_bypass(w.cycle);
             } else if edited && self.edit.cutoff != 1.0 && (w.addr == 0x15 || w.addr == 0x16) {
                 self.enqueue_cutoff(capture, w.cycle);
             } else {
@@ -440,8 +649,10 @@ impl Slot {
     }
 
     /// Bring the runner to capture sample `start` with the tune's own history behind it
-    /// and `edit` in force from that sample on. Whatever it played or had queued is gone.
-    fn begin(&mut self, capture: &Capture, rate: u32, start: u64, edit: Edit) {
+    /// and `edit` in force from that sample on, with `voices` of its three in the mix
+    /// from there, picked by `draw` ([Settings::voices]). Whatever it played or had
+    /// queued is gone.
+    fn begin(&mut self, capture: &Capture, rate: u32, start: u64, edit: Edit, voices: u8, draw: u32) {
         let settle = resync_settle_samples(rate) as u64;
         // The latest checkpoint that leaves the settle before the grain. Tested before
         // subtracting: a grain near the start has none, and starts from cycle zero.
@@ -450,6 +661,9 @@ impl Slot {
         // Drops the queued writes; keeps the resampler's history, which the settle
         // replaces. With no room to settle the history has to be empty, as a new
         // runner's is: checkpoint zero is the chip at cycle zero.
+        // The history is the tune's, all three voices of it: a restore puts the
+        // runner's own muting back on the chip.
+        self.runner.set_muted(0);
         self.runner.restore(&p.blob).expect("a checkpoint of this capture restores");
         if start < settle {
             debug_assert!(p.cycle == 0);
@@ -478,7 +692,33 @@ impl Slot {
         if edit.cutoff != 1.0 {
             self.enqueue_cutoff(capture, self.branch);
         }
+        if edit.pulse != 0 {
+            for voice in 0..3 {
+                self.enqueue_pulse(voice, self.branch);
+            }
+        }
+        if edit.bypass {
+            self.enqueue_bypass(self.branch);
+        }
+        self.muted = left_out(&self.registers, voices, draw);
+        self.runner.set_muted(self.muted);
     }
+}
+
+/// The voices a grain leaves out, as [SidRunner::set_muted] takes them, when it plays
+/// `voices` of the three as the registers stand where it starts. A voice sounds here
+/// if its gate is on and it has a waveform; what is kept is drawn from those that do
+/// and what is left out from those that do not, as far as there are any.
+fn left_out(registers: &[u8; 25], voices: u8, draw: u32) -> u8 {
+    if voices != 1 && voices != 2 {
+        return 0;
+    }
+    let sounds = |v: usize| registers[v * 7 + 4] & 0x01 != 0 && registers[v * 7 + 4] & 0xF0 != 0;
+    // Keep one of the sounding, or leave out one of the silent.
+    let want = voices == 1;
+    let among = (0..3).filter(|&v| sounds(v) == want).count() as u32;
+    let pick = if among == 0 { draw % 3 } else { (0..3).filter(|&v| sounds(v) == want).nth((draw % among) as usize).unwrap() as u32 };
+    if want { 0x07 & !(1 << pick) } else { 1 << pick }
 }
 
 /// The grains of one capture: a pool of chips, started on the output sample they are
@@ -502,6 +742,11 @@ pub struct Engine {
     /// The generator of the gaps, apart from the grains' own so that their draws are
     /// the same with and without jitter.
     gap_seed: u32,
+    /// The generator of what a grain changes in the chip (its voices, its pulse
+    /// width), apart for the same reason.
+    change_seed: u32,
+    /// The shared filter of each side ([Bus]).
+    bus: [Filter; 2],
     /// Grains start for held notes only ([Engine::set_gated]).
     gated: bool,
     notes: [Note; NOTES],
@@ -520,13 +765,19 @@ impl Engine {
                 let mut runner = SidRunner::with_clock(capture.model, rate, capture.clock_hz);
                 runner.set_noise_floor(capture.hiss);
                 runner.reserve_events(QUEUE);
-                Slot { runner, active: false, serial: 0, sample: 0, start: 0, branch: 0, age: 0, length: 0, next_write: 0, registers: [0; 25], edit: Edit::NONE, pan: 0.5, gain: [0.0; 2], rise: 0, shape: [[0.0; 2]; SHAPE], scope: [0.0; SCOPE] }
+                Slot { runner, active: false, serial: 0, sample: 0, start: 0, branch: 0, age: 0, length: 0, next_write: 0, registers: [0; 25], edit: Edit::NONE, muted: 0, pan: 0.5, gain: [0.0; 2], rise: 0, shape: [[0.0; 2]; SHAPE], scope: [0.0; SCOPE] }
             })
             .collect();
         // The first grain is due on the first sample.
         let due = (rate as u64) << 16;
         let limit = slots.len();
-        Engine { capture, rate, settings: Settings::default(), slots, limit, window: window_table(), tuning: Tuning::new(), cursor: 0, due, next: due, gap_seed: (seed ^ 0x9E37_79B9).max(1), gated: false, notes: [Note { held: false, id: 0, cents: 0, level: 0.0, due: 0, next: 0 }; NOTES], seed: seed.max(1), started: 0, dropped: 0 }
+        let params = match capture.model {
+            ChipModel::Mos6581 => FilterParams::mos6581(),
+            ChipModel::Mos8580 => FilterParams::mos8580(),
+        };
+        let bus = Filter::with_clock(params, rate.saturating_mul(OVERSAMPLE));
+        let bus = [bus.clone(), bus];
+        Engine { capture, rate, settings: Settings::default(), slots, limit, window: window_table(), tuning: Tuning::new(), cursor: 0, due, next: due, gap_seed: (seed ^ 0x9E37_79B9).max(1), change_seed: (seed ^ 0x7F4A_7C15).max(1), bus, gated: false, notes: [Note { held: false, id: 0, cents: 0, level: 0.0, due: 0, next: 0 }; NOTES], seed: seed.max(1), started: 0, dropped: 0 }
     }
 
     pub fn capture(&self) -> &Capture {
@@ -606,7 +857,7 @@ impl Engine {
     /// The grains that sound, in the order they are mixed.
     pub fn grains(&self) -> impl Iterator<Item = GrainView> + '_ {
         self.slots.iter().enumerate().filter(|(_, s)| s.active).map(|(chip, s)| GrainView {
-            chip, serial: s.serial, start: s.start, start_cycle: s.branch, age: s.age, length: s.length, pitch: s.edit.pitch, cutoff: s.edit.cutoff, pan: s.pan })
+            chip, serial: s.serial, start: s.start, start_cycle: s.branch, age: s.age, length: s.length, pitch: s.edit.pitch, cutoff: s.edit.cutoff, pan: s.pan, muted: s.muted, pulse: s.edit.pulse })
     }
 
     /// What the grain on this chip of the pool has sounded like so far ([GrainView::chip]):
@@ -657,6 +908,14 @@ impl Engine {
         let share = (self.settings.jitter.clamp(0.0, 1.0) * 65_536.0) as u64;
         let span = (even * share) >> 16;
         let next = (even - span + ((2 * span * (self.gap_seed >> 16) as u64) >> 16)).max(even / 16);
+        // And two for what the grain changes in its chip.
+        let mut change = || {
+            self.change_seed ^= self.change_seed << 13;
+            self.change_seed ^= self.change_seed >> 17;
+            self.change_seed ^= self.change_seed << 5;
+            self.change_seed
+        };
+        let (voice_draw, pulse_draw) = (change() >> 8, change() >> 8);
         let s = self.settings;
         let total = self.capture.samples(self.rate);
         // Always the same three draws, in this order, whatever the settings.
@@ -670,16 +929,22 @@ impl Engine {
             return next;
         };
         let start = ((self.cursor >> 16) as i64 + scatter).clamp(0, total as i64 - 1) as u64;
+        let start = if s.seek_sound { self.capture.sounding_from(start, s.scatter as u64, total) } else { start };
         // At the end of the capture a grain is shorter, and windowed over what it has.
         let length = (s.length.max(1) as u64).min(total - start) as u32;
         let cents = s.pitch_cents.saturating_add(cents).saturating_add(detune as i32);
         let level = s.level * level;
-        let edit = Edit { pitch: self.tuning.ratio_fixed(cents), cutoff: if s.cutoff_cents == 0 { 1.0 } else { self.tuning.ratio(s.cutoff_cents) } };
+        let within = s.pulse_scatter.min(4095);
+        let pulse = s.pulse_offset.clamp(-4095, 4095) + (pulse_draw % (2 * within + 1)) as i32 - within as i32;
+        // Under the shared filter the grain's own is out of the way, and the cutoff
+        // setting is the shared one's.
+        let cutoff = if s.cutoff_cents == 0 || s.bus.on { 1.0 } else { self.tuning.ratio(s.cutoff_cents) };
+        let edit = Edit { pitch: self.tuning.ratio_fixed(cents), cutoff, pulse, hold: s.hold_pitch, bypass: s.bus.on };
         let pan = (0.5 + side * s.spread.clamp(0.0, 1.0)).clamp(0.0, 1.0);
         let serial = self.started;
         self.started += 1;
         let slot = &mut self.slots[slot];
-        slot.begin(&self.capture, self.rate, start, edit);
+        slot.begin(&self.capture, self.rate, start, edit, s.voices, voice_draw);
         slot.active = true;
         slot.serial = serial;
         slot.age = 0;
@@ -739,6 +1004,7 @@ impl Engine {
                 slot.age += m as u32;
                 slot.active = slot.age < slot.length;
             }
+            self.shared_filter(l, r);
             if self.gated {
                 for note in self.notes.iter_mut().filter(|n| n.held) {
                     note.due += density * n as u64;
@@ -750,6 +1016,46 @@ impl Engine {
                 self.cursor = (self.cursor + self.settings.scan as u64 * n as u64) % wrap;
             }
             done += n;
+        }
+    }
+}
+
+impl Engine {
+    /// The mix of a chunk through the shared filter, if it is on ([Bus]). The input is
+    /// held over the [OVERSAMPLE] steps of a sample and the last step's output taken:
+    /// the filter as it answers a signal made of steps, with nothing folded back but
+    /// what its own distortion makes above half the rate.
+    fn shared_filter(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let b = self.settings.bus;
+        if !b.on {
+            return;
+        }
+        let (fc, res, mode) = if b.follow {
+            let at = self.capture.cycle_of(self.cursor >> 16, self.rate);
+            let reg = self.capture.registers_near(at);
+            let fc = (reg[0x16] as u16) << 3 | (reg[0x15] & 7) as u16;
+            let fc = if self.settings.cutoff_cents == 0 { fc } else { self.capture.cutoff_shifted(fc, self.tuning.ratio(self.settings.cutoff_cents)) };
+            (fc, reg[0x17] >> 4, reg[0x18] & (MODE_LP | MODE_BP | MODE_HP))
+        } else {
+            (b.cutoff.min(2047), b.resonance.min(15), b.mode & (MODE_LP | MODE_BP | MODE_HP))
+        };
+        if mode == 0 {
+            return;
+        }
+        // The chip's full scale: what three voices at their loudest are to its filter.
+        const SCALE: f64 = 3.0 * 2048.0 * 255.0;
+        // Not a number is 1.
+        let drive = if b.drive > 0.0 { b.drive.clamp(0.05, 16.0) as f64 } else { 1.0 };
+        let back = 1.0 / (SCALE * drive);
+        for (filter, side) in self.bus.iter_mut().zip([left, right]) {
+            for x in side.iter_mut() {
+                let input = (*x as f64 * drive).clamp(-BUS_LIMIT, BUS_LIMIT) * SCALE;
+                let mut y = 0.0;
+                for _ in 0..OVERSAMPLE {
+                    y = filter.clock(input, fc, res, mode);
+                }
+                *x = (y * back) as f32;
+            }
         }
     }
 }
@@ -810,7 +1116,7 @@ mod tests {
         let mut out = Vec::new();
         let pairs = |reg: &[u8; 25], cycle: u64, which: Option<u8>, out: &mut Vec<RegWrite>| {
             for voice in 0..3u8 {
-                if edit.pitch != ONE && which.map_or(true, |a| a < 21 && a / 7 == voice) {
+                if (edit.pitch != ONE || (edit.hold && which.is_some())) && which.map_or(true, |a| a < 21 && a / 7 == voice) {
                     let f = edit.frequency(reg[voice as usize * 7] as u16 | (reg[voice as usize * 7 + 1] as u16) << 8);
                     out.push(RegWrite { cycle, addr: voice * 7, val: f as u8 });
                     out.push(RegWrite { cycle, addr: voice * 7 + 1, val: (f >> 8) as u8 });
@@ -821,6 +1127,17 @@ mod tests {
                 out.push(RegWrite { cycle, addr: 0x15, val: (fc & 7) as u8 });
                 out.push(RegWrite { cycle, addr: 0x16, val: (fc >> 3) as u8 });
             }
+            for voice in 0..3u8 {
+                if edit.pulse != 0 && which.map_or(true, |a| a < 21 && a / 7 == voice) {
+                    let w = edit.pulse_width(reg[voice as usize * 7 + 2] as u16 | (reg[voice as usize * 7 + 3] as u16) << 8);
+                    out.push(RegWrite { cycle, addr: voice * 7 + 2, val: w as u8 });
+                    out.push(RegWrite { cycle, addr: voice * 7 + 3, val: (w >> 8) as u8 });
+                }
+            }
+            if edit.bypass && which.map_or(true, |a| a == 0x17 || a == 0x18) {
+                out.push(RegWrite { cycle, addr: 0x17, val: reg[0x17] & 0xF0 });
+                out.push(RegWrite { cycle, addr: 0x18, val: reg[0x18] & if reg[0x17] & 4 != 0 { 0x0F } else { 0x8F } });
+            }
         };
         let mut branched = false;
         for w in &capture.writes {
@@ -829,7 +1146,13 @@ mod tests {
                 branched = true;
             }
             reg[w.addr as usize] = w.val;
-            let is_edited = (edit.pitch != ONE && w.addr < 21 && w.addr % 7 < 2) || (edit.cutoff != 1.0 && (w.addr == 0x15 || w.addr == 0x16));
+            let is_edited = ((edit.pitch != ONE || edit.hold) && w.addr < 21 && w.addr % 7 < 2)
+                || (edit.cutoff != 1.0 && (w.addr == 0x15 || w.addr == 0x16))
+                || (edit.pulse != 0 && w.addr < 21 && (w.addr % 7 == 2 || w.addr % 7 == 3))
+                || (edit.bypass && (w.addr == 0x17 || w.addr == 0x18));
+            if branched && edit.hold && w.addr < 21 && w.addr % 7 < 2 && capture.in_arpeggio(w.addr as usize / 7, w.cycle) {
+                continue;
+            }
             if branched && is_edited {
                 pairs(&reg, w.cycle, Some(w.addr), &mut out);
             } else {
@@ -863,17 +1186,21 @@ mod tests {
                     }
                     // One chip for one grain after another: each finds what the last left.
                     for (round, start) in starts.into_iter().enumerate() {
-                        let edit = match round % 4 {
+                        let edit = match round % 8 {
                             0 => Edit::NONE,
-                            1 => Edit { pitch: tuning.ratio_fixed(700), cutoff: 1.0 },
-                            2 => Edit { pitch: ONE, cutoff: tuning.ratio(-1900) },
-                            _ => Edit { pitch: tuning.ratio_fixed(-1200 + 31), cutoff: tuning.ratio(1200) },
+                            1 => Edit { pitch: tuning.ratio_fixed(700), ..Edit::NONE },
+                            2 => Edit { cutoff: tuning.ratio(-1900), ..Edit::NONE },
+                            3 => Edit { pitch: tuning.ratio_fixed(-1200 + 31), cutoff: tuning.ratio(1200), ..Edit::NONE },
+                            4 => Edit { pulse: 700, bypass: true, ..Edit::NONE },
+                            5 => Edit { pitch: tuning.ratio_fixed(300), pulse: -2_500, bypass: true, ..Edit::NONE },
+                            6 => Edit { hold: true, ..Edit::NONE },
+                            _ => Edit { pitch: tuning.ratio_fixed(-500), hold: true, ..Edit::NONE },
                         };
                         let len = (1 + next(&mut seed) as u64 % 2_500).min(last + 1 - start) as usize;
                         let what = format!("{model:?}, clock {clock_hz}, {rate} Hz, from {start}, {edit:?}");
                         let capture = &engine.capture;
                         let slot = &mut engine.slots[0];
-                        slot.begin(capture, rate, start, edit);
+                        slot.begin(capture, rate, start, edit, 3, 0);
                         let mut grain = vec![0.0f32; len];
                         for part in grain.chunks_mut(1 + round * 13) {
                             slot.render(capture, rate, part);
@@ -885,6 +1212,58 @@ mod tests {
                         assert_eq!(want[..start as usize], reference[..start as usize], "{what}: the history is the tune's");
                     }
                 }
+            }
+        }
+    }
+
+    /// Voice 1 steps through a chord every frame for a second and then plays single
+    /// notes; voice 2 plays notes a quarter of a second long with a vibrato.
+    fn arpeggio_writes() -> Vec<RegWrite> {
+        let frame = PAL_CLOCK_HZ as u64 / 50;
+        let mut out = vec![RegWrite { cycle: 0, addr: 0x18, val: 0x0F }];
+        for (voice, wave) in [(0u8, 0x41u8), (1, 0x21)] {
+            for (addr, val) in [(2, 0x00), (3, 0x08), (5, 0x00), (6, 0xF0), (4, wave)] {
+                out.push(RegWrite { cycle: 10, addr: voice * 7 + addr, val });
+            }
+        }
+        for k in 0..100u64 {
+            let f: u16 = if k < 50 { [0x1D45, 0x24E2, 0x2BDA][k as usize % 3] } else { [0x1D45, 0x20DC][(k as usize / 20) % 2] };
+            let g: u16 = [0x0EA3, 0x1125, 0x0D0A, 0x0EA3][k as usize / 13 % 4] + [0, 9, 0, 0xFFF7][k as usize % 4];
+            for (addr, val) in [(0u8, f as u8), (1, (f >> 8) as u8), (7, g as u8), (8, (g >> 8) as u8)] {
+                out.push(RegWrite { cycle: 20 + k * frame + addr as u64 * 6, addr, val });
+            }
+        }
+        out.sort_by_key(|w| w.cycle);
+        out
+    }
+
+    #[test]
+    fn an_arpeggio_is_found_and_held_and_the_rest_follows_the_tune() {
+        let frame = PAL_CLOCK_HZ as u64 / 50;
+        let writes = arpeggio_writes();
+        let capture = Capture::new(ChipModel::Mos8580, PAL_CLOCK_HZ, false, writes, 100 * frame, 200);
+        // From the first step up to the note after, on the voice that has it only.
+        assert_eq!(capture.arpeggios(0), &[[20 + frame, 20 + 50 * frame]]);
+        assert!(capture.arpeggios(1).is_empty() && capture.arpeggios(2).is_empty());
+        let rate = 48_000;
+        let mut engine = Engine::new(capture, rate, 1, 1);
+        let tuning = Tuning::new();
+        let plain = whole(&engine.capture, &engine.capture.writes, rate);
+        for (round, start) in [0u64, 2_000, 9_777, 30_000, 47_000, 50_000, 70_001].into_iter().enumerate() {
+            let edit = Edit { hold: true, pitch: if round % 2 == 0 { ONE } else { tuning.ratio_fixed(700) }, ..Edit::NONE };
+            let capture = &engine.capture;
+            let slot = &mut engine.slots[0];
+            slot.begin(capture, rate, start, edit, 3, 0);
+            let mut grain = vec![0.0f32; 12_000];
+            slot.render(capture, rate, &mut grain);
+            let want = whole(capture, &edited(capture, capture.cycle_of(start, rate), edit), rate);
+            for (i, (a, b)) in grain.iter().zip(&want[start as usize..]).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "from {start}: sample {i}");
+            }
+            // In the arpeggio the hold is heard; after it the grain is the tune again.
+            if round % 2 == 0 {
+                let same = grain.iter().zip(&plain[start as usize..]).all(|(a, b)| a.to_bits() == b.to_bits());
+                assert_eq!(same, start >= 50_000, "from {start}");
             }
         }
     }

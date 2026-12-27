@@ -24,8 +24,9 @@
   .lab .stats { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); margin-top: 8px; font-variant-numeric: tabular-nums; white-space: pre; min-height: 1.5em; overflow: hidden; text-overflow: ellipsis; }
   .lab .stats .over { color: var(--warn); }
   .piano { display: flex; margin-top: 14px; height: 64px; user-select: none; touch-action: none; }
+  .piano[hidden] { display: none; }
   .piano button { flex: 1; min-width: 0; padding: 0 0 4px; border-radius: 0 0 5px 5px; display: flex; align-items: flex-end; justify-content: center; font-size: 0.65rem; color: #555; background: #f4f3fa; border: 1px solid #8a86a8; margin-right: -1px; }
-  .piano button.black { background: #1d1b30; color: #aaa; height: 62%; }
+  .piano button.black { flex: 0 0 4.2%; margin: 0 -2.1%; position: relative; z-index: 1; background: #1d1b30; color: #aaa; height: 62%; }
   .piano button.root { box-shadow: inset 0 -4px 0 var(--accent); }
   .piano button.down { background: var(--accent); color: #fff; }
   #source { max-width: 16em; }
@@ -128,10 +129,17 @@
         <button data-preset="glass">Frozen glass</button>
         <button data-preset="rain">Bit rain</button>
         <button data-preset="orbit">Low orbit</button>
+        <button data-preset="pad">Full pad</button>
+        <button data-preset="deep">Deep pad</button>
         <button data-preset="single">Single grain</button>
         <label class="check"><input type="checkbox" id="frozen"> freeze (f)</label>
         <label class="check"><input type="checkbox" id="auto" checked> level follows overlap</label>
+        <label class="check"><input type="checkbox" id="skip" checked> keep out of silence</label>
+        <label class="check"><input type="checkbox" id="hold"> hold arpeggios</label>
         <label class="check"><input type="checkbox" id="keys"> notes from keys (k)</label>
+        <label class="check">voices <select id="voices"><option value="3">all three</option><option value="2">two of them</option><option value="1">one of them</option></select></label>
+        <label class="check">filter <select id="filter"><option value="own">each grain's own</option><option value="follow">shared, as the tune's</option><option value="manual">shared, set here</option></select></label>
+        <label class="check">kind <select id="fmode"><option value="16">low pass</option><option value="32">band pass</option><option value="64">high pass</option><option value="80">notch</option></select></label>
       </div>
 
       <div class="piano" id="piano" hidden></div>
@@ -144,6 +152,8 @@
           <div class="row"><label for="scatter">scatter</label><input type="range" id="scatter" min="0" max="2000" step="5" value="240"><output for="scatter"></output></div>
           <div class="row"><label for="attack">attack</label><input type="range" id="attack" min="0" max="100" step="1" value="50"><output for="attack"></output></div>
           <div class="row"><label for="jitter">jitter</label><input type="range" id="jitter" min="0" max="100" step="1" value="35"><output for="jitter"></output></div>
+          <div class="row"><label for="pw">pulse width</label><input type="range" id="pw" min="-2000" max="2000" step="10" value="0"><output for="pw"></output></div>
+          <div class="row"><label for="pws">pulse width, each</label><input type="range" id="pws" min="0" max="2000" step="10" value="0"><output for="pws"></output></div>
           <div class="row"><label for="max">grains at once</label><input type="range" id="max" min="1" max="64" step="1" value="24"><output for="max"></output></div>
         </div>
         <div>
@@ -151,6 +161,9 @@
           <div class="row"><label for="detune">detune</label><input type="range" id="detune" min="0" max="1200" step="1" value="24"><output for="detune"></output></div>
           <div class="row"><label for="cutoff">cutoff</label><input type="range" id="cutoff" min="-36" max="36" step="0.5" value="0"><output for="cutoff"></output></div>
           <div class="row"><label for="spread">stereo spread</label><input type="range" id="spread" min="0" max="1" step="0.01" value="0.7"><output for="spread"></output></div>
+          <div class="row"><label for="fcut">shared cutoff</label><input type="range" id="fcut" min="0" max="2047" step="1" value="1024"><output for="fcut"></output></div>
+          <div class="row"><label for="fres">shared resonance</label><input type="range" id="fres" min="0" max="15" step="1" value="8"><output for="fres"></output></div>
+          <div class="row"><label for="drive">shared drive</label><input type="range" id="drive" min="0.1" max="8" step="0.05" value="1"><output for="drive"></output></div>
           <div class="row"><label for="level">level</label><input type="range" id="level" min="0" max="1.5" step="0.01" value="0.8"><output for="level"></output></div>
         </div>
       </div>
@@ -159,8 +172,8 @@
       <p class="hint">
         Above is the capture as a piano roll of its three voices, with its waveform small
         under it; below, a closer view round the cursor with a bar for each grain that sounds: where it
-        started and how far it has played, and under them the last seconds of what comes out. The roll moves with the cursor only when the cursor would leave it. Click or
-        drag in the roll to move the cursor, turn the wheel to zoom, double-click to go between all
+        started and how far it has played, and under them the last seconds of what comes out. The roll moves with the cursor only when the cursor would leave it. Click in the roll
+        to move the cursor, drag to move the roll (dragged off the cursor it stays there until the cursor is moved), drag with shift held to drag the cursor, turn the wheel to zoom, double-click to go between all
         of the capture and the close view. Space plays and stops. The source is the whole tune, or one of its instruments alone: one note of it,
         held for most of "note, s" and let go, at the pitch the tune first plays it, and
         cut where its sound ends: many instruments are over in a fraction of a second. With "notes from keys", grains start only while a note is
@@ -169,7 +182,20 @@
         is the note itself and Q middle C), on the keys drawn, or on a MIDI keyboard. A change
         applies to the grains that start after it. "attack" is the share of a grain its
         window takes to rise: 50 % is the even window, a few percent makes a note from
-        the keys start at once. "jitter" makes the gaps between grains uneven: at 0 they
+        the keys start at once. "keep out of silence" starts a grain where the tune sounds
+        nearest, within the scatter, when it would have started in a gap between notes.
+        "hold arpeggios" keeps a voice that plays an arpeggio on one note of it in each grain, until the
+        arpeggio is over: stepping the pitch many times a second makes the cloud flutter, and held, the
+        grains give the chord. The other voices follow the tune as before.
+        "voices" lets each grain play only one or two of the chip's three voices, picked for each grain,
+        so a chord comes apart over the grains. "pulse width" moves the width of every pulse wave, and
+        "pulse width, each" gives each grain a width of its own within that range. With the filter
+        "shared", the grains' voices go past their own filters and meet in one filter of the chip's kind
+        on each side, so that they distort against each other as the voices of one chip do: its cutoff,
+        resonance and kind are the tune's own where the cursor is (the cutoff slider then moves that one;
+        where the tune uses no filter, nothing is filtered), or the three set here. "shared drive" is how hard
+        the filter is driven, with the level put back after it; above 1 it is an effect and no chip.
+        "jitter" makes the gaps between grains uneven: at 0 they
         come as a steady pulse, which is heard as a pitch of its own. The cutoff is only heard where the
         tune routes a voice through the filter. Each grain is a chip of its own: watch
         the audio thread's load when raising the grains at once.
@@ -185,6 +211,6 @@
   </div>
 </footer>
 
-<script src="grains.js?v=20261227c"></script>
+<script src="grains.js?v=20261227i"></script>
 </body>
 </html>

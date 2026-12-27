@@ -4,7 +4,7 @@
 
 use sid_core::trace;
 use sid_core::{ChipModel, PAL_CLOCK_HZ};
-use sid_grains::{Capture, Engine, Settings, ONE};
+use sid_grains::{Bus, Capture, Engine, Settings, ONE};
 use std::path::Path;
 
 const RATE: u32 = 48_000;
@@ -21,7 +21,7 @@ fn capture() -> Capture {
 }
 
 fn busy() -> Settings {
-    Settings { frozen: false, scan: ONE / 3, length: 9_000, density: 30 * ONE, scatter: 7_000, pitch_cents: 700, detune_cents: 40, cutoff_cents: -500, spread: 0.8, attack: 0.2, jitter: 0.0, level: 0.3 }
+    Settings { frozen: false, scan: ONE / 3, length: 9_000, density: 30 * ONE, scatter: 7_000, pitch_cents: 700, detune_cents: 40, cutoff_cents: -500, spread: 0.8, attack: 0.2, jitter: 0.0, seek_sound: false, level: 0.3, ..Settings::default() }
 }
 
 fn render(engine: &mut Engine, samples: usize, block: usize) -> (Vec<f32>, Vec<f32>) {
@@ -376,6 +376,43 @@ fn jitter_makes_the_gaps_uneven_and_keeps_the_density() {
 }
 
 #[test]
+fn grains_keep_out_of_the_silence() {
+    // Half a second of nothing, then a note held to the end.
+    let at = PAL_CLOCK_HZ as u64 / 2;
+    // The chip starts settled on its volume: turning it on is a thump of its own.
+    let mut writes = Vec::new();
+    for (addr, val) in [(0u8, 0x00u8), (1, 0x20), (5, 0x00), (6, 0xF0), (4, 0x21)] {
+        writes.push(sid_core::RegWrite { cycle: at, addr, val });
+    }
+    let make = || sid_grains::Capture::with_peaks(ChipModel::Mos8580, PAL_CLOCK_HZ, false, Some(0x0F), writes.clone(), PAL_CLOCK_HZ as u64 * 2, 200, 1_500);
+    let starts = |seek_sound: bool| {
+        let mut engine = Engine::new(make(), RATE, 16, 3);
+        // The cursor in the silence, the scatter reaching well into the note.
+        engine.set_settings(Settings { frozen: true, length: 2_000, density: ONE * 60, scatter: RATE, seek_sound, ..Settings::default() });
+        engine.seek(RATE as u64 / 10);
+        let (mut out, mut seen) = (Vec::new(), 0);
+        for _ in 0..200 {
+            render(&mut engine, 256, 256);
+            for g in engine.grains().filter(|g| g.serial >= seen) { out.push(g.start); }
+            seen = engine.started();
+        }
+        out
+    };
+    let (plain, kept) = (starts(false), starts(true));
+    let edge = RATE as u64 / 2;
+    assert!(plain.iter().filter(|&&s| s < edge - 2_000).count() > plain.len() / 4, "the test needs starts in the silence");
+    // Up to the stretches a start is judged over before the note.
+    assert!(kept.iter().all(|&s| s + 1_000 >= edge), "a grain from the silence: {:?}", kept.iter().min());
+    assert_eq!(plain.len(), kept.len());
+    // No scatter, no search: the cursor is where the user put it.
+    let mut engine = Engine::new(make(), RATE, 4, 3);
+    engine.set_settings(Settings { frozen: true, length: 2_000, density: ONE * 60, scatter: 0, seek_sound: true, ..Settings::default() });
+    engine.seek(100);
+    render(&mut engine, 256, 256);
+    assert!(engine.grains().all(|g| g.start == 100));
+}
+
+#[test]
 fn a_lowered_limit_holds_the_grains_back() {
     let mut engine = Engine::new(capture(), RATE, 8, 5);
     engine.set_settings(Settings { frozen: true, length: 20_000, density: 40 * ONE, ..Settings::default() });
@@ -407,4 +444,107 @@ fn grains_due_with_every_chip_in_use_are_counted_and_not_played() {
     silent.set_settings(Settings { density: 0, ..Settings::default() });
     let (left, _) = render(&mut silent, 4_800, 128);
     assert!(silent.started() == 1 && left.iter().any(|&x| x != 0.0), "the grain due at the start");
+}
+
+#[test]
+fn a_grain_of_fewer_voices_is_the_tune_with_the_others_left_out_from_its_first_sample() {
+    let writes = writes();
+    for (voices, kept) in [(1u8, 1), (2, 2)] {
+        let mut met = std::collections::BTreeSet::new();
+        for seed in 1..12 {
+            let mut engine = Engine::new(capture(), RATE, 2, seed);
+            engine.set_settings(Settings { frozen: true, length: 5_000, density: ONE / 100, scatter: 0, level: 0.8, voices, ..Settings::default() });
+            engine.seek(40_000);
+            let (mut left, _) = render(&mut engine, 1_000, 128);
+            let muted = engine.grains().next().unwrap().muted;
+            assert_eq!(muted.count_ones(), 3 - kept, "{voices} voices: {muted:03b}");
+            met.insert(muted);
+            left.extend(render(&mut engine, 4_000, 128).0);
+            // The plain way: the tune, and the voices out of the mix from that sample.
+            let mut runner = sid_core::SidRunner::with_clock(ChipModel::Mos8580, RATE, PAL_CLOCK_HZ);
+            for w in &writes {
+                runner.enqueue(w.cycle, w.addr, w.val);
+            }
+            let mut reference = vec![0.0f32; 45_000];
+            runner.process(&mut reference[..40_000]);
+            runner.set_muted(muted);
+            runner.process(&mut reference[40_000..]);
+            for k in 0..5_000u32 {
+                let want = reference[40_000 + k as usize] * engine.window(k, 5_000) * 0.8;
+                assert_eq!(left[k as usize].to_bits(), want.to_bits(), "{voices} voices, seed {seed}, sample {k}");
+            }
+        }
+        assert!(met.len() > 1 || voices == 2, "{voices} voices: always {met:?}");
+    }
+}
+
+#[test]
+fn a_grains_pulse_width_is_the_offset_and_its_own_within_the_scatter() {
+    let mut engine = Engine::new(capture(), RATE, 16, 5);
+    engine.set_settings(Settings { frozen: true, length: 3_000, density: 60 * ONE, pulse_offset: 400, pulse_scatter: 150, ..Settings::default() });
+    engine.seek(40_000);
+    let mut met = std::collections::BTreeSet::new();
+    for _ in 0..60 {
+        render(&mut engine, 512, 128);
+        met.extend(engine.grains().map(|g| g.pulse));
+    }
+    assert!(met.len() > 20 && met.iter().all(|p| (250..=550).contains(p)), "{met:?}");
+    // And it is heard: another offset is another sound, on a tune that has a pulse.
+    let sound = |pulse_offset: i32| {
+        let mut engine = Engine::new(capture(), RATE, 8, 5);
+        engine.set_settings(Settings { frozen: true, length: 6_000, density: 20 * ONE, pulse_offset, ..Settings::default() });
+        engine.seek(40_000);
+        bits(&render(&mut engine, 12_000, 128).0)
+    };
+    assert!(sound(0) != sound(900));
+}
+
+#[test]
+fn the_shared_filter_stays_whole() {
+    let energy = |s: &[f32]| s.iter().map(|&x| x as f64 * x as f64).sum::<f64>();
+    for model in [ChipModel::Mos6581, ChipModel::Mos8580] {
+        let run = |bus: Bus, cutoff_cents: i32| {
+            let writes = writes();
+            let total = trace::trace_cycles(&writes, 50);
+            let mut engine = Engine::new(Capture::new(model, PAL_CLOCK_HZ, false, writes, total, 200), RATE, 12, 9);
+            engine.set_settings(Settings { bus, cutoff_cents, ..busy() });
+            engine.seek(30_000);
+            let (l, r) = render(&mut engine, 40_000, 128);
+            assert!(l.iter().chain(&r).all(|x| x.is_finite() && x.abs() < 20.0), "{model:?}, {bus:?}: {:?}", l.iter().fold(0.0f32, |m, x| m.max(x.abs())));
+            (l, r)
+        };
+        let off = run(Bus::default(), -500);
+        assert!(energy(&off.0) > 1.0);
+        // Every corner of the registers, at every drive.
+        for mode in [0x10u8, 0x20, 0x40, 0x50, 0x70] {
+            for (cutoff, resonance) in [(0u16, 0u8), (0, 15), (2047, 0), (2047, 15), (900, 15)] {
+                for drive in [0.05f32, 1.0, 16.0, f32::NAN] {
+                    run(Bus { on: true, follow: false, cutoff, resonance, mode, drive }, 0);
+                }
+            }
+        }
+        // A low pass shut is quieter than one open; a 6581's lowest cutoff still lets the bass by.
+        let low = |cutoff: u16| energy(&run(Bus { on: true, follow: false, cutoff, resonance: 0, mode: 0x10, drive: 0.25 }, 0).0);
+        let (shut, open) = (low(0), low(2047));
+        assert!(shut < open / 2.0, "{model:?}: {shut} against {open}");
+        // Following the tune: its own filter settings at the cursor, or the mix as it is.
+        let followed = run(Bus { on: true, ..Bus::default() }, 0);
+        assert!(followed.0.iter().any(|&x| x.abs() > 0.01), "{model:?}");
+        // One seed, one output, whatever the blocks.
+        let again = run(Bus { on: true, ..Bus::default() }, 0);
+        assert!(bits(&again.0) == bits(&followed.0) && bits(&again.1) == bits(&followed.1));
+    }
+}
+
+#[test]
+fn without_an_arpeggio_the_hold_changes_nothing() {
+    let sound = |hold_pitch: bool, seed: u32| {
+        let mut engine = Engine::new(capture(), RATE, 8, seed);
+        engine.set_settings(Settings { frozen: true, length: 30_000, density: ONE / 100, hold_pitch, ..Settings::default() });
+        engine.seek(20_000);
+        bits(&render(&mut engine, 30_000, 128).0)
+    };
+    // The fixture has none (if it gets one, this says so): the grains are the same.
+    assert!((0..3).all(|v| capture().arpeggios(v).is_empty()));
+    assert!(sound(true, 1) == sound(false, 1));
 }

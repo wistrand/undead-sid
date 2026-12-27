@@ -26,10 +26,14 @@
 //!   all, held for `HELD` of them, and cut where its sound ends if that is sooner. The
 //!   text buffer is as after `gr_load`, with the seconds kept.
 //! - `gr_set(frozen, scan, length_ms, density, scatter_ms, pitch_cents, detune_cents,
-//!   cutoff_cents, spread, level, attack, jitter)`: the settings a grain takes when it starts.
+//!   cutoff_cents, spread, level, attack, jitter, seek_sound)`: the settings a grain takes when it starts.
 //!   `scan` is the cursor's speed, 1 the tune's own; `density` grains a second;
 //!   `attack` the share of a grain its window rises for, 0.5 the Hann window;
-//!   `jitter` how uneven the grains' spacing is, 0 to 1.
+//!   `jitter` how uneven the grains' spacing is, 0 to 1; `seek_sound` nonzero keeps
+//!   grains out of the capture's silence.
+//! - `gr_bus(on, follow, cutoff, resonance, mode, drive)`: the filter all grains share.
+//!   `gr_change(voices, pulse_offset, pulse_scatter, hold_pitch)`: what a grain changes in its chip.
+//!   Both stay over a `gr_set`.
 //! - `gr_seek(seconds)`, `gr_cursor() -> seconds`, `gr_max_grains(n)`.
 //! - `gr_gated(on)`: with `on`, grains start for held notes only. `gr_note_on(id,
 //!   cents, level)` holds a note, its grains `cents` from the pitch set and at `level`
@@ -64,7 +68,7 @@
 use core::ptr::addr_of_mut;
 use sid_core::analog::OutputPath;
 use sid_core::ChipModel;
-use sid_grains::{Capture, Engine, Settings, ONE, PEAK_RATE, SCOPE, SHAPE};
+use sid_grains::{Bus, Capture, Engine, Settings, ONE, PEAK_RATE, SCOPE, SHAPE};
 use sid_player::capture::{instrument_root, instrument_writes, tune_writes, INSTRUMENT_VOLUME};
 use sid_player::song::Song;
 use sid_player::stream::TuneStream;
@@ -381,7 +385,7 @@ pub extern "C" fn gr_load_instrument(index: u32, midi: i32, seconds: f64) -> u32
 }
 
 #[no_mangle]
-pub extern "C" fn gr_set(frozen: u32, scan: f64, length_ms: f64, density: f64, scatter_ms: f64, pitch_cents: f64, detune_cents: f64, cutoff_cents: f64, spread: f64, level: f64, attack: f64, jitter: f64) {
+pub extern "C" fn gr_set(frozen: u32, scan: f64, length_ms: f64, density: f64, scatter_ms: f64, pitch_cents: f64, detune_cents: f64, cutoff_cents: f64, spread: f64, level: f64, attack: f64, jitter: f64, seek_sound: u32) {
     let Some(st) = state().as_mut() else { return };
     let rate = st.engine.rate() as f64;
     // `as` saturates and takes NaN to zero.
@@ -399,8 +403,30 @@ pub extern "C" fn gr_set(frozen: u32, scan: f64, length_ms: f64, density: f64, s
         spread: spread as f32,
         attack: attack as f32,
         jitter: jitter as f32,
+        seek_sound: seek_sound != 0,
         level: level.max(0.0) as f32,
+        // What gr_bus and gr_change set stays.
+        ..st.engine.settings()
     });
+}
+
+/// The shared filter (`sid_grains::Bus`): `mode` is the chip's mode bits, $10 low
+/// pass, $20 band pass, $40 high pass.
+#[no_mangle]
+pub extern "C" fn gr_bus(on: u32, follow: u32, cutoff: u32, resonance: u32, mode: u32, drive: f64) {
+    let Some(st) = state().as_mut() else { return };
+    let bus = Bus { on: on != 0, follow: follow != 0, cutoff: cutoff.min(2047) as u16, resonance: resonance.min(15) as u8, mode: (mode & 0x70) as u8, drive: drive as f32 };
+    st.engine.set_settings(Settings { bus, ..st.engine.settings() });
+}
+
+/// What a grain changes in its chip: how many of the three voices it plays (1 or 2,
+/// else all), and its pulse widths moved by `pulse_offset` and by its own draw
+/// within `pulse_scatter`, in steps of the 12-bit register; with `hold_pitch` a
+/// voice that plays an arpeggio stays on one note of it.
+#[no_mangle]
+pub extern "C" fn gr_change(voices: u32, pulse_offset: f64, pulse_scatter: f64, hold_pitch: u32) {
+    let Some(st) = state().as_mut() else { return };
+    st.engine.set_settings(Settings { voices: voices.min(3) as u8, pulse_offset: pulse_offset as i32, pulse_scatter: pulse_scatter.max(0.0) as u32, hold_pitch: hold_pitch != 0, ..st.engine.settings() });
 }
 
 #[no_mangle]
