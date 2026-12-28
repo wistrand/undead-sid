@@ -1908,3 +1908,134 @@ Limits:
   emptying it on every 16th to 256th clock under a low pulse left it where it was (1.273
   to 1.311). A slow emptying would fit both this tune and the Compactor's silence
   (inferred); the rate is not measured.
+
+## The 6581's waveform DAC, read off a plain sawtooth (2026-12-28)
+
+A measurement only: the model is not changed by it.
+
+Three tunes hold a plain sawtooth (`$21`) alone, unfiltered, in notes of 0.3 s or more
+(found by a scan of HVSC 85, first 25 s): IntergaViptiC (release 049, four notes at 44
+to 93 Hz), Kangaroe (076, 44 notes at 79 to 168 Hz), Grannys_Teeth (066, 24 notes at 64
+to 128 Hz). Each pitch was folded on its own (up to 512 bins a period), on the recording
+and on the model's render, the model's fold fitted to the recording's in gain, and the
+difference read at the places where a bit of the sawtooth carries: the level just after
+minus the level just before, as a share of the sawtooth's height.
+
+| Carry into          | MOS6581R4, all three tunes, 18 pitches | CSG8580R5, the same           |
+|---------------------|----------------------------------------|-------------------------------|
+| bit 11 (1/2)        | -0.016 to -0.026, most at -0.024       | -0.004 to +0.006              |
+| bit 10 (1/4, 3/4)   | -0.003 to -0.010, most -0.007, -0.009  | 0.000 to +0.004               |
+| bit 9 (the eighths) | -0.001 to -0.006, most -0.003          | -0.009 to +0.003, most +0.002 |
+
+The 8580 shows no step beyond a constant 0.002 to 0.004 that is the same at every pitch
+and tune (the method's, or the chip's: not told apart). The 6581 falls at every carry: a
+bit weighs less than the bits under it together. Against the 8580's own numbers the falls
+are 0.021, 0.009 and 0.005, each about half the one before, which is what bit weights in
+a constant ratio a little under 2 give: with a ratio of 1.96 the falls would be 0.020,
+0.010 and 0.005 (computed, not rendered). So this chip's waveform DAC is a ladder whose
+steps are about 2 % short of doubling: the sawtooth dips by 2 % of its height in the
+middle of its ramp, 1 % at the quarters, and so on.
+
+IntergaViptiC's values are single notes and a little lower at bit 11 (-0.016 to -0.020);
+the other two tunes agree to 0.003 over 14 pitches.
+
+### Tried in the model, not kept
+
+Bit weights in a constant ratio were put between the 6581's waveform output and its
+envelope (an experiment, taken out again) and the same folds made of the model:
+
+| Ratio  | Step left at bit 11 | at bit 10 (1/4, 3/4) | at bit 9 |
+|--------|---------------------|----------------------|----------|
+| 2      | -0.0246             | -0.0073, -0.0087     | -0.0019  |
+| 1.97   | -0.0114             | -0.0016, -0.0029     | 0.0000   |
+| 1.96   | -0.0068             | +0.0004, -0.0009     | +0.0007  |
+| 1.95   | -0.0024             | +0.0025, +0.0011     | +0.0015  |
+
+(means over the 14 pitches of Kangaroe and Grannys_Teeth). 1.95 leaves what the 8580's
+recording shows; 1.96 zeroes the lower bits and leaves a little at bit 11, so the top
+bit is somewhat shorter than a constant ratio makes it.
+
+The harness does not see it. 6581, 30 s, stick v3, ratio with a linear DAC, 1.96, 1.95:
+Commando 1.060, 1.059, 1.059; Kentilla 0.660 all three; Parallax 1.580 all three; Delta
+0.704 all three; Hawkeye 0.896 all three; Cybernoid_II 0.918, 0.915, 0.914; RoboCop_3
+0.935, 0.934, 0.933; Bionic_Commando 0.766, 0.762, 0.762; Antics 1.179 all three;
+Exon_Runner 0.400 all three; Kangaroe 1.022, 1.023, 1.023; Grannys_Teeth 1.326, 1.325,
+1.325; IntergaViptiC 0.492 all three. No distance moves by more than 0.02 dB.
+
+**Not kept.** It is real on this chip and costs a table read for each voice in every
+cycle, for a change no tune's distance shows and that is small beside the spread between
+chips. The numbers are here if a use for it turns up: a ratio of 1.95 to 1.96.
+
+Limits: one chip. The envelope DAC and the bits under bit 9 are not read.
+
+## Parallax: a waveform DAC that is not centred (2026-12-28)
+
+Parallax (`MUSICIANS/G/Galway_Martin/Parallax.sid`, release 049) had the worst ratio of the
+filterless tunes: 1.580 on the 6581 and 1.349 on the 8580 (30 s, stick v3), with the
+envelope correlation at 0.99 and the band balance inside 2 dB. It plays two voices of
+plain sawtooth and pulse, each note test bit, gate on, gate off, then every register
+zeroed.
+
+What matches. Folded on their period, the two voices in unison sit at the same phase
+offset in the recording and the model (8 stretches, within 0.01 of a period). The
+harmonics of a held note agree within 1 dB up to the 16th. The level in 5 ms steps agrees
+within 1 dB through attack, decay and release, the envelope's rate-counter delay on the
+second voice included (it starts 33 ms after its gate in both). Sample correlation in a
+note is 0.99 to 1.00 on both chips.
+
+What does not. The error is under 300 Hz, where the tune plays nothing (its notes are 450
+to 700 Hz). Own 32-band comparison, RMS over 30 s: 3.94 dB in the bands under 300 Hz
+against 1.67 dB above on the 6581 recording, 6.80 against 2.10 on the 8580 one. Each time
+a voice's envelope rises the recording's mean level steps and then decays in about 25 ms:
+by +0.10 of the wave's height on the MOS6581R4 capture (14 sawtooth notes, 0.099 to
+0.109, one at 0.194) and by -0.084 on the CSG8580R5 one (0.072 to 0.090, one at 0.158).
+The second voice, 33 ms later, adds a step of its own. Pulse notes step by more and by a
+varying amount, as the pulse width moves their mean. The model's mean stays at zero.
+
+INFERRED: the waveform DAC's zero is not at mid code, so a voice carries a DC level that
+its envelope scales, and the output coupling turns each rise into a thump. The model
+subtracts mid code (`0x800`) in `Sid::voice_level`.
+
+Tried, by moving that constant (an environment hook, removed). Parallax, ratio:
+
+| Chip | Zero at | Ratio |
+|------|---------|-------|
+| 8580 | 2048    | 1.349 |
+| 8580 | 2200    | 1.148 |
+| 8580 | 2340    | 1.130 |
+| 8580 | 2500    | 1.148 |
+| 6581 | 2048    | 1.580 |
+| 6581 | 1800    | 1.385 |
+| 6581 | 1640    | 1.341 |
+| 6581 | 1480    | 1.329 |
+
+Other tunes, zero at 2048 and then moved (8580 to 2340, 6581 to 1640):
+
+| Tune          | 8580 before | 8580 moved | 6581 before | 6581 moved |
+|---------------|-------------|------------|-------------|------------|
+| Commando      | 0.999       | 0.996      | 1.060       | 1.038      |
+| Kentilla      | 0.440       | 0.436      | 0.660       | 0.649      |
+| Delta         | 0.286       | 0.284      | 0.704       | 0.696      |
+| Hawkeye       | 0.821       | 0.821      | 0.896       | 0.894      |
+| Cybernoid_II  | 0.826       | 0.826      | 0.918       | 0.921      |
+| RoboCop_3     | 1.019       | 1.015      | 0.935       | 0.937      |
+| Exon_Runner   | 0.278       | 0.276      | 0.400       | 0.413      |
+| Kangaroe      | 0.673       | 0.675      | 1.022       | 1.022      |
+| Grannys_Teeth | 1.239       | 1.239      | 1.326       | 1.326      |
+| IntergaViptiC | 0.375       | 0.373      | 0.492       | 0.500      |
+
+**Not kept yet**: a diagnosis, not a fit. On the 8580 it helps or leaves every tune but
+one (Kangaroe, +0.002). On the 6581 it helps four and costs four; there the voices routed
+into the filter already give up a DC share (`VOICE_DC_SHARE_6581`), and the two were not
+fitted together. This contradicts the older finding that a per-voice DC on the 8580 made
+every tune worse, which was made on an earlier stick and without a measured value.
+
+Open:
+
+- The remaining 1.13 and 1.33. Not looked into: the decay of the thump against the
+  model's output coupling, and the hum on the 6581 capture (50 and 100 Hz, 22 and 27 dB
+  under the strongest line of a soft note).
+- The value. The step is read after the output coupling and during the attack, so the
+  offsets above are from the ratio's minimum, not from the step.
+- The polarity of the recordings is not known to be the chip pin's.
+- What waveform select 0 plays against the moved zero.

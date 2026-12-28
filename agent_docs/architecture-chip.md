@@ -162,14 +162,19 @@ host-side way to silence the chip at once; no register write does it.
 
 Falsified (do not retry without new evidence): an envelope drained by the test bit
 (above; instant, or after any hold from 128 to 10,000 cycles, each scored worse than
-none), per-voice DC offsets on the 8580 (every
-value made the metric worse; its centered DACs are the right model; the 6581's volume DC
-is a different thing and does split by voice, see `VOICE_DC_SHARE_6581` in `chip.rs`), LFSR leak-to-zero under test
+none), LFSR leak-to-zero under test
 (scored worse in July 2026; the reason given then, that the silent hard-restart burst is
 a drained envelope, no longer stands, so why the burst is silent is open), envelope
 rate-counter phase as a fit knob (physically real power-on unknowable, plumbed as
 `set_env_phase`/`--envphase`, metrically invisible at 32-band resolution), and cutoff
 base 150 (an artifact of pre-fine-alignment fitting on Delta; Delta is indifferent).
+
+Reopened: per-voice DC offsets on the 8580 were listed here as falsified (every value
+made the metric worse, on an earlier stick). On 2026-12-28 the step was measured on
+Parallax and an offset helped it and hurt no tune but one by 0.002; not fitted, not kept
+(the Parallax section named below). The 6581's volume DC is a different thing and does
+split by voice, see `VOICE_DC_SHARE_6581` in `chip.rs`.
+
 Vindicated under suspicion: hard-sync semantics, the player's write timing (a unison lead
 pair matches the recording nearly cycle-for-cycle), bass-pulse harmonic ratios, and the
 LFSR taps/output mapping.
@@ -213,10 +218,19 @@ structure, and differ in the parameters below. It is one chip, the SOASC MOS6581
 | `$31`                              | its own rule, measured           | a run of five sawtooth bits; read off the R4 recording (2026-12-28)      |
 | Noise + pulse                      | the AND, as before               | the 8580's rule scored worse here; two recordings disagree (open)        |
 | Waveform select 0                  | shared, PROVISIONAL              | decays in about 1 ms; the 6581's takes seconds                           |
-| DAC ladders                        | not modeled                      | filterless Commando matches without (ratio 1.06); see below              |
+| DAC ladders                        | not modeled                      | waveform DAC measured, steps 2 % short of doubling; see below            |
 
-Open: that the DAC ladders are unnecessary rests on Commando alone. Two other tunes that
-never use the filter score badly on the 6581: Kentilla 1.28 (1.01 on the 8580), with 5 dB
-too much bass, and Parallax 1.77 (stick v3). Neither is diagnosed. Their cause is not the
-filter, so it can be the waveforms, the DACs or the player. Diagnose those before adding
-6581 circuitry or refitting the filter.
+The waveform DAC was read off a plain sawtooth on the R4 recordings (2026-12-28,
+[findings-measurements.md](findings-measurements.md)): the sawtooth falls by 2 % of its
+height where bit 11 carries, 1 % at bit 10, half that at bit 9, as bit weights in a ratio
+of about 1.96 give; the 8580's shows nothing. It is not in the model: tried the same day with a ratio of 1.95
+and 1.96, it removes the steps from the fold and moves no tune's distance by more than
+0.02 dB on 13 tunes, so it was left out. The envelope DAC is not read.
+
+Of the two filterless tunes that scored badly on the 6581, Kentilla (1.28) was the
+combined waveforms: 0.660 with the `$51` table. Parallax (1.580, and 1.349 on the 8580,
+stick v3) is diagnosed and not fixed: its notes match, and the recordings step by about a
+tenth of the wave's height each time an envelope rises, which a waveform DAC with its zero
+off mid code gives (INFERRED). Moving the zero took it to 1.33 and 1.13; see "Parallax: a
+waveform DAC that is not centred" in [findings-measurements.md](findings-measurements.md).
+Fit that on both chips before adding 6581 circuitry or refitting the filter.

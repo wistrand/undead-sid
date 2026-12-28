@@ -111,3 +111,9 @@
 # gated and no filter, to read the waveform off the recording. Recordings for all three chips
 # and the .sid file checked on the mirror (also in release 066).
 067	GAMES/A-F/Exon_Runner.sid	1	=	combined	ok	$31 alone on voice 2 for the whole tune, no filter, notes of 0.17 s
+# Added 2026-12-28 for the 6581's waveform DAC: a plain sawtooth ($21) held alone, unfiltered,
+# in notes of 0.3 s or more under 200 Hz, to read its steps off the recording. Found by a scan
+# of HVSC 85 (first 25 s); the MOS6581R4 T001 recording of each checked on the mirror.
+049	MUSICIANS/M/Merken_Vincent/IntergaViptiC.sid	1	=	general	ok	$21 alone 12 s of the first 25, four long notes at 44 to 93 Hz
+076	GAMES/G-L/Kangaroe.sid	1	=	general	ok	$21 alone 16 s of the first 25, 38 notes at 79 to 141 Hz
+066	MUSICIANS/B/Bayliss_Richard/Grannys_Teeth.sid	1	=	general	ok	$21 alone 17 s of the first 25, 19 notes at 64 to 128 Hz

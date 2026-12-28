@@ -88,13 +88,17 @@ few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
   the input distortion. The cutoff follows the signal (`fc_mod` 1000, the user's
   choice; see "6581 signal-dependent cutoff"). The leak was refitted with it (0.03) and
   no change to the table scored better (see "6581 leak and cutoff table refitted with
-  fc_mod"); open: resonance, and `input_a2`. The DAC ladders are unmodeled;
-  Commando alone says they are not needed. State of each part: "The 6581 model" in
+  fc_mod"); open: resonance, and `input_a2`. The DAC ladders are unmodeled; the
+  waveform DAC is measured (steps 2 % short of doubling, 2026-12-28) and no tune's
+  distance shows it, so it stays out. State of each part: "The 6581 model" in
   [architecture-chip.md](architecture-chip.md).
-- William Wobbler (ratio 1.40 on the 6581, envelope r 0.59) and Parallax (1.58 on the
-  6581, down from 1.77 when the test-bit drain was removed on 2026-12-19) are the two
-  worst ratios and neither is fully diagnosed. Parallax never uses the filter, and
-  neither does Kentilla (1.28 on the 6581), so look outside the filter first.
+- William Wobbler (ratio 1.40 on the 6581, envelope r 0.59) is not diagnosed.
+- Parallax (1.58 on the 6581, 1.35 on the 8580) is diagnosed, 2026-12-28: a DC level on
+  each voice that its envelope scales, which the model's centred waveform DAC does not
+  give. An offset tried by hand took it to 1.33 and 1.13. Left to do: fit the offset on
+  both chips, on the 6581 together with `VOICE_DC_SHARE_6581`, and look at what is left.
+  "Parallax: a waveform DAC that is not centred" in
+  [findings-measurements.md](findings-measurements.md).
 - Why RoboCop 3's one-frame noise burst after a test-bit frame is silent on the chip:
   open since the drain that explained it was removed.
 - Multi-SID playback (2026-12-21) sums the chips to one channel at `chip_mix_gain`,
