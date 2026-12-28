@@ -72,6 +72,7 @@ leaves out, and the rule that keeps each shortcut exact:
 | test bit and hard sync looked at when set | `Oscillator::tick_all`                                            | the short path is the long one with no test bit and no sync; one joint test for the three noise clocks |
 | one waveform alone read straight off      | `Oscillator::update_output_from`                                  | `combined` holds the rule for any selection; the single ones must read as it does                      |
 | the fitted table read with the AND word   | `Oscillator::combined`, `pulse_tri_table`                         | a low pulse leaves nothing high: the table's first entry must be zero (a test holds it)                |
+| the table read with the sawtooth alone    | `Oscillator::combined`, `saw_tri`                                 | returns before the AND; a low pulse is zero by the code, not by a table                                |
 | the noise register emptied on its clock   | `Oscillator::tick_noise`, `advance`                               | always the same rule in both: `advance` works out the accumulator at each clock                        |
 | the cycle of the next queued write        | `SidRunner::next_event`                                           | always set it where the queue changes                                                                  |
 | no calls in the cycle                     | `#[inline(always)]` down from `SidRunner::tick_cycle`             | a new function on the path gets it too                                                                 |
@@ -135,7 +136,8 @@ recorded so nobody re-litigates them. PROVISIONAL marks what is still a stand-in
 | Behavior                | Model                                                       | Settled by                                                                 |
 |-------------------------|-------------------------------------------------------------|----------------------------------------------------------------------------|
 | Pulse comparator        | high while acc >= pw; pw=0 constant high                    | flipping it collapsed Kentilla's pw=0 combined arps (0.80 -> 5.67)          |
-| Other combinations      | AND + two-pass pull-down (PROVISIONAL): 8580 `$31`, `$71`   | no rule beat it on four tunes 2026-12-28; noise + tri/saw unchecked         |
+| Noise + tri or saw      | AND + two-pass pull-down (PROVISIONAL)                      | never checked on either chip                                                |
+| `$31`; 8580 `$71` too   | the chip's table read with the sawtooth alone (`saw_tri`)   | `$31` folded off Exon_Runner on both chips, to 0.022 each, 2026-12-28       |
 | `$51`, `$61`            | a fitted table per chip (`pulse_tri_table`)                 | `$51` folded off Antics; Kentilla 1.005 -> 0.440 (8580), 2026-12-28         |
 | Noise + pulse           | 8580: a low pulse empties the noise register (PROVISIONAL)  | Verdict_Intro 1.225 -> 0.324 (8580), 2026-12-28; worse on the 6581          |
 | Waveform select 0       | DAC input decays, ~1 ms integer exponential                 | tau swept 1-33 ms: no metric effect; value is taste, not fit                |
@@ -172,15 +174,20 @@ Vindicated under suspicion: hard-sync semantics, the player's write timing (a un
 pair matches the recording nearly cycle-for-cycle), bass-pulse harmonic ratios, and the
 LFSR taps/output mapping.
 
-The combined waveforms (2026-12-28, the three sections of that date in
+The combined waveforms (2026-12-28, the four sections of that date in
 [findings-measurements.md](findings-measurements.md)): pulse + triangle was read off a
 recording, one cycle of a held note folded on its period, and a table fitted to it for
-each chip. Which other selections read that table (`TABLED_8580`, `TABLED_6581`) was chosen
+each chip. Which other selections read that table (`TABLED_8580`, `TABLED_6581`; `SAW_TABLED_*` for
+the triangle + sawtooth tables) was chosen
 by distance on two tunes each, which is weaker. Falsified there: the plain AND and the
 two passes for `$51` on both chips; the published "the pulse clears the noise register"
-as a rule for the 6581 (it made the one tune that tests it worse). Open: the 8580's
-`$31` and `$71`, where the fold and the distances disagree; noise + pulse on the 6581,
-where two recordings disagree; whether the emptied noise register stays empty.
+as a rule for the 6581 (it made the one tune that tests it worse). Triangle + sawtooth was read off a second tune the same way on both chips and
+follows the sawtooth alone, which no table read with the AND can give: its top bits on
+the 8580, runs of five bits below the top one on the 6581. On the 8580 `$71` took the
+same table by distance, PROVISIONAL; on the 6581 it did worse with it and keeps the
+`$51` table. Open: `$71` on both chips (no tune holds it alone); noise + pulse on the 6581,
+where two recordings disagree unless its register empties slowly (inferred); whether
+the emptied noise register stays empty.
 A tune gets the chip's rule as it is; the playable instrument fills the register before
 a note ([architecture-instrument.md](architecture-instrument.md), "A note starts with a
 noise register that can sound").
@@ -202,7 +209,8 @@ structure, and differ in the parameters below. It is one chip, the SOASC MOS6581
 | Input distortion (`input_a2`)      | borrowed from the 8580           | never refitted, and fitted without `fc_mod`                              |
 | Notch residue (`notch_leak`)       | borrowed from the 8580           | not measured on the 6581                                                 |
 | Noise + triangle or sawtooth       | shared, PROVISIONAL              | the AND with two passes; never checked on either chip                    |
-| `$31`, `$51`, `$61`, `$71`         | its own table, fitted            | fitted to `$51`; the others by distance on two tunes each (2026-12-28)   |
+| `$51`, `$61`, `$71`                | its own table, fitted            | fitted to `$51`; the others by distance on two tunes each (2026-12-28)   |
+| `$31`                              | its own rule, measured           | a run of five sawtooth bits; read off the R4 recording (2026-12-28)      |
 | Noise + pulse                      | the AND, as before               | the 8580's rule scored worse here; two recordings disagree (open)        |
 | Waveform select 0                  | shared, PROVISIONAL              | decays in about 1 ms; the 6581's takes seconds                           |
 | DAC ladders                        | not modeled                      | filterless Commando matches without (ratio 1.06); see below              |

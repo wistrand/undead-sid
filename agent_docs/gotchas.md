@@ -125,3 +125,28 @@ Non-obvious traps in the SID crates and the harness, with the symptom that revea
 - **A voice routed into a resonant filter says nothing about its waveform.**
   Little_Lame_Intro's noise + pulse bursts looked right on the recording: the filter
   rings at the same level for any input step.
+
+- **A tune's read of OSC3 is answered as the header's chip, not as the chip that plays.**
+  The two chips differ in the combined waveforms and in the noise register, so the
+  read-back chip has a model (`Readback::with_model`, from `Psid::read_model`). A
+  `--model` picked for the sound does not reach it, and `Readback::new` is an 8580.
+  Until 2026-12-28 every tune read back as an 8580.
+
+- **A recording missing from release 049 may be in a later one.** The mirror has
+  releases up to 077, each with the tunes added or changed in that HVSC update:
+  Exon_Runner is in 066 and 067, Diskman in 076. Check them all before writing a tune off.
+
+- **A table read with triangle AND sawtooth cannot play `$31`.** Both chips sound where
+  the AND is small: the output follows the sawtooth alone. 740 parameter sets of the
+  AND-read family were fitted before the recording was looked at as a shape. Print the
+  folded waveform first, then pick a family.
+
+- **`cargo build --workspace --examples` does not rebuild `sid2wav`.** The binaries are
+  built by `cargo build --release` or `-p sid-player`. Six renders of an experiment
+  came out identical before this was seen.
+
+- **Never wait for `AudioContext.resume()` before doing the work.** A browser may not
+  count the drop of a file as a gesture; the promise then stays open until the next
+  click, and the first drop on the player did nothing (2026-12-28). Start the context
+  inside the event, before any `await`, wait a moment at most, load regardless and say
+  that a click is needed (`waitForGesture` in `docs/player.js`).

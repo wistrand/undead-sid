@@ -50,6 +50,10 @@ pub struct Oscillator {
     // The selections (a bit for each value of the control register's top four bits) that
     // read the table. Set by the model, never serialized.
     tabled: u16,
+    // The chip's triangle + sawtooth table, read with the sawtooth alone, and the
+    // selections that read it (as `tabled`). Set by the model, never serialized.
+    saw_tri: &'static [u16; 4096],
+    saw_tabled: u16,
 }
 
 /// Pulse + triangle on the shared waveform-DAC input nodes, while the pulse is high: what
@@ -120,15 +124,52 @@ const fn pulse_tri_table(up: (i64, i64), down: (i64, i64), th: i64, soft: i64, o
 }
 
 /// The selections that read the table ([Oscillator::combined]). The table was fitted to
-/// pulse + triangle. On the 8580 pulse + sawtooth reads it too. On the 6581 so does every
-/// combination of triangle, sawtooth and pulse. Chosen by SOASC distance on two tunes for
-/// each waveform (findings-measurements.md, 2026-12-28); the 8580's triangle + sawtooth,
-/// with the pulse or without, keeps the AND with two passes: PROVISIONAL.
+/// pulse + triangle. Pulse + sawtooth reads it too, and on the 6581 all three together.
+/// Chosen by SOASC distance on two tunes for each waveform (findings-measurements.md,
+/// 2026-12-28). Triangle + sawtooth has a table of its own on each chip, read with the
+/// sawtooth alone (`SAW_TABLED_*`), which on the 8580 all three together read as well.
 const TABLED_8580: u16 = 1 << 5 | 1 << 6;
-const TABLED_6581: u16 = TABLED_8580 | 1 << 3 | 1 << 7;
+const TABLED_6581: u16 = TABLED_8580 | 1 << 7;
+const SAW_TABLED_8580: u16 = 1 << 3 | 1 << 7;
+const SAW_TABLED_6581: u16 = 1 << 3;
 
 static PULSE_TRI_8580: [u16; 4096] = pulse_tri_table((13, 10), (65, 100), 700, 300, false);
 static PULSE_TRI_6581: [u16; 4096] = pulse_tri_table((13, 10), (9, 10), 600, 0, true);
+
+/// Triangle + sawtooth on the 8580, read with the sawtooth's value: all but silent (a few
+/// low bits at most) until the sawtooth's top three bits are all high, the last eighth
+/// of its period, then about half of full scale for a sixteenth and near full scale,
+/// rising, for the last sixteenth.
+///
+/// MEASURED (2026-12-28, findings-measurements.md): the same rule as [pulse_tri_table]
+/// with other numbers, fitted to a tune that holds the waveform alone on an 8580
+/// recording. PROVISIONAL: that the triangle has no say (the tune never ring-modulates
+/// it), and that with the pulse selected too the same table sounds while the pulse is
+/// high (one tune's distance fell, a second's, whose pairing is in doubt, rose a little).
+static SAW_TRI_8580: [u16; 4096] = pulse_tri_table((3, 10), (2, 10), 930, 150, true);
+
+/// Triangle + sawtooth on the 6581, read with the sawtooth's value: a bit is high when it
+/// and the four below it are high in the sawtooth, and the top bit never is. So the
+/// output is a narrow pulse (1/64 of the period) twice a period, one of half the height
+/// and width between each two, and so on down: quiet and thin.
+///
+/// MEASURED (2026-12-28, findings-measurements.md): read off the MOS6581R4 recording of
+/// a tune that holds the waveform alone, where it fits to the recording's noise; runs of
+/// four or six bits and a top bit that counts do not. PROVISIONAL: that the triangle has
+/// no say (never ring-modulated there). One chip: the R3 recording of the same tune is
+/// too noisy to say whether it does the same.
+static SAW_TRI_6581: [u16; 4096] = saw_run_table();
+
+const fn saw_run_table() -> [u16; 4096] {
+    let mut table = [0u16; 4096];
+    let mut v = 0;
+    while v < 4096 {
+        let saw = v as u16 & 0x7FF;
+        table[v] = saw & saw << 1 & saw << 2 & saw << 3 & saw << 4 & 0xFFF;
+        v += 1;
+    }
+    table
+}
 
 /// The register bits the noise waveform reads ([noise_out]).
 const NOISE_TAPS: u32 = 1 << 20 | 1 << 18 | 1 << 14 | 1 << 11 | 1 << 9 | 1 << 5 | 1 << 2 | 1;
@@ -138,7 +179,7 @@ const NOISE_OF_SEED: u16 = noise_out(LFSR_SEED);
 
 impl Oscillator {
     pub fn new() -> Self {
-        Self { acc: 0, prev_acc: 0, freq: 0, pw: 0, ctrl: 0, lfsr: LFSR_SEED, wave_out: 0, noise: NOISE_OF_SEED, pulse_tri: &PULSE_TRI_8580, writeback: true, tabled: TABLED_8580 }
+        Self { acc: 0, prev_acc: 0, freq: 0, pw: 0, ctrl: 0, lfsr: LFSR_SEED, wave_out: 0, noise: NOISE_OF_SEED, pulse_tri: &PULSE_TRI_8580, writeback: true, tabled: TABLED_8580, saw_tri: &SAW_TRI_8580, saw_tabled: SAW_TABLED_8580 }
     }
 
     /// The chip this oscillator is part of: the two differ in their combined waveforms.
@@ -148,6 +189,10 @@ impl Oscillator {
             crate::chip::ChipModel::Mos8580 => &PULSE_TRI_8580,
         };
         self.writeback = model == crate::chip::ChipModel::Mos8580;
+        (self.saw_tri, self.saw_tabled) = match model {
+            crate::chip::ChipModel::Mos6581 => (&SAW_TRI_6581, SAW_TABLED_6581),
+            crate::chip::ChipModel::Mos8580 => (&SAW_TRI_8580, SAW_TABLED_8580),
+        };
         self.tabled = match model {
             crate::chip::ChipModel::Mos6581 => TABLED_6581,
             crate::chip::ChipModel::Mos8580 => TABLED_8580,
@@ -364,6 +409,12 @@ impl Oscillator {
     /// Two or more waveforms selected at once.
     #[inline(never)]
     fn combined(&self, ring_msb: bool) -> u16 {
+        if self.saw_tabled >> (self.ctrl >> 4) & 1 != 0 {
+            // Triangle + sawtooth: the chip's table, read with the sawtooth alone. With
+            // the pulse selected too, nothing while the pulse is low.
+            let low = self.ctrl & CTRL_PULSE != 0 && self.pulse() == 0;
+            return if low { 0 } else { self.saw_tri[self.saw() as usize] };
+        }
         let mut out = 0xFFFu16;
         if self.ctrl & CTRL_TRI != 0 {
             out &= self.triangle(ring_msb);
@@ -703,6 +754,33 @@ mod tests {
     fn the_fitted_tables_are_silent_with_nothing_high() {
         // What [Oscillator::combined] relies on for a low pulse.
         assert_eq!((PULSE_TRI_8580[0], PULSE_TRI_6581[0]), (0, 0));
+    }
+
+    #[test]
+    fn triangle_and_sawtooth_follow_the_sawtooth_alone() {
+        fn at(o: &mut Oscillator, ctrl: u8, saw: u32) -> u16 {
+            (o.ctrl, o.acc, o.pw) = (ctrl, saw << 12, 0x800);
+            o.update_output(false);
+            o.wave_out
+        }
+        let mut o = Oscillator::new();
+        for ctrl in [0x30, 0x70] {
+            // Before that only a few low bits are ever left.
+            let below = (0..0xE00).map(|saw| at(&mut o, ctrl, saw)).max().unwrap();
+            assert!(below < 0x200, "{ctrl:02X}: {below:03X}");
+            let (first, second) = (at(&mut o, ctrl, 0xE80), at(&mut o, ctrl, 0xF80));
+            assert!(first > 0x400 && second > first + 0x200, "{ctrl:02X}: {first:03X} {second:03X}");
+        }
+        // The 6581: a bit with the four under it, the top bit never, so twice a period.
+        o.set_model(crate::chip::ChipModel::Mos6581);
+        for half in [0, 0x800] {
+            assert_eq!(at(&mut o, 0x30, half | 0x7BF), 0x030);
+            assert_eq!(at(&mut o, 0x30, half | 0x7C0), 0x400);
+            assert_eq!(at(&mut o, 0x30, half | 0x7FF), 0x7F0);
+            assert_eq!(at(&mut o, 0x30, half | 0x3FF), 0x3F0);
+        }
+        // With the pulse too it keeps the pulse + triangle table.
+        assert!((0x800..0x1000).any(|saw| at(&mut o, 0x70, saw) != at(&mut o, 0x30, saw)));
     }
 
     #[test]

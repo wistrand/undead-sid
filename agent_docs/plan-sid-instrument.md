@@ -104,11 +104,12 @@ few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
   undiagnosed: "What does not play" in [architecture-player.md](architecture-player.md).
   Not planned: each is its own case.
 - Combined-waveform fidelity without any emulator oracle. Done in part 2026-12-28
-  ([findings-measurements.md](findings-measurements.md), the three sections of that date):
-  pulse + triangle fitted to a waveform read off a recording, noise + pulse silent on the
-  8580, and the fitted table read by more selections where two tunes each said so. Left:
-  the 8580's `$31` and `$71` (the analytic stand-in; the fold and the distances disagree),
-  noise + pulse on the 6581 (two recordings disagree), noise with triangle or sawtooth
+  ([findings-measurements.md](findings-measurements.md), the four sections of that date):
+  pulse + triangle and triangle + sawtooth each fitted on both chips to a waveform read
+  off a recording, noise + pulse silent on the 8580, and the fitted tables read by more
+  selections where two tunes each said so. Left: `$71` on both chips (chosen by distance;
+  no tune in HVSC 85 holds it alone), noise + pulse on the 6581 (a slow emptying of the register would
+  fit both recordings: inferred, its rate not measured), noise with triangle or sawtooth
   (never checked), and whether an emptied noise register stays empty (`sid-instrument`
   fills it before a note either way: [architecture-instrument.md](architecture-instrument.md)). What settles each
   is a recording that holds the waveform alone and steady.

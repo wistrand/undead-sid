@@ -43,7 +43,7 @@ which owns its own plan.
 
 ```bash
 cargo build --release                                  # all crates (in crates/) + sid2wav
-cargo build --release --workspace --examples           # + the example tools
+cargo build --release --workspace --examples           # the example tools; does not rebuild sid2wav or sidterm
 ./target/release/sid2wav tune.sid out.wav --secs 60 --model 6581   # --help lists options; --clock pal|ntsc overrides the header's machine. Like the tools below it takes a Sidplayer .MUS file too, with the .STR beside it for six voices (assumed, not measured), and prints where such a song ends
 ./target/release/sidterm tune.sid [--model 8580] [--clock ntsc]    # terminal player, alternate screen, piano roll; needs a tty
 ./target/release/examples/psid_trace tune.sid 30 > t.regstream
@@ -155,6 +155,8 @@ Technical rules.
   caches them otherwise pairs a new script with an old worklet or wasm.
 - Verify the site's wasm headless from Node (instantiate, load a tune, render, assert on
   the samples).
+- Never make the site's loading wait on the audio context starting: see "Never wait for
+  `AudioContext.resume()`" in [agent_docs/gotchas.md](agent_docs/gotchas.md).
 
 ## Documentation Style
 

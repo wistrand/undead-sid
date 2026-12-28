@@ -108,7 +108,8 @@ Rules paid for in lost days:
 The harness scores a whole tune and is nearly blind to one waveform inside a mix: the
 combined waveforms moved a tune's distance by a tenth where the waveform itself was far
 off. When a recording holds one voice alone at a steady pitch, the waveform can be read
-directly (used 2026-12-28 for pulse + triangle, [findings-measurements.md](findings-measurements.md)):
+directly (used 2026-12-28 for pulse + triangle and for triangle + sawtooth, on both chips,
+[findings-measurements.md](findings-measurements.md)):
 
 1. From the tune's trace, take the stretches where the voice's frequency, pulse width
    and control register stand still and no other voice sounds.
@@ -121,8 +122,12 @@ directly (used 2026-12-28 for pulse + triangle, [findings-measurements.md](findi
    every candidate before it is compared.
 
 It gives one cycle through the capture chain, so levels are relative and DC is lost. It
-needs a note of at least a tenth of a second, and a waveform loud enough: triangle +
-sawtooth on the 8580 came out too noisy to fit, and on the 6581 did not fold at all.
+needs a note of at least a tenth of a second, and the voice truly alone: triangle +
+sawtooth on the 8580 came out too noisy to fit from a tune that plays it between other
+voices' notes, and clean (noise 0.006 of the peak) from one that plays nothing else.
+The fold of every other note against the rest gives that noise: take it first.
+A tune that has no recording in release 049 may have one in a later release (066 to
+077 were where the two looked for turned up).
 For a voice that alternates two settings frame by frame, the fundamental's level in each
 frame does the same job (noise + pulse against pulse, same date).
 

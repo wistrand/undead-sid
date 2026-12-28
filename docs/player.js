@@ -20,7 +20,7 @@ const CHIP_MARK = ['', ' ╌', ' ┈'];
 
 // Changed whenever player.js, sid-worklet.js or sid_web.wasm change together, so a browser
 // or a host that caches them never pairs a new script with an old worklet or wasm.
-const BUILD = '20261228d';
+const BUILD = '20261228f';
 const EXTRA_BYTES = 50;      // a second and third chip's registers per frame, from the wasm
 const PAL_CLOCK = 985248;
 let chipClock = PAL_CLOCK;   // chip cycles per second of the loaded tune's machine (the wasm reports it)
@@ -114,13 +114,35 @@ function audio() {
   return ready;
 }
 
+// The context is still suspended after a load: say so, and start it on the next click or
+// key, which every browser takes as a gesture.
+let waiting = false;
+function waitForGesture() {
+  const started = () => { if (ctx.state === 'running' && waiting) { waiting = false; setStatus(''); } };
+  ctx.addEventListener('statechange', started, { once: true });
+  if (waiting) return;
+  waiting = true;
+  setStatus('Click anywhere to start the sound.');
+  const go = () => {
+    document.removeEventListener('pointerdown', go, true);
+    document.removeEventListener('keydown', go, true);
+    ctx.resume().then(started, () => {});
+  };
+  document.addEventListener('pointerdown', go, true);
+  document.addEventListener('keydown', go, true);
+}
+
 async function load(subsong) {
   if (!sid) return;
   try {
     await audio();
-    await ctx.resume();
   } catch { return; }
-  setStatus('');
+  // Waited for a moment only: a browser that does not count the drop of a file as a
+  // gesture leaves the context suspended and this promise open until the next click,
+  // and the tune did not load until a second try.
+  await Promise.race([ctx.resume().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 300))]);
+  if (ctx.state === 'running') setStatus('');
+  else waitForGesture();
   // The worklet gets its own copy; the original stays here for song and chip changes.
   node.port.postMessage({ type: 'load', bytes: sid.slice(0), subsong, model: Number(el.model.value), clock: Number(el.clock.value), play: true });
 }
@@ -412,6 +434,10 @@ async function openFile(f) {
   if (!f) return;
   if (f.size > 131072) { setStatus('That file is too large to be a .sid tune.'); return; }
   fileName = f.name;
+  // Started here, inside the pick or the drop: after the file has been read the browser
+  // no longer takes this for the user's own action.
+  audio().then(() => ctx.resume(), () => {}).catch(() => {});
+  if (ctx) ctx.resume().catch(() => {});
   sid = await f.arrayBuffer();
   load(-1);
 }

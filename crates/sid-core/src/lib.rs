@@ -16,9 +16,10 @@
 //! is marked `PROVISIONAL` in the source):
 //! - Combined waveforms. Pulse + triangle reads a table for each chip, fitted to a
 //!   recording (oscillator.rs, `pulse_tri_table`); pulse + sawtooth reads it too, and on
-//!   the 6581 every combination of triangle, sawtooth and pulse. The rest is the AND with
-//!   a two-pass neighbor pull-down (analytic stand-in): the 8580's triangle + sawtooth
-//!   with or without the pulse, and noise with anything. A low pulse empties the noise
+//!   the 6581 all three together. Triangle + sawtooth reads a table of its own on each
+//!   chip with the sawtooth's value, read off a recording, and on the 8580 with the
+//!   pulse too (that one by distance only). Noise with anything is the AND
+//!   with a two-pass neighbor pull-down (analytic stand-in). A low pulse empties the noise
 //!   register on the 8580 only (measured as silence, PROVISIONAL in its mechanism).
 //! - The 6581's input distortion (still the 8580's value) and its DAC ladders (linear
 //!   here). Its cutoff curve, low-pass leak, high-pass gain and signal-dependent cutoff

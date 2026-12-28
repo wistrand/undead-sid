@@ -1803,7 +1803,8 @@ place, on two tunes for each waveform (30 s, stick v3, distance in dB).
 
 **Kept** (`TABLED_8580`, `TABLED_6581` in `oscillator.rs`):
 
-- 6581: every combination of triangle, sawtooth and pulse reads the chip's `$51` table.
+- 6581: every combination of triangle, sawtooth and pulse reads the chip's `$51` table
+  (`$31` no longer: it has its own rule, two sections on).
   `$71` halves on both tunes, `$31` halves on one and gains on the other, `$61` gains a
   little on both.
 - 8580: pulse + sawtooth reads the chip's `$51` table (both tunes gain 7 %).
@@ -1819,4 +1820,91 @@ on either chip.
 
 Limits: the choice rests on whole-tune distances of two tunes each, not on a waveform
 read off the chip. A tune that holds `$31` or `$61` alone and steady on a recording
-would settle the 8580 (Exon_Runner and Diskman do in HVSC 85; release 049 has neither).
+would settle the 8580 (Exon_Runner and Diskman do in HVSC 85; release 049 has neither;
+releases 067 and 076 do, see the next section).
+
+## Triangle + sawtooth on the 8580, read off a recording (2026-12-28)
+
+Exon_Runner (`GAMES/A-F`, release 067; not in 049, which is why the section above did
+without it) holds `$31` alone on voice 2 for the whole tune, unfiltered, in notes of
+0.17 s at twelve pitches from 33 to 200 Hz. Its 8580 recording is 12.5 s; 75 notes folded
+as for `$51` (192 bins, each note scaled to its own RMS, all pitches averaged). The fold
+of the odd notes against that of the even ones differs by 0.006 of the peak: that is the
+noise.
+
+What the 8580 plays: nothing for seven eighths of the period, then a step at about 0.57 of
+the top level for a sixteenth, then the top level, rising a little, for the last
+sixteenth. The model had a flat box a quarter of a period long.
+
+| Rule (8580, RMS error as a share of the recording's peak)                      | Error        |
+|--------------------------------------------------------------------------------|--------------|
+| in place: AND of triangle and sawtooth, two passes                             | 0.215        |
+| plain AND                                                                      | 0.224        |
+| `$51`'s table read with the AND; best of 500 sets of that family               | 0.256; 0.118 |
+| sawtooth bits ANDed with their two lower neighbours (one, three: 0.174, 0.168) | 0.097        |
+| the rule of `pulse_tri_table` read with the sawtooth alone, best of 240 sets   | 0.022        |
+
+No table read with the AND of the two can fit: where the chip sounds, the AND is small.
+The output follows the sawtooth's top bits. **Kept** (`SAW_TRI_8580` in `oscillator.rs`):
+the weighted-neighbour rule read with the sawtooth's value, up 0.3, down 0.2, threshold
+0.93, soft 0.15, a low bit stays low. Sets near it are within 0.005 (down 0.15 to 0.3,
+threshold 0.93 to 0.97); the one kept is the lowest.
+
+`$71` has no such tune: two scans of HVSC 85 (61157 files; 25 s, then 120 s with notes
+from 0.08 s) found none that holds it alone, steady and unfiltered for more than a second
+(Mendelssohn 1.0 s at 698 and 880 Hz; Ultimate_Strains 17 s alone in notes too short). It
+was given the same table while the pulse is high, by distance: PROVISIONAL.
+
+Harness, 30 s, stick v3, 8580, distance in dB and ratio:
+
+| Tune         | Waveform | before       | after        |
+|--------------|----------|--------------|--------------|
+| Real_Cosmic  | `$31`    | 3.843, 0.593 | 2.496, 0.385 |
+| Fools_Gold_3 | `$31`    | 4.336, 0.662 | 3.625, 0.554 |
+| Tomorrow     | `$71`    | 4.001, 0.632 | 2.826, 0.446 |
+| Dumi         | `$71`    | 6.612, 1.225 | 6.972, 1.292 |
+
+Dumi rose; its pairing was already in doubt (it aligns 13 s off). Exon_Runner itself
+scores 2.541 dB, 0.278 after (8580) and 7.027 dB, 0.768 on the 6581; its distance before
+was not taken. Antics (1.211) and Verdict_Intro (0.324) did not move. The 6581 is
+untouched: Real_Cosmic 0.513, Fools_Gold_3 0.928, Dumi 0.489, Tomorrow 0.459 as before.
+
+### The 6581 on the same tune
+
+The MOS6581R4 recording (the chip the 6581 model follows) folds as cleanly: noise 0.015,
+69 notes, and the same shape at every pitch. It plays a narrow pulse (three of 192 bins,
+1/64 of the period) twice a period, rising within itself in the proportions 4, 6, 7; one
+of half the height and width midway between each two; one of a quarter midway between
+those, and so on. That is a bit that is high when it and the four sawtooth bits under it
+are high, with the top bit never high, so that the two halves of the period are alike.
+
+| Rule (6581, RMS error as a share of the R4 recording's peak)       | Error        |
+|--------------------------------------------------------------------|--------------|
+| in place: the chip's `$51` table read with triangle AND sawtooth   | 0.151        |
+| plain AND                                                          | 0.171        |
+| a bit with the four under it in the sawtooth, top bit never (kept) | 0.022        |
+| the same with three under it, with five                            | 0.085, 0.094 |
+| the same, the top bit counted; the top two bits never              | 0.103, 0.111 |
+
+**Kept** (`SAW_TRI_6581`, `saw_run_table` in `oscillator.rs`), for `$31` alone. Harness,
+6581, 30 s, stick v3, distance in dB and ratio: Real_Cosmic 3.321, 0.513 -> 3.135, 0.484;
+Fools_Gold_3 6.078, 0.928 -> 5.796, 0.885; Exon_Runner 7.027, 0.768 -> 3.658, 0.400. At
+twice the level (the rule's top value is `$7F0`) the first two are worse (4.013, 6.114),
+so the level stays the rule's own. `$71` with the same rule while the pulse is high is
+worse than its `$51` table (Dumi 2.718 -> 4.034, Tomorrow 2.907 -> 3.652): not kept.
+Antics (1.179) and Verdict_Intro (1.310) did not move.
+
+The R3 recording of the tune has a noise of 0.084, and no rule is told from another on it
+(0.085 to 0.111). Whether another 6581 does the same is open.
+
+Limits:
+- One tune, one recording. The triangle is never ring-modulated in it, so that the
+  triangle has no say is inferred from the fit, not shown.
+- The fold resolves the top bits. Below the last eighth the table leaves a few low bits
+  (under `$200`); the recording shows nothing there, at its noise.
+- `core_probe golden` changes on the 8580 lines, as it must.
+- Noise + pulse on the 6581, tried the same day and not kept: silencing `$C1` there made
+  Verdict_Intro worse (1.310 to 2.161), emptying the register on every clock too (2.128),
+  emptying it on every 16th to 256th clock under a low pulse left it where it was (1.273
+  to 1.311). A slow emptying would fit both this tune and the Compactor's silence
+  (inferred); the rate is not measured.
