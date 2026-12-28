@@ -15,8 +15,10 @@ pub const PAL_CLOCK_HZ: u32 = 985_248;
 /// the machine. NOT validated against a recording (the SOASC captures are PAL machines).
 pub const NTSC_CLOCK_HZ: u32 = 1_022_727;
 
-/// Chip revision. The digital core is the same for both; they differ in the filter
-/// parameters, the level of the volume register's DC and the optional noise floor.
+/// Chip revision. The digital core is the same for both but for the combined waveforms
+/// (oscillator.rs: the fitted table and which selections read it, and noise emptied by
+/// a low pulse on the 8580); they differ in the filter parameters, the level of the volume register's DC and
+/// the optional noise floor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChipModel {
     Mos6581,
@@ -185,6 +187,9 @@ impl Sid {
             env_lag: 0,
             env_due: 1,
         };
+        for o in &mut sid.osc {
+            o.set_model(model);
+        }
         sid.derive_mix();
         sid.retime_envelopes();
         sid
@@ -498,6 +503,7 @@ impl Sid {
             ChipModel::Mos8580 => FilterParams::mos8580(),
         });
         for o in &mut self.osc {
+            o.set_model(self.model);
             o.load(r)?;
         }
         for e in &mut self.env {

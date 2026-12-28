@@ -2,7 +2,7 @@
 //!
 //! The register check (`recon`, tests/song_real.rs) asks whether notes and instruments
 //! play back what the tune played. It cannot tell one instrument from ten that each play
-//! a tenth of its notes, and rewards the ten. Here the truth is known: the two original
+//! a tenth of its notes, and rewards the ten. Here the truth is known: the original
 //! tunes in docs/tunes/ are written by examples that keep their notes.
 //!
 //! The limits are what was measured (agent_docs/plan-song-export.md, "Against the
@@ -19,6 +19,9 @@ mod compose;
 #[allow(dead_code)]
 #[path = "../examples/kite_circuit.rs"]
 mod kite_circuit;
+#[allow(dead_code)]
+#[path = "../examples/neon_drift.rs"]
+mod neon_drift;
 
 /// Voice, first frame, frames gated, MIDI note, instrument.
 type Written = (u8, u32, u32, Option<u8>, String);
@@ -134,6 +137,18 @@ fn kite_circuit_against_its_score() {
     assert!(outcome.instruments == 16 && outcome.pure >= 1001, "{outcome:?}");
     assert_eq!((outcome.key, outcome.keyed), (853, 853), "{outcome:?}");
     assert!(outcome.patches <= 63 && outcome.rare <= 12, "{outcome:?}");
+}
+
+#[test]
+fn neon_drift_against_its_score() {
+    let bytes = neon_drift::tune();
+    assert!(bytes == published("neon_drift.sid"), "docs/tunes/neon_drift.sid is not what the example writes");
+    let outcome = compare("neon_drift", &bytes, neon_drift::score());
+    println!("{outcome:?}");
+    every_note_is_found(&outcome);
+    assert!(outcome.instruments == 18 && outcome.pure >= 1357, "{outcome:?}");
+    assert_eq!((outcome.key, outcome.keyed), (996, 996), "{outcome:?}");
+    assert!(outcome.patches <= 29 && outcome.rare <= 7, "{outcome:?}");
 }
 
 #[test]

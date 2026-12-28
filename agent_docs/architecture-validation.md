@@ -102,3 +102,32 @@ Rules paid for in lost days:
   with filter routing stripped, then average recording-vs-dry level at the tune's own note
   frequencies. On a static-cutoff tune this reads the real chip's filter response off the
   recording, independent of the metric.
+
+## Reading a waveform off a recording
+
+The harness scores a whole tune and is nearly blind to one waveform inside a mix: the
+combined waveforms moved a tune's distance by a tenth where the waveform itself was far
+off. When a recording holds one voice alone at a steady pitch, the waveform can be read
+directly (used 2026-12-28 for pulse + triangle, [findings-measurements.md](findings-measurements.md)):
+
+1. From the tune's trace, take the stretches where the voice's frequency, pulse width
+   and control register stand still and no other voice sounds.
+2. Find the recording's lag for those stretches by the energy at the note's fundamental.
+3. Fold each stretch on its period into bins (192 a period resolves about 43 steps of a
+   12-bit waveform at 141 Hz and 44.1 kHz), searching the period within 0.4 %, and
+   average the stretches after turning each to the others' phase.
+4. Always fold the model's own render the same way first. It must give back the model's
+   rule (1.7 % RMS when it works); what is left is the method's blur, to be applied to
+   every candidate before it is compared.
+
+It gives one cycle through the capture chain, so levels are relative and DC is lost. It
+needs a note of at least a tenth of a second, and a waveform loud enough: triangle +
+sawtooth on the 8580 came out too noisy to fit, and on the 6581 did not fold at all.
+For a voice that alternates two settings frame by frame, the fundamental's level in each
+frame does the same job (noise + pulse against pulse, same date).
+
+Never trust the result when the voice is routed into the filter: a resonant filter rings
+at its own level whatever the voice puts out.
+
+No tool for this is in the repository: it was done with scratch scripts. Write one as an
+example in `crates/sid-core/examples/` if it is needed a third time.

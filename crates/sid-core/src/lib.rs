@@ -9,14 +9,17 @@
 //! Scope after phase 2: the digital core (oscillators, 23-bit noise LFSR, hard sync,
 //! ring modulation, ADSR with its documented rate-counter quirks, register file) plus
 //! the shared multimode filter (filter.rs: two-integrator loop, a parameter set per
-//! revision fitted via the SOASC harness), a combined-waveform analytic model, and the C64
+//! revision fitted via the SOASC harness), the combined waveforms (fitted in part), and the C64
 //! board output path (analog.rs, harness-side comparison chain).
 //!
 //! Deliberately provisional, revisited against die docs and SOASC recordings (each site
 //! is marked `PROVISIONAL` in the source):
-//! - Combined waveforms: AND + two-pass neighbor pull-down (analytic stand-in, depth
-//!   set by SOASC measurement, the same on both chips); LFSR corruption when noise is
-//!   combined is not modeled.
+//! - Combined waveforms. Pulse + triangle reads a table for each chip, fitted to a
+//!   recording (oscillator.rs, `pulse_tri_table`); pulse + sawtooth reads it too, and on
+//!   the 6581 every combination of triangle, sawtooth and pulse. The rest is the AND with
+//!   a two-pass neighbor pull-down (analytic stand-in): the 8580's triangle + sawtooth
+//!   with or without the pulse, and noise with anything. A low pulse empties the noise
+//!   register on the 8580 only (measured as silence, PROVISIONAL in its mechanism).
 //! - The 6581's input distortion (still the 8580's value) and its DAC ladders (linear
 //!   here). Its cutoff curve, low-pass leak, high-pass gain and signal-dependent cutoff
 //!   are fitted to one chip's recordings: agent_docs/architecture-chip.md, "The 6581 model".

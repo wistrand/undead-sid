@@ -71,6 +71,8 @@ leaves out, and the rule that keeps each shortcut exact:
 | the noise output kept beside its register | `Oscillator::noise`                                               | always set it where `lfsr` is written                                                                  |
 | test bit and hard sync looked at when set | `Oscillator::tick_all`                                            | the short path is the long one with no test bit and no sync; one joint test for the three noise clocks |
 | one waveform alone read straight off      | `Oscillator::update_output_from`                                  | `combined` holds the rule for any selection; the single ones must read as it does                      |
+| the fitted table read with the AND word   | `Oscillator::combined`, `pulse_tri_table`                         | a low pulse leaves nothing high: the table's first entry must be zero (a test holds it)                |
+| the noise register emptied on its clock   | `Oscillator::tick_noise`, `advance`                               | always the same rule in both: `advance` works out the accumulator at each clock                        |
 | the cycle of the next queued write        | `SidRunner::next_event`                                           | always set it where the queue changes                                                                  |
 | no calls in the cycle                     | `#[inline(always)]` down from `SidRunner::tick_cycle`             | a new function on the path gets it too                                                                 |
 
@@ -112,7 +114,7 @@ leaves out, and the rule that keeps each shortcut exact:
 | Oscillators, sync, ring mod | bit-exact                         | datasheet + die-level RE literature                | unit vectors from published docs; trace determinism  |
 | Noise LFSR             | bit-exact                              | published LFSR analysis                            | period + tap assertions                              |
 | ADSR envelope          | bit-exact incl. documented quirks (rate counter, delay bug) | published envelope internals analyses | state-machine unit tests from the literature         |
-| Combined waveforms     | within published analytic models       | published combined-waveform studies                | spectral distance vs SOASC tunes that use them       |
+| Combined waveforms     | inside what the recordings show        | a waveform folded off a SOASC recording            | findings 2026-12-28; distance on manifest tunes      |
 | DAC nonlinearity       | linear; the 6581 ladder is not modeled | published measurements                             | none on its own: "The 6581 model"                    |
 | Filter                 | inside real-chip variance, per revision| die-derived circuit topology + fits from SOASC     | response curves + SOASC spectral metric              |
 | C64 output path        | modeled (board op-amp + RC)            | schematics                                         | included in the SOASC comparison chain               |
@@ -133,7 +135,9 @@ recorded so nobody re-litigates them. PROVISIONAL marks what is still a stand-in
 | Behavior                | Model                                                       | Settled by                                                                 |
 |-------------------------|-------------------------------------------------------------|----------------------------------------------------------------------------|
 | Pulse comparator        | high while acc >= pw; pw=0 constant high                    | flipping it collapsed Kentilla's pw=0 combined arps (0.80 -> 5.67)          |
-| Combined waveforms      | AND + two-pass neighbor pull-down (PROVISIONAL analytic)    | two passes beat one/zero on Kentilla (0.80 -> 0.75); three regressed        |
+| Other combinations      | AND + two-pass pull-down (PROVISIONAL): 8580 `$31`, `$71`   | no rule beat it on four tunes 2026-12-28; noise + tri/saw unchecked         |
+| `$51`, `$61`            | a fitted table per chip (`pulse_tri_table`)                 | `$51` folded off Antics; Kentilla 1.005 -> 0.440 (8580), 2026-12-28         |
+| Noise + pulse           | 8580: a low pulse empties the noise register (PROVISIONAL)  | Verdict_Intro 1.225 -> 0.324 (8580), 2026-12-28; worse on the 6581          |
 | Waveform select 0       | DAC input decays, ~1 ms integer exponential                 | tau swept 1-33 ms: no metric effect; value is taste, not fit                |
 | 8580 filter cutoff      | linear, base 30 Hz + 6.0 Hz/step                            | transfer measurement on RoboCop 3: null at ~420 Hz for fc=64                |
 | 8580 notch depth        | `notch_leak` 0.04 (BP-phased residue, eps*Q = -20 dB)       | measured null ~20 dB deep; an ideal SVF null is 25+ dB too deep             |
@@ -168,6 +172,16 @@ Vindicated under suspicion: hard-sync semantics, the player's write timing (a un
 pair matches the recording nearly cycle-for-cycle), bass-pulse harmonic ratios, and the
 LFSR taps/output mapping.
 
+The combined waveforms (2026-12-28, the three sections of that date in
+[findings-measurements.md](findings-measurements.md)): pulse + triangle was read off a
+recording, one cycle of a held note folded on its period, and a table fitted to it for
+each chip. Which other selections read that table (`TABLED_8580`, `TABLED_6581`) was chosen
+by distance on two tunes each, which is weaker. Falsified there: the plain AND and the
+two passes for `$51` on both chips; the published "the pulse clears the noise register"
+as a rule for the 6581 (it made the one tune that tests it worse). Open: the 8580's
+`$31` and `$71`, where the fold and the distances disagree; noise + pulse on the 6581,
+where two recordings disagree; whether the emptied noise register stays empty.
+
 ## The 6581 model
 
 It is not the 8580 with another cutoff: the two share the digital core and the filter's
@@ -176,7 +190,7 @@ structure, and differ in the parameters below. It is one chip, the SOASC MOS6581
 
 | Part                               | State on the 6581                | Basis                                                                    |
 |------------------------------------|----------------------------------|--------------------------------------------------------------------------|
-| Oscillators, noise, sync, envelope | same code as the 8580, by design | the digital core is taken as the same on both chips                      |
+| Oscillators, noise, sync, envelope | same code as the 8580, by design | the digital core is taken as the same, but for the rows on waveforms     |
 | Cutoff curve                       | own, measured                    | ten tunes; extrapolated above fc 1408                                    |
 | Signal-dependent cutoff (`fc_mod`) | own, fitted                      | 23 tunes; the strength is mostly set by the tunes that filter everything |
 | Low-pass leak, high-pass gain      | own, fitted and measured         | 21 tunes; three tunes                                                    |
@@ -184,7 +198,9 @@ structure, and differ in the parameters below. It is one chip, the SOASC MOS6581
 | Resonance (`q_max` 1.2)            | own, weakly held                 | the fits read 1.5 to 2.4 at resonance 15, the metric has no preference   |
 | Input distortion (`input_a2`)      | borrowed from the 8580           | never refitted, and fitted without `fc_mod`                              |
 | Notch residue (`notch_leak`)       | borrowed from the 8580           | not measured on the 6581                                                 |
-| Combined waveforms                 | shared, PROVISIONAL              | depth set on Kentilla; no check of the 6581 on its own                   |
+| Noise + triangle or sawtooth       | shared, PROVISIONAL              | the AND with two passes; never checked on either chip                    |
+| `$31`, `$51`, `$61`, `$71`         | its own table, fitted            | fitted to `$51`; the others by distance on two tunes each (2026-12-28)   |
+| Noise + pulse                      | the AND, as before               | the 8580's rule scored worse here; two recordings disagree (open)        |
 | Waveform select 0                  | shared, PROVISIONAL              | decays in about 1 ms; the 6581's takes seconds                           |
 | DAC ladders                        | not modeled                      | filterless Commando matches without (ratio 1.06); see below              |
 

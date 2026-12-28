@@ -41,14 +41,117 @@ pub struct Oscillator {
     // [noise_out] of `lfsr`, kept with it: the noise waveform is then one read a cycle
     // where it was eight shifts. Derived, never serialized. Every write of `lfsr` sets it.
     noise: u16,
+    // The chip's pulse + triangle table ([pulse_tri_table]). Set by the model, never
+    // serialized.
+    pulse_tri: &'static [u16; 4096],
+    // Whether a low pulse empties the noise register ([Oscillator::pulse_empties_noise]):
+    // on the 8580 only. Set by the model, never serialized.
+    writeback: bool,
+    // The selections (a bit for each value of the control register's top four bits) that
+    // read the table. Set by the model, never serialized.
+    tabled: u16,
 }
+
+/// Pulse + triangle on the shared waveform-DAC input nodes, while the pulse is high: what
+/// the DAC reads for each 12-bit triangle value. Each bit line settles to a level set by
+/// the triangle's bits around it, nearer ones counting more: `up` is the weight ratio for
+/// each step toward the top bit, `down` for each step toward the bottom, both as
+/// fractions. A line counts as high past `th` (in thousandths of the weights' sum); over
+/// a width `soft` around it (thousandths, 0 for a hard edge) it reads partly high. With
+/// `own` a bit the triangle holds low stays low and its own state is left out of the sum.
+///
+/// The form and the numbers are FITTED, not read from the die: to one cycle of a held
+/// `$51` at pulse width `$800`, recovered by folding a note of one tune's SOASC recording
+/// on its period, for each chip (agent_docs/findings-measurements.md, 2026-12-28). Integer
+/// arithmetic only, so the table is the same on every target.
+const fn pulse_tri_table(up: (i64, i64), down: (i64, i64), th: i64, soft: i64, own: bool) -> [u16; 4096] {
+    // w[i][j]: what bit j counts for on bit i's line, in units of 2^-20.
+    let mut w = [[0i64; 12]; 12];
+    let mut sum = [0i64; 12];
+    let mut i = 0;
+    while i < 12 {
+        let mut j = 0;
+        while j < 12 {
+            let mut x = 1i64 << 20;
+            let (num, den, steps) = if j > i { (up.0, up.1, j - i) } else { (down.0, down.1, i - j) };
+            let mut s = 0;
+            while s < steps {
+                x = x * num / den;
+                s += 1;
+            }
+            w[i][j] = if i == j && own { 0 } else { x };
+            sum[i] += w[i][j];
+            j += 1;
+        }
+        i += 1;
+    }
+    let mut table = [0u16; 4096];
+    let mut v = 0;
+    while v < 4096 {
+        let mut out = 0i64; // in units of 2^-12 of a DAC step
+        let mut i = 0;
+        while i < 12 {
+            let mut level = 0i64;
+            let mut j = 0;
+            while j < 12 {
+                if v >> j & 1 != 0 {
+                    level += w[i][j];
+                }
+                j += 1;
+            }
+            let over = level * 1000 - th * sum[i];
+            let mut on = if soft == 0 {
+                if over > 0 { 4096 } else { 0 }
+            } else {
+                let x = over * 4096 / (sum[i] * soft) + 2048;
+                if x < 0 { 0 } else if x > 4096 { 4096 } else { x }
+            };
+            if own && v >> i & 1 == 0 {
+                on = 0;
+            }
+            out += on << i;
+            i += 1;
+        }
+        let out = (out + 2048) >> 12;
+        table[v] = if out > 0xFFF { 0xFFF } else { out as u16 };
+        v += 1;
+    }
+    table
+}
+
+/// The selections that read the table ([Oscillator::combined]). The table was fitted to
+/// pulse + triangle. On the 8580 pulse + sawtooth reads it too. On the 6581 so does every
+/// combination of triangle, sawtooth and pulse. Chosen by SOASC distance on two tunes for
+/// each waveform (findings-measurements.md, 2026-12-28); the 8580's triangle + sawtooth,
+/// with the pulse or without, keeps the AND with two passes: PROVISIONAL.
+const TABLED_8580: u16 = 1 << 5 | 1 << 6;
+const TABLED_6581: u16 = TABLED_8580 | 1 << 3 | 1 << 7;
+
+static PULSE_TRI_8580: [u16; 4096] = pulse_tri_table((13, 10), (65, 100), 700, 300, false);
+static PULSE_TRI_6581: [u16; 4096] = pulse_tri_table((13, 10), (9, 10), 600, 0, true);
+
+/// The register bits the noise waveform reads ([noise_out]).
+const NOISE_TAPS: u32 = 1 << 20 | 1 << 18 | 1 << 14 | 1 << 11 | 1 << 9 | 1 << 5 | 1 << 2 | 1;
 
 /// What the noise waveform reads while the test bit holds the register at its seed.
 const NOISE_OF_SEED: u16 = noise_out(LFSR_SEED);
 
 impl Oscillator {
     pub fn new() -> Self {
-        Self { acc: 0, prev_acc: 0, freq: 0, pw: 0, ctrl: 0, lfsr: LFSR_SEED, wave_out: 0, noise: NOISE_OF_SEED }
+        Self { acc: 0, prev_acc: 0, freq: 0, pw: 0, ctrl: 0, lfsr: LFSR_SEED, wave_out: 0, noise: NOISE_OF_SEED, pulse_tri: &PULSE_TRI_8580, writeback: true, tabled: TABLED_8580 }
+    }
+
+    /// The chip this oscillator is part of: the two differ in their combined waveforms.
+    pub(crate) fn set_model(&mut self, model: crate::chip::ChipModel) {
+        self.pulse_tri = match model {
+            crate::chip::ChipModel::Mos6581 => &PULSE_TRI_6581,
+            crate::chip::ChipModel::Mos8580 => &PULSE_TRI_8580,
+        };
+        self.writeback = model == crate::chip::ChipModel::Mos8580;
+        self.tabled = match model {
+            crate::chip::ChipModel::Mos6581 => TABLED_6581,
+            crate::chip::ChipModel::Mos8580 => TABLED_8580,
+        };
     }
 
     pub(crate) fn set_ctrl(&mut self, v: u8) {
@@ -125,7 +228,17 @@ impl Oscillator {
         if noise {
             // Bit 19 rises once in every 2^20 counts, and no step is long enough to pass it.
             let rises = |count: u64| (count + BIT19 as u64) >> 20;
-            for _ in rises(self.acc as u64)..rises(to) {
+            let (from, freq) = (self.acc as u64, self.freq as u64);
+            for rise in rises(from)..rises(to) {
+                if self.pulse_empties_noise() {
+                    // The accumulator on the cycle of this rise, as [Oscillator::tick_noise]
+                    // sees it: the first count at or past the one where bit 19 rises.
+                    let boundary = ((rise + 1) << 20) - BIT19 as u64;
+                    let at = from + (boundary - from).div_ceil(freq) * freq;
+                    if (((at & ACC_MASK as u64) >> 12) as u16) < self.pw {
+                        self.lfsr &= !NOISE_TAPS;
+                    }
+                }
                 self.lfsr = lfsr_step(self.lfsr);
             }
             self.noise = noise_out(self.lfsr);
@@ -195,9 +308,30 @@ impl Oscillator {
     #[inline(always)]
     pub(crate) fn tick_noise(&mut self) {
         if self.acc & BIT19 != 0 && self.prev_acc & BIT19 == 0 {
+            if self.pulse_empties_noise() && ((self.acc >> 12) as u16) < self.pw {
+                self.lfsr &= !NOISE_TAPS;
+            }
             self.lfsr = lfsr_step(self.lfsr);
             self.noise = noise_out(self.lfsr);
         }
+    }
+
+    /// Noise and pulse selected together: the pulse, while low, holds the waveform lines
+    /// down, and the noise register's output bits take that level when the register is
+    /// clocked. A few clocks under a low pulse empty it, and it stays empty (silent, for
+    /// noise alone too) until the test bit fills it again.
+    ///
+    /// The 8580 only. MEASURED as far as the silence goes (2026-12-28,
+    /// findings-measurements.md): frames of `$C1` with a free-running register are 24 to
+    /// 30 dB under the same voice's `$41` frames on an 8580 recording, from the first one
+    /// on, and a second tune's distance fell to a quarter. PROVISIONAL: that the register
+    /// is what empties (it is how the published accounts have it; no recording here plays
+    /// noise alone after such a frame), and that it happens on the register's clock. The
+    /// 6581 is left out: the same rule made that second tune worse there. Noise with
+    /// triangle or sawtooth is left as it was on both.
+    #[inline(always)]
+    fn pulse_empties_noise(&self) -> bool {
+        self.writeback && self.ctrl & (CTRL_NOISE | CTRL_PULSE | CTRL_TEST) == CTRL_NOISE | CTRL_PULSE
     }
 
     /// Recompute the 12-bit waveform output. `ring_msb` is the ring-mod source's MSB.
@@ -242,6 +376,11 @@ impl Oscillator {
         }
         if self.ctrl & CTRL_NOISE != 0 {
             out &= self.noise();
+        }
+        if self.tabled >> (self.ctrl >> 4) & 1 != 0 {
+            // The fitted table, read with what the selected waveforms leave high. A low
+            // pulse leaves nothing, and the table's first entry is zero.
+            return self.pulse_tri[out as usize];
         }
         let sel = self.ctrl & 0xF0;
         if sel & (sel.wrapping_sub(0x10)) != 0 {
@@ -558,6 +697,43 @@ mod tests {
                 assert_eq!(o.wave_out, o.combined(ring_msb), "ctrl {:#04x}", o.ctrl);
             }
         }
+    }
+
+    #[test]
+    fn the_fitted_tables_are_silent_with_nothing_high() {
+        // What [Oscillator::combined] relies on for a low pulse.
+        assert_eq!((PULSE_TRI_8580[0], PULSE_TRI_6581[0]), (0, 0));
+    }
+
+    #[test]
+    fn a_low_pulse_empties_the_noise_register_until_the_test_bit() {
+        let mut o = Oscillator::new();
+        (o.freq, o.pw) = (0x4580, 0x630);
+        let run = |o: &mut Oscillator, cycles: u32| {
+            for _ in 0..cycles {
+                o.tick();
+                o.tick_noise();
+                o.update_output(false);
+            }
+        };
+        // Noise alone runs on, and so does pulse alone.
+        o.ctrl = CTRL_NOISE;
+        run(&mut o, 50_000);
+        assert_ne!(o.lfsr, 0);
+        // With the pulse it is empty within two periods of the oscillator, and silent.
+        o.ctrl = CTRL_NOISE | CTRL_PULSE;
+        run(&mut o, 2_000);
+        assert_eq!((o.lfsr, o.noise, o.wave_out), (0, 0, 0));
+        // Noise alone is then silent too.
+        o.ctrl = CTRL_NOISE;
+        run(&mut o, 50_000);
+        assert_eq!((o.lfsr, o.wave_out), (0, 0));
+        // The test bit fills the register again.
+        o.ctrl = CTRL_NOISE | CTRL_TEST;
+        run(&mut o, 1);
+        o.ctrl = CTRL_NOISE;
+        run(&mut o, 50_000);
+        assert_ne!(o.lfsr, 0);
     }
 
     #[test]

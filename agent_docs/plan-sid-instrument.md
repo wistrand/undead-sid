@@ -103,9 +103,14 @@ few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
 - Twelve HVSC files besides the BASIC programs do not play (2026-12-20), six of them
   undiagnosed: "What does not play" in [architecture-player.md](architecture-player.md).
   Not planned: each is its own case.
-- Combined-waveform fidelity without any emulator oracle: the two-pass pull-down passes the
-  probe set, but the analytic model may under-constrain tunes that lean harder on combined
-  tables. Fallback is measuring a real chip (also the fallback for filter fits).
+- Combined-waveform fidelity without any emulator oracle. Done in part 2026-12-28
+  ([findings-measurements.md](findings-measurements.md), the three sections of that date):
+  pulse + triangle fitted to a waveform read off a recording, noise + pulse silent on the
+  8580, and the fitted table read by more selections where two tunes each said so. Left:
+  the 8580's `$31` and `$71` (the analytic stand-in; the fold and the distances disagree),
+  noise + pulse on the 6581 (two recordings disagree), noise with triangle or sawtooth
+  (never checked), and whether an emptied noise register stays empty. What settles each
+  is a recording that holds the waveform alone and steady.
 - SOASC mirror durability and licensing of derived fits: recordings are used as measurement
   data, and fitted parameters are facts, but keep the manifest small and documented.
 - Per-unit 6581 variance means "faithful" needs a declared reference personality per parameter

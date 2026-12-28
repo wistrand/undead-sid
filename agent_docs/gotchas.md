@@ -105,3 +105,23 @@ Non-obvious traps in the SID crates and the harness, with the symptom that revea
   timer value. Sample `RsidPlayer::cpu_state()` after each frame and `peek` the bytes
   at the program counter: the loop is there. A scan that counts writes over 12 s finds
   these tunes; a scan that looks only at errors does not.
+
+- **A recording can run at another pace than our render of the same file.**
+  Great_Compactor_Sampler's first section is 5.4 s shorter on both chips' recordings
+  (2026-12-28, cause not looked for), and the harness's one lag for the whole tune then
+  aligns nothing. Compare the two envelopes second by second before reading a ratio,
+  and align section by section. A lag of several seconds in the harness output (Dumi:
+  13 s) is the same warning.
+
+- **The file in a SOASC release is not always the file in the local HVSC.** A scan of
+  HVSC 85 found `$51` held through My_Lovely_Tune; release 049's file of that name does
+  not gate it in its first 30 s. Trace the file in `.soasc/SID/` before concluding
+  anything from its recording.
+
+- **"Time with the gate on under a waveform" is not time the waveform is heard.** Ben
+  was picked for noise + pulse and has none before 48 s, and then with the gate off.
+  Read the trace of the scored window.
+
+- **A voice routed into a resonant filter says nothing about its waveform.**
+  Little_Lame_Intro's noise + pulse bursts looked right on the recording: the filter
+  rings at the same level for any input step.

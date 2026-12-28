@@ -1644,3 +1644,177 @@ stretch's loop, and a chip with the filter in use sent cycle by cycle.
 
 Not tried: the stretch's loop written for wasm alone; stretches for sync, the test bit
 and combined waveforms.
+
+## Pulse + triangle fitted to a recording (2026-12-28)
+
+The combined waveforms had been checked on one tune only: no tune of the manifest held
+one but `$51`, and Kentilla holds it at pulse width 0. A scan of part of
+HVSC 85 (first subsong, first 90 s, time with the gate on under each waveform) gave ten
+more, two for each of `$31`, `$51`, `$61`, `$71` and `$C1`: the rows added to
+`scripts/soasc-manifest.tsv` that day. Scored once before any change (8580 model, 30 s,
+stick v3):
+
+| Waveform | Tune              | ratio | distance (dB) |
+|----------|-------------------|-------|---------------|
+| `$31`    | Real_Cosmic       | 0.593 | 3.843         |
+| `$31`    | Fools_Gold_3      | 0.660 | 4.324         |
+| `$51`    | Antics (GAMES)    | 1.307 | 5.362         |
+| `$51`    | My_Lovely_Tune    | 1.233 | 3.882         |
+| `$61`    | Fancullo          | 0.339 | 3.087         |
+| `$61`    | Cristen           | 0.508 | 3.827         |
+| `$71`    | Dumi              | 1.225 | 6.612         |
+| `$71`    | Tomorrow          | 0.632 | 4.001         |
+| `$C1`    | Little_Lame_Intro | 0.224 | 2.525         |
+| `$C1`    | Ben               | 1.933 | 14.761        |
+
+My_Lovely_Tune does not gate `$51` in its first 30 s in release 049's file, so it says
+nothing of it. Dumi aligned 13 s off: that pairing is in doubt. Little_Lame_Intro's
+cross-revision pair did not align (r 0.291), so its ratio means little.
+
+**The waveform read off a recording.** `GAMES/A-F/Antics.sid` is one voice holding `$51`
+at pulse width `$800`, sustain 15, no filter. A held note of a recording folded on its
+period (the lowest note, 141.4 Hz, 192 bins a period, two occurrences averaged) gives one
+cycle of what the chip put out, through the capture chain. The same fold of the model's
+own render gives back the model's rule to 1.7 % RMS, with a blur of 0.06 of a bin to each
+side: the method resolves about 43 steps of the 12-bit triangle. On both chips the real
+waveform is not the AND with a pull-down from the more significant bits:
+
+- The top bit does not survive alone. At triangle `$900` the output is at rest, though
+  bit 11 is set.
+- Just under each power of two (`$BFF`, `$9FF`, `$7FF`), where a run of lower bits is
+  set, the output jumps up, and it falls again as those bits clear.
+- The 8580 keeps far more of the wave than the 6581.
+
+**The rule fitted.** Each bit line's level is the sum of the triangle's bits weighted by
+distance (a ratio for each step up, another for each step down), and the line is high
+past a threshold: `pulse_tri_table` in `oscillator.rs`, which holds the numbers. The
+8580's edge is soft (a line reads partly high) and a low bit can be raised; the 6581's
+is hard and a low bit stays low. RMS error of the fold against the recording, as a share
+of the peak:
+
+| Chip | AND + two passes (before) | fitted table, rendered by the chip |
+|------|---------------------------|------------------------------------|
+| 8580 | 0.188                     | 0.048                              |
+| 6581 | 0.175                     | 0.014                              |
+
+**The harness, before and after** (30 s, stick v3; Ghouls is `SUBSONG=1`):
+
+| Tune         | 8580 ratio     | 8580 distance (dB) | 6581 ratio     | 6581 distance (dB) |
+|--------------|----------------|--------------------|----------------|--------------------|
+| Kentilla     | 1.005 -> 0.440 | 3.028 -> 1.325     | 1.284 -> 0.660 | 3.866 -> 1.987     |
+| Antics       | 1.307 -> 1.211 | 5.362 -> 4.967     | 1.388 -> 1.179 | 5.695 -> 4.836     |
+| Cybernoid_II | 0.835 -> 0.826 | 2.318 -> 2.293     | 0.933 -> 0.918 | 2.589 -> 2.549     |
+| Ghouls       | 0.718 -> 0.718 | 6.594 -> 6.594     | 0.581 -> 0.581 | 5.334 -> 5.334     |
+
+Kentilla was not fitted to and gains most: its `$51` at pulse width 0 passes both halves
+of the triangle through the same table. Antics, the tune fitted to, moves little in the
+metric though its waveform now fits: what else its distance holds was not looked for
+(open). No other tune of the probe set gates `$51`.
+
+Limits:
+- One tune, one recording of each chip, one pulse width. The table is a function of the
+  triangle's value alone while the pulse is high, and all-low while it is low (inferred:
+  the recording is at rest there).
+- The fold resolves the top five or six bits. What the bottom bits do is the rule's
+  guess.
+- `$31`, `$61`, `$71` and noise with anything keep the AND with two passes, PROVISIONAL.
+  The same fold needs a tune that holds one alone; Exon_Runner (`$31`) and Diskman
+  (`$61`) do in HVSC 85 and have no recording in release 049.
+- `Readback` (a tune reading `$D41B`) has its own oscillators and always uses the 8580
+  table.
+- `core_probe golden` changed on every chip and runner line, as it must: its random
+  registers select `$5x`.
+
+## Noise + pulse: silent on the 8580 (2026-12-28)
+
+The model played noise + pulse (`$C1`) as the noise ANDed with the pulse. Of the two tunes
+first added for it,
+Little_Lame_Intro sets the test bit before each 20 ms burst and sends the voice into a
+resonant low-pass, which rings at the model's level whatever the voice puts out: it
+shows nothing. Ben has no noise + pulse in its first 48 s, so its 1.933 is another fault
+(open). Two more were added to the manifest:
+
+- **`MUSICIANS/K/Klaewer_Oliver/Great_Compactor_Sampler.sid`** (release 055): from 31.9 s
+  voice 2 alternates `$C1` and `$41` every frame, sustain 15, no filter, the test bit set
+  once at the tune's start and noise never selected before. The recording runs at
+  another pace than our render (its first section is about 5.4 s shorter; cause not
+  looked for), so it was aligned section by section. The voice's fundamental, read in
+  each frame: the 8580 recording has the `$C1` frames 24 to 30 dB under the `$41` frames
+  from the first one on; the model had them 9 dB under. On the 6581 recording the last
+  three of six stretches aligned and gave 22 to 27 dB; the first three did not align.
+- **`MUSICIANS/D/de_Hoog_Elton/Verdict_Intro.sid`** (release 053): `$C1` each few frames
+  on two voices, one of them in a cycle `$A1`, `$C1`, `$41`, `$40`.
+
+**The rule built** (`Oscillator::pulse_empties_noise`, 8580 only): with noise and pulse
+selected, each clock of the noise register under a low pulse clears the register's eight
+output bits first. A few clocks empty it; it stays empty, for noise alone too, until the
+test bit fills it. In the model the Compactor's `$C1` frames are now about 20 dB under.
+
+**The harness, before and after** (30 s, stick v3, on top of the pulse + triangle table):
+
+| Tune              | 8580 ratio     | 8580 distance (dB) | 6581 with the rule (not kept) |
+|-------------------|----------------|--------------------|-------------------------------|
+| Verdict_Intro     | 1.225 -> 0.324 | 2.289 -> 0.606     | 1.310 -> 2.128                |
+| Little_Lame_Intro | 0.224 -> 0.205 | 2.525 -> 2.316     | 0.219 -> 0.213                |
+
+The seven tunes of the probe set did not move on either chip: none selects noise with
+pulse.
+
+- Verdict_Intro was not fitted to. On the 8580 its distance fell to a quarter.
+- On the 6581 the same rule made it worse, so the 6581 keeps the AND. That stands
+  against the Compactor's 6581 stretches (open): the 6581 may empty slower, or the
+  `$A1` frames that follow may behave differently there.
+- PROVISIONAL: that the register is what empties. The recordings show the silence
+  during noise + pulse; none here plays noise alone afterwards without a test bit. The
+  mechanism is the published accounts'. Clearing the bits on the register's clock, not on
+  every cycle of a low pulse, is a choice: a pulse width under `$080` never meets a clock
+  while low.
+- Noise with triangle or sawtooth (`$91`, `$A1`) is as before on both chips.
+- No change to the snapshot format: the register was in it already.
+
+## Triangle + sawtooth, pulse + sawtooth and all three (2026-12-28)
+
+The rest: `$31`, `$61` and `$71`. No recording here holds one of them the way Antics holds
+`$51`:
+
+- `$31`: Fools_Gold_3 has 64 notes of it at a steady pitch with the other voices silent,
+  0.13 s each. Folded as before, the 8580's is a noisy hump about 8 dB under the model's
+  box (inferred from the fit's gain), and nearer the plain AND (0.131 of the peak) than
+  the two passes (0.204); the best of the weighted family reached 0.114, which is inside
+  the fold's noise. On the 6581 recording only 2 of the 64 notes folded at all: too weak.
+- `$61` and `$71`: every tune moves the pulse width or the pitch each frame, or sends the
+  voice into the filter. Not folded.
+
+So candidate rules were scored with the harness instead: the table of `pulse_tri_table`
+read with the AND of the selected waveforms, 54 parameter sets (down 0.3, 0.65, 0.9;
+threshold 0.35, 0.5, 0.65; soft 0, 0.3, 0.5; own or not), the plain AND and the rule in
+place, on two tunes for each waveform (30 s, stick v3, distance in dB).
+
+| Waveform | Tunes                     | Chip | in place      | `$51`'s table | best of the family          |
+|----------|---------------------------|------|---------------|---------------|-----------------------------|
+| `$31`    | Real_Cosmic, Fools_Gold_3 | 8580 | 3.843, 4.324  | 6.169, 6.447  | 3.362, 3.983                |
+| `$61`    | Fancullo, Cristen         | 8580 | 2.763, 3.827  | 2.568, 3.538  | 2.566, 3.552                |
+| `$71`    | Dumi, Tomorrow            | 8580 | 6.612, 4.001  | 4.854, 6.792  | 6.320, 3.344                |
+| `$31`    | Real_Cosmic, Fools_Gold_3 | 6581 | 6.379, 6.472  | 3.321, 6.081  | 2.895, 5.452                |
+| `$61`    | Fancullo, Cristen         | 6581 | 9.080, 7.768  | 8.759, 7.505  | not swept                   |
+| `$71`    | Dumi, Tomorrow            | 6581 | 6.030, 6.204  | 2.718, 2.907  | not swept                   |
+
+**Kept** (`TABLED_8580`, `TABLED_6581` in `oscillator.rs`):
+
+- 6581: every combination of triangle, sawtooth and pulse reads the chip's `$51` table.
+  `$71` halves on both tunes, `$31` halves on one and gains on the other, `$61` gains a
+  little on both.
+- 8580: pulse + sawtooth reads the chip's `$51` table (both tunes gain 7 %).
+- 8580 `$31` and `$71`: unchanged, the AND with two passes, PROVISIONAL. The harness's
+  best set for `$31` (3.362, 3.983) fits the fold no better than the rule in place
+  (0.265 against 0.204), and the fold's best scores worse in the harness (4.582, 4.544).
+  For `$71` the two tunes pull opposite ways, and Dumi's pairing is in doubt (13 s lag).
+
+Ratios after, model/cross: 8580 Fancullo 0.339 -> 0.282, Cristen 0.508 -> 0.470; 6581 Dumi
+0.489, Tomorrow 0.459, Real_Cosmic 0.513, Fools_Gold_3 0.928, Fancullo 0.961, Cristen
+0.997 (their 6581 ratios before were not taken). The probe set and Ghouls did not move
+on either chip.
+
+Limits: the choice rests on whole-tune distances of two tunes each, not on a waveform
+read off the chip. A tune that holds `$31` or `$61` alone and steady on a recording
+would settle the 8580 (Exon_Runner and Diskman do in HVSC 85; release 049 has neither).

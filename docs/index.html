@@ -20,7 +20,7 @@
 <meta property="og:image:height" content="935">
 <meta property="og:image:alt" content="The player with a tune loaded: oscilloscope, piano roll of the three voices, and the filter state">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="style.css?v=20261226f">
+<link rel="stylesheet" href="style.css?v=20261228c">
 </head>
 <body>
 
@@ -65,7 +65,8 @@
         <label for="file">Choose a .sid file</label> or <strong>drop one here</strong>
         <div class="demos">or play a demo:
           <span class="row"><button class="demo" data-tune="tunes/clean_room.sid">Clean Room</button>
-          <button class="demo" data-tune="tunes/kite_circuit.sid">Kite Circuit</button></span>
+          <button class="demo" data-tune="tunes/kite_circuit.sid">Kite Circuit</button>
+          <button class="demo" data-tune="tunes/neon_drift.sid">Neon Drift</button></span>
         </div>
       </div>
 
@@ -135,8 +136,9 @@
     </div>
 
     <p class="hint">
-      The two demos were written for this project: Clean Room by Claude Code with Claude
-      Fable 5.2, Kite Circuit by Codex with GPT-6. No other tunes are included. The
+      The three demos were written for this project: Clean Room by Claude Code with Claude
+      Fable 5.2, Kite Circuit by Codex with GPT-6, Neon Drift by Antigravity with Gemini
+      Neon. No other tunes are included. The
       <a href="https://www.hvsc.c64.org/">High Voltage SID Collection</a> has over 50,000.
       Space toggles playback and F toggles full screen. Changing the chip or the machine restarts the song.
       Speed runs the tune's code faster or slower while the chip keeps its pitch, so
@@ -418,6 +420,6 @@ node scripts/serve.mjs                      # http://127.0.0.1:8000/</code></pre
   </div>
 </footer>
 
-<script src="player.js?v=20261226f" type="module"></script>
+<script src="player.js?v=20261228c" type="module"></script>
 </body>
 </html>
