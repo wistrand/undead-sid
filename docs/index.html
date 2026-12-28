@@ -220,8 +220,10 @@
   <div class="container">
     <h2>Measured against real hardware</h2>
     <p>
-      The reference recordings come from the Stone Oakvalley archive (SOASC), which has
-      HVSC tunes recorded on real 6581 and 8580 chips. The harness renders a tune with the
+      The reference recordings come from <a href="https://www.6581-8580.com/">SOASC=</a>,
+      Stone Oakvalley's Authentic SID Collection: Stone Oakvalley recorded the High Voltage
+      SID Collection on real Commodore 64s, each tune on 6581 and 8580 chips. Every analog
+      parameter of this model was fitted to those recordings or checked against them. The harness renders a tune with the
       model and computes a spectral distance to the recording: both signals are reduced to
       32 log-spaced bands, per-band means are removed (which cancels level and static EQ),
       and the distance is the RMS difference in dB over time and bands.
@@ -417,6 +419,7 @@ node scripts/serve.mjs                      # http://127.0.0.1:8000/</code></pre
   <div class="container">
     undead-sid. Source on <a href="https://github.com/wistrand/undead-sid">GitHub</a>, Apache License 2.0.
     The chip as a VST3 instrument: <a href="https://github.com/wistrand/undead-sid-synth">undead-sid-synth</a>.
+    Measured against <a href="https://www.6581-8580.com/">SOASC=</a>, Stone Oakvalley's recordings of real chips.
   </div>
 </footer>
 

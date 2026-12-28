@@ -107,3 +107,7 @@
 # Read from the HVSC 85 files; only the CSG8580R5 T001 recording was checked on the mirror.
 055	MUSICIANS/K/Klaewer_Oliver/Great_Compactor_Sampler.sid	1	=	combined	ok	$C1 in 20 ms bursts on voice 2 from 31.9 s, 704 of them in 90 s, sustain 15, no filter; the test bit is set once in the whole stretch: shows whether the noise register empties
 053	MUSICIANS/D/de_Hoog_Elton/Verdict_Intro.sid	1	=	combined	ok	$C1 in 20 ms bursts on two voices from the start, the test bit set often
+# Added 2026-12-28 for triangle + sawtooth alone: a voice that holds $31 with nothing else
+# gated and no filter, to read the waveform off the recording. Recordings for all three chips
+# and the .sid file checked on the mirror (also in release 066).
+067	GAMES/A-F/Exon_Runner.sid	1	=	combined	ok	$31 alone on voice 2 for the whole tune, no filter, notes of 0.17 s

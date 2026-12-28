@@ -10,7 +10,8 @@ dozen rips that do not fit what a player can call (scan of 2026-12-20, 12 s each
 Tunes written for two or three SID chips are played with all of them, mixed to mono.
 
 The chip model is implemented from the datasheet and published die-level reverse-engineering
-literature, and validated against real-hardware recordings (SOASC). No existing SID emulator
+literature, and validated against real-hardware recordings: [SOASC=](https://www.6581-8580.com/),
+Stone Oakvalley's Authentic SID Collection. No existing SID emulator
 was read, run, or used as a test oracle.
 
 Full instrument at [undead-sid-synth](https://undead-sid.org/)
@@ -88,6 +89,19 @@ instrument.note_off(69);
 ./scripts/soasc-harness.sh    # needs ffmpeg; scores the model against the recordings
 ./scripts/fetch-dormann.sh    # 6502 functional test suite (GPL-3.0 test data, not vendored)
 ```
+
+## Credits
+
+The chip model owes its analog side to [SOASC=](https://www.6581-8580.com/), Stone
+Oakvalley's Authentic SID Collection: Stone Oakvalley recorded the High Voltage SID
+Collection on real Commodore 64s, each tune on 6581 and 8580 chips. The filter curves,
+combined waveforms and levels in this model were fitted to those recordings or checked
+against them, and nothing else gives the same tune on both chips, tune after tune. None
+of the recordings are in this repository; `scripts/fetch-soasc.sh` fetches the ones the
+harness uses from a public mirror.
+
+The tunes themselves are from the [High Voltage SID Collection](https://www.hvsc.c64.org/),
+and the CPU core is tested with Klaus Dormann's 6502 functional test suite.
 
 ## License
 
