@@ -282,6 +282,41 @@ Still to settle:
   measured.
 - How a song names a patch's id: in the MIDI file, and in the plugin's `mapping.json`.
   The spec leaves it to the song format.
+- A stacked patch: one note on all three voices of a chip, each voice its own patch
+  (`sid_instrument::Patch::stack`, 2026-12-27, built for the plugin; the extractor
+  finds none and is not asked to). The format has no word for it: a patch is one
+  voice. Designed 2026-12-27, agreed by the user, not built and not in the spec:
+  - An entry of `patches` with `id`, `name` and
+    `"stack": {"kind": "voices", "voices": [{"patch": ID, "cents": C}, ...]}` in
+    place of `envelope` and `wave`. No new value of `sidpatch`: both of those are
+    required, so a reader that does not know `stack` already makes a placeholder of
+    the entry and keeps its id, which is the spec's condition for adding without a
+    new version.
+  - `voices` has 1 to 3 members in chip order (voice 1, 2, 3; ring and sync listen
+    to the voice before). Each names a plain patch of the same bank, playable on
+    its own too. `cents` is optional and moves that voice's note, so two voices a
+    few cents apart need one patch. In `sid-instrument` it lands in a row's
+    `tune` (whole semitones) and `fine` (the rest, `FINE_MAX` cents either way),
+    so its range is not held to the fine tune's.
+  - A stack that names an id the bank does not have, a placeholder or another stack
+    is a placeholder.
+  - Writers never write `envelope` or `wave` on a stack; a reader that finds both
+    makes a placeholder.
+  - A member's `modulator` needs no new rule: it is set only when the voice before
+    holds no note, and in a stack that voice does.
+  - The chip has one filter: the last member in order with a filter of its own
+    sets it, and `routed` members only route.
+  - A stacked note takes a whole chip. How many chips there are stays the player's
+    business, as voice allocation is.
+  - What it costs: a section of `docs/sidpatch.md`, the schema, the reader and
+    writer in `bank.rs`, `play::Player` and new test vectors.
+  - The catch: `sid-instrument` runs one `Program` on all three voices of a stack,
+    so the plugin could load only a stack whose members are one patch at different
+    `cents`. Any other is three programs, larger than that reader can hold, and a
+    placeholder there until the instrument has a program for each voice (not asked
+    for).
+  - When: with the next format release and not on its own. Nothing writes a stack
+    into a bank today.
 - Whether a patch needs to say anything about the chip of a tune for several chips.
   Inferred: no, the song says it ("Tunes for several chips" in
   [plan-song-export.md](plan-song-export.md)).

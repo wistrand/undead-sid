@@ -25,6 +25,7 @@ Instrument::render(out)
 | `Patch`            | `Patch`, `VoicePatch`, `Modulation`   | what a musician sets: three voice rows, the shared filter, movement   |
 | `Program`          | `Program`, `PulseProgram`, `PitchProgram` | optional per-note register program in place of waveform and movement |
 | voice allocation   | `Instrument::note_on`, `takes_notes`  | which of the three voices a note takes                                |
+| a stacked note     | `Patch::stack`                        | a note takes all three voices, each on its own row; the chip holds one note |
 | ring, sync, sweep  | `Patch::is_source`, `lead`, `sweep`   | which voices only modulate another, whose note they follow, the one-shot pitch sweep |
 | register targets   | `Instrument::targets`                 | patch + notes + tick age to register values; all the sound logic      |
 | register diff      | `Instrument::flush`, `Chip::written`  | write only what changed; retrigger and reset sequences                |
@@ -218,6 +219,25 @@ Local to this crate. The global ones are in `CLAUDE.md`.
   one render only the last shows, so a gate off and on again within it is not seen.
   During a wait the envelope registers hold the rates that shorten it, not the old
   note's.
+- A stacked patch (`Patch::stack`, 2026-12-27, asked for by the plugin so that a key, and
+  the note its grains are made from, can be three rows in one chip). No voice is a
+  source: `Patch::is_source` is false for all, `note_voices` is 3, and a row with ring
+  or sync listens to the row before it as that one sounds, gated and on its own
+  envelope. A program runs on all three alike. With `set_tight` each voice's gate waits
+  for its own envelope counter, so the three can start up to 12 ms apart. Oscillators
+  are not reset at a note-on (only `reset` and `set_model` use the test bit), so the
+  phase between rows is whatever the free-running oscillators have; in `note_writes`,
+  on an instrument that has played nothing, equal rows start in phase and are one wave
+  three times as loud. `.sidpatch` has no word for a stack: see
+  [plan-sidpatch-v1.md](plan-sidpatch-v1.md).
+- `VoicePatch::fine` (2026-12-27, asked for by the plugin for rows a few cents apart) is
+  cents on top of `tune`, held to `FINE_MAX` either way and added where the tune is, so
+  a program's pitch takes it as it takes the tune and an absolute step ignores both.
+  Pitch is counted in 1/256 semitone, so a cent is 2.56 of those and the value rounds
+  toward zero: steps of about 0.4 cent. Below C4 the frequency register is coarser
+  than that: one step is about 0.06 Hz at every pitch, 1.5 cents at C2 and 3 at C1.
+  Two rows beat at a whole number of register steps, so the slowest beat is one in
+  17 s and a fine tune smaller than a step is none.
 - `note_writes` runs a whole instrument, both chips settled first, to get one note's
   writes: the gate timing of `set_tight` reads the chip's envelope counter, so the
   writes cannot be had without a chip. Its note starts at the start of a tick and with

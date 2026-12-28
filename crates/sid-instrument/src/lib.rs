@@ -202,6 +202,12 @@ pub struct VoicePatch {
     pub waveform: Waveform,
     /// Semitones added to the played note.
     pub tune: i8,
+    /// Cents on top of [VoicePatch::tune], -[FINE_MAX] to [FINE_MAX]: two rows a few
+    /// cents apart beat against each other. It moves the row wherever the tune does.
+    /// The frequency register has whole steps of about 0.06 Hz, which is 1.5 cents
+    /// at C2 and 0.4 at C4: less than a step is no change, and two rows beat at a
+    /// whole number of steps.
+    pub fine: i8,
     /// 12-bit pulse width; 2048 is a square wave. Only audible with [Waveform::Pulse].
     pub pulse_width: u16,
     /// Envelope rates and level, each a 4-bit register nibble.
@@ -220,7 +226,7 @@ pub struct VoicePatch {
 
 impl Default for VoicePatch {
     fn default() -> Self {
-        VoicePatch { waveform: Waveform::Pulse, tune: 0, pulse_width: 2048, attack: 1, decay: 6, sustain: 10, release: 6, filtered: true, ring: false, sync: false }
+        VoicePatch { waveform: Waveform::Pulse, tune: 0, fine: 0, pulse_width: 2048, attack: 1, decay: 6, sustain: 10, release: 6, filtered: true, ring: false, sync: false }
     }
 }
 
@@ -546,7 +552,17 @@ pub struct Patch {
     /// A register program played by every note in place of the waveform knob and the
     /// modulation. None for a patch that is all knobs.
     pub program: Option<Program>,
+    /// A note is the three voices together, each playing its own row, where without
+    /// it a note is one voice and the rows are what the first, second and third held
+    /// notes sound like. The chip then holds one note: a second takes all three
+    /// voices from the first. No voice is a source ([Patch::is_source]): a row with
+    /// ring or sync on listens to the row before it as that one sounds. A program
+    /// runs on all three alike.
+    pub stack: bool,
 }
+
+/// The furthest [VoicePatch::fine] moves a row, in cents.
+pub const FINE_MAX: i8 = 100;
 
 /// The furthest [Patch::pitch_sweep] starts from the note, in semitones.
 pub const PITCH_SWEEP_MAX: i8 = 24;
@@ -558,10 +574,11 @@ impl Patch {
     /// sync on and listens to it. A source takes no note and is never gated; it runs at
     /// its carrier's note plus its own tune. Its waveform and envelope settings are not
     /// heard. Never with a [Program], whose control steps carry ring and sync of their
-    /// own: there the switches and the sweep are not read.
+    /// own: there the switches and the sweep are not read. Never in a stack
+    /// ([Patch::stack]) either, where every voice plays its row.
     pub fn is_source(&self, index: usize) -> bool {
         let carrier = &self.voices[(index + 1) % VOICES];
-        index < VOICES && self.program.is_none() && (carrier.ring || carrier.sync)
+        index < VOICES && !self.stack && self.program.is_none() && (carrier.ring || carrier.sync)
     }
 
     /// The voice whose note voice `index` plays: itself, or for a source the voice that
@@ -601,6 +618,7 @@ impl Default for Patch {
             pitch_sweep: 0,
             pitch_sweep_ticks: 0,
             program: None,
+            stack: false,
         }
     }
 }
@@ -934,6 +952,7 @@ impl Instrument {
     /// Starts a note. Voice choice, in order: the voice already holding this note; the
     /// lowest-numbered voice with no held note; the voice whose note has been held longest.
     /// A source is never chosen; with every voice a source the note is not played.
+    /// In a stack ([Patch::stack]) the note takes all three voices, whatever they hold.
     pub fn note_on(&mut self, note: u8) {
         self.note_on_chord(note, 0);
     }
@@ -941,6 +960,11 @@ impl Instrument {
     /// [Instrument::note_on] for a note that says which chord of the patch's program it
     /// plays ([Program::chords]), counted from 0. A note tied to it keeps the chord.
     pub fn note_on_chord(&mut self, note: u8, chord: u8) {
+        if self.patch.stack {
+            self.note_ons += 1;
+            self.voices = [Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0, slide_over: false, release_left: 0, off_age: 0, chord }; VOICES];
+            return;
+        }
         let free = |i: usize| self.takes_notes(i);
         let Some(index) = self
             .voices
@@ -960,20 +984,26 @@ impl Instrument {
     /// that a program's pitch table has ended in stops there. The legato of a line
     /// played under one gate; a note-off for `from` that comes later does nothing, the
     /// voice no longer holding it. With no voice holding `from`, or with `note` already
-    /// held, it is [Instrument::note_on].
+    /// held, it is [Instrument::note_on]. A stack moves as one.
     pub fn note_on_tied(&mut self, note: u8, from: u8) {
         let held = |wanted: u8| self.voices.iter().position(|v| v.held && v.note == wanted);
-        let (Some(index), None) = (held(from), held(note)) else {
+        let (Some(_), None) = (held(from), held(note)) else {
             self.note_on(note);
             return;
         };
-        let table = self.patch.program.as_ref().and_then(|program| program.table(self.voices[index].chord));
-        let sliding = matches!(table, Some((_, len, TableEnd::Slide { .. })) if self.voices[index].whole_ticks() as usize >= len);
         self.note_ons += 1;
-        let voice = &mut self.voices[index];
-        voice.note = note;
-        voice.order = self.note_ons;
-        voice.slide_over |= sliding;
+        // One voice holds a note, or in a stack all three.
+        for index in 0..VOICES {
+            if !(self.voices[index].held && self.voices[index].note == from) {
+                continue;
+            }
+            let table = self.patch.program.as_ref().and_then(|program| program.table(self.voices[index].chord));
+            let sliding = matches!(table, Some((_, len, TableEnd::Slide { .. })) if self.voices[index].whole_ticks() as usize >= len);
+            let voice = &mut self.voices[index];
+            voice.note = note;
+            voice.order = self.note_ons;
+            voice.slide_over |= sliding;
+        }
     }
 
     /// Releases every voice holding `note`. A note that was stolen is no longer held by
@@ -1082,7 +1112,9 @@ impl Instrument {
             // A source plays its carrier's note, with that note's arpeggio and vibrato.
             let source = self.patch.is_source(i);
             let lead = &self.voices[self.patch.lead(i)];
-            let mut pitch = (lead.note as i32 + patch.tune as i32) * 256 + self.bend;
+            // In 1/256 semitone; the fine tune rounds toward none.
+            let fine = patch.fine.clamp(-FINE_MAX, FINE_MAX) as i32 * 256 / 100;
+            let mut pitch = (lead.note as i32 + patch.tune as i32) * 256 + fine + self.bend;
             if let Some(program) = &self.patch.program {
                 // The program is the modulation: the knobs for it are not read.
                 let age = voice.whole_ticks();
@@ -1533,6 +1565,102 @@ mod tests {
 
     const RATE: u32 = 48_000;
 
+    fn stacked() -> Patch {
+        let mut patch = Patch { stack: true, ..Patch::default() };
+        patch.voices[0].waveform = Waveform::Saw;
+        patch.voices[1].waveform = Waveform::Pulse;
+        patch.voices[1].tune = -12;
+        patch.voices[2].waveform = Waveform::Triangle;
+        patch.voices[2].tune = 7;
+        // The third row rings on the second: no source in a stack.
+        patch.voices[2].ring = true;
+        patch
+    }
+
+    #[test]
+    fn a_rows_fine_tune_is_cents_on_top_of_its_tune() {
+        let freqs = |patch: &Patch| {
+            let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+            instrument.set_patch(patch);
+            instrument.note_on(69);
+            render(&mut instrument, 2_400);
+            let regs = instrument.registers();
+            [0, 1, 2].map(|v| regs[v * 7] as u16 | (regs[v * 7 + 1] as u16) << 8)
+        };
+        let mut patch = Patch { stack: true, ..Patch::default() };
+        let plain = freqs(&patch);
+        assert_eq!(plain, [freq_register(69); 3]);
+        patch.voices[1].fine = 7;
+        patch.voices[2].fine = -50;
+        patch.voices[2].tune = 12;
+        let got = freqs(&patch);
+        assert_eq!(got, [freq_register(69), freq_register_fine(69 * 256 + 7 * 256 / 100), freq_register_fine(81 * 256 - 128)]);
+        // Seven cents up at 440 Hz is 1.8 Hz, about 30 steps of the register.
+        let apart = got[1] - got[0];
+        assert!((27..=32).contains(&apart), "{apart} steps");
+        // Past the range it is the range; a program's pitch takes it as it takes the tune.
+        patch.voices[1].fine = 127;
+        assert_eq!(freqs(&patch)[1], freq_register_fine(69 * 256 + 256));
+        // In the writes of a note too: the rows of a captured stack are apart.
+        patch.voices[1].fine = 7;
+        let got = note_writes(ChipModel::Mos8580, RATE, &patch, false, 69, 0, 20_000, 40_000);
+        let low = |addr: u8| got.writes.iter().rev().find(|w| w.addr == addr).map(|w| w.val);
+        assert_eq!([low(0), low(7)], [Some(freq_register(69) as u8), Some((freq_register(69) + apart) as u8)]);
+    }
+
+    #[test]
+    fn a_stacked_note_is_the_three_voices_each_on_its_row() {
+        for tight in [false, true] {
+            let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+            instrument.set_patch(&stacked());
+            instrument.set_tight(tight);
+            assert_eq!(instrument.note_voices(), 3);
+            instrument.note_on(60);
+            render(&mut instrument, 2_400);
+            let regs = instrument.registers();
+            assert_eq!([0, 1, 2].map(|i| instrument.held_note(i)), [Some(60); 3]);
+            assert_eq!([regs[4], regs[11], regs[18]], [0x21, 0x41, 0x15], "each row's waveform, gated, the ring kept");
+            let freq = |v: usize| regs[v * 7] as u16 | (regs[v * 7 + 1] as u16) << 8;
+            assert_eq!([freq(0), freq(1), freq(2)], [freq_register(60), freq_register(48), freq_register(67)]);
+            assert!([0, 1, 2].iter().all(|&i| instrument.envelope(i) > 0));
+            // A second note takes all three; the first one's note-off then does nothing.
+            instrument.note_on(64);
+            instrument.note_off(60);
+            render(&mut instrument, 2_400);
+            let regs = instrument.registers();
+            assert_eq!([0, 1, 2].map(|i| instrument.held_note(i)), [Some(64); 3]);
+            assert_eq!([regs[4] & 1, regs[11] & 1, regs[18] & 1], [1, 1, 1]);
+            assert_eq!(regs[0] as u16 | (regs[1] as u16) << 8, freq_register(64));
+            // Tied on, the stack moves as one and no gate is written.
+            instrument.note_on_tied(67, 64);
+            render(&mut instrument, 2_400);
+            let regs = instrument.registers();
+            assert_eq!([0, 1, 2].map(|i| instrument.held_note(i)), [Some(67); 3]);
+            assert_eq!([regs[4], regs[11], regs[18]], [0x21, 0x41, 0x15]);
+            assert_eq!([regs[0] as u16 | (regs[1] as u16) << 8, regs[14] as u16 | (regs[15] as u16) << 8], [freq_register(67), freq_register(74)]);
+            // Let go, all three are.
+            instrument.note_off(67);
+            render(&mut instrument, 2_400);
+            let regs = instrument.registers();
+            assert_eq!([0, 1, 2].map(|i| instrument.held_note(i)), [None; 3]);
+            assert_eq!([regs[4] & 1, regs[11] & 1, regs[18] & 1], [0, 0, 0]);
+        }
+    }
+
+    #[test]
+    fn a_stacked_notes_writes_gate_all_three_voices_and_the_flag_alone_changes_nothing_else() {
+        let (held, cycles) = (PAL_CLOCK_HZ as u64 / 4, PAL_CLOCK_HZ as u64 / 2);
+        let got = note_writes(ChipModel::Mos6581, RATE, &stacked(), false, 57, 0, held, cycles);
+        for addr in [4u8, 11, 18] {
+            let gate: Vec<(u64, bool)> = got.writes.iter().filter(|w| w.addr == addr).map(|w| (w.cycle, w.val & CTRL_GATE != 0)).collect();
+            assert!(gate.iter().any(|g| g.1 && g.0 == 0) && gate.iter().any(|g| !g.1 && g.0 + 64 >= held), "voice at {addr}: {gate:?}");
+        }
+        // Without the flag the same rows are one voice, and the ring makes the second a source.
+        let plain = note_writes(ChipModel::Mos6581, RATE, &Patch { stack: false, ..stacked() }, false, 57, 0, held, cycles);
+        let gated = |writes: &[RegWrite], addr: u8| writes.iter().any(|w| w.addr == addr && w.val & CTRL_GATE != 0);
+        assert!(gated(&plain.writes, 4) && !gated(&plain.writes, 11) && !gated(&plain.writes, 18));
+    }
+
     #[test]
     fn a_notes_writes_are_what_the_instrument_sends_its_chip() {
         let (held, cycles) = (PAL_CLOCK_HZ as u64 / 4, PAL_CLOCK_HZ as u64 / 2);
@@ -1685,7 +1813,7 @@ mod tests {
         render(&mut instrument, 64);
         let mut patch = Patch::default();
         for voice in &mut patch.voices {
-            *voice = VoicePatch { waveform: Waveform::Saw, tune: 7, pulse_width: 100, attack: 9, decay: 9, sustain: 3, release: 9, filtered: true, ring: false, sync: false };
+            *voice = VoicePatch { waveform: Waveform::Saw, tune: 7, fine: 0, pulse_width: 100, attack: 9, decay: 9, sustain: 3, release: 9, filtered: true, ring: false, sync: false };
         }
         patch.cutoff = 2047;
         patch.resonance = 15;
@@ -1704,7 +1832,7 @@ mod tests {
         // The other worst case: every voice retriggers while its gate is up, and every
         // other register changes.
         for voice in &mut patch.voices {
-            *voice = VoicePatch { waveform: Waveform::Triangle, tune: -5, pulse_width: 900, attack: 2, decay: 2, sustain: 9, release: 2, filtered: false, ring: false, sync: false };
+            *voice = VoicePatch { waveform: Waveform::Triangle, tune: -5, fine: 0, pulse_width: 900, attack: 2, decay: 2, sustain: 9, release: 2, filtered: false, ring: false, sync: false };
         }
         patch.cutoff = 5;
         patch.resonance = 1;
