@@ -1598,3 +1598,49 @@ Where the time is now, by the same bench: the three oscillators, the mix and the
 output stage are about 5.5 ns; the filter adds 4 ns on the 8580 and 7 ns on the
 6581, whose cutoff follows the signal through a table read inside the loop; the
 resampler adds 1.7 ns.
+
+## The chip clocked in stretches: tried, not kept (2026-12-28)
+
+A copy of this chip for an ESP32-P4 board gained from clocking it in stretches
+([research-embedded-port.md](research-embedded-port.md)). The same was tried here and
+taken out again: on these machines it does not pay.
+
+What was tried: `Sid::run(n, f)`, which takes `n` cycles in stretches that hold no
+envelope step, when every voice has one waveform (or none, its output at zero) and no
+test or sync bit. Inside a stretch the waveform choice, the envelope levels and the
+routing are read once, the accumulators and the output coupling are held in locals and
+the mix is summed in 32 bits. `SidRunner::process` clocked up to 32 cycles into a
+buffer and then fed the buffer to the resampler's first stages. `core_probe golden`
+gave the same 72 lines in every arrangement, so it was exact.
+
+Nanoseconds for each chip cycle, 6581, runner at 48 kHz (Intel Core Ultra X7 358H;
+native from `core_probe bench`, wasm from `sid_core.wasm` in Node, 24 s of sound, the
+best of five). The wasm "before" is the same build with the stretches switched off,
+so it has the buffer too:
+
+| What the chip is doing        | native before | native, stretches | wasm before | wasm, stretches |
+|-------------------------------|---------------|-------------------|-------------|-----------------|
+| silent                        | 8.43          | 5.99              | 11.68       | 9.66            |
+| three saws, no filter         | 8.06          | 8.23              | 11.32       | 10.99           |
+| three triangles, no filter    | 9.40          | 9.56              | 12.72       | 11.74           |
+| saw, pulse, triangle filtered | 14.86         | 15.62             | 18.88       | 19.08           |
+| sync and ring (cycle by cycle)| 9.10          | 9.65              | not taken   | not taken       |
+
+That table is the arrangement that was best on the whole: the filter's cycle left in the
+stretch's loop, and a chip with the filter in use sent cycle by cycle.
+
+- Native, a sounding chip is 2 to 6 % slower. Only a silent chip gains (29 %), and an
+  idle instrument now stops its chip, and the grain engine keeps grains out of silence.
+- In wasm an unfiltered chip gains 3 to 8 %, a silent one 17 %.
+- The native code is fragile to the arrangement. With the filter's call taken out of
+  the stretch's loop, wasm was at its best (9.6 for the saws, 8.1 silent) and native at
+  its worst: 11.75 for every unfiltered row, 45 % slower than before. The cause was
+  not looked for. With the filter clocked inside a stretch, the filtered 6581 in wasm
+  went from 18.9 to 23.9.
+- Why it pays on the P4 and not here (inferred): there each load, store and branch of
+  the cycle costs its CPU cycles one after another, and here they overlap. It agrees
+  with "the cycle is bound by the number of instructions in it" only weakly: the
+  stretch has fewer, and is not faster.
+
+Not tried: the stretch's loop written for wasm alone; stretches for sync, the test bit
+and combined waveforms.

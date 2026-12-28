@@ -97,6 +97,9 @@ leaves out, and the rule that keeps each shortcut exact:
 - Never replace `/ FULL_SCALE` in the mix with a multiplication: the constant is not a
   power of two, so the samples would change, and the division is not what the cycle
   waits for.
+- Clocking the chip in stretches between writes and envelope steps was tried
+  (2026-12-28) and not kept: exact, but slower native for a sounding chip ("The chip
+  clocked in stretches" in [findings-measurements.md](findings-measurements.md)).
 - Open: a voice whose envelope stands at zero still runs its oscillator in every cycle
   (inferred as the next gain, and not a small change: sync, ring modulation and OSC3
   all read it). The wasm build has no SIMD, so its stage-2 sums are scalar; `simd128`

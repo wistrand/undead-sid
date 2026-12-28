@@ -79,6 +79,7 @@ node scripts/serve.mjs [port] [host] [cert.pem key.pem]   # serve docs/ on 127.0
 - [agent_docs/design-arpeggio-chords.md](agent_docs/design-arpeggio-chords.md): the export option "write chords as notes" (built here, not in the plugin), and the chord kept per note (built as a song transform, used by no export: velocity as its carrier was withdrawn 2026-12-23). Read before changing how arpeggios are exported.
 - [agent_docs/architecture-instrument.md](agent_docs/architecture-instrument.md): the playable instrument in `crates/sid-instrument/`: design, the reasons behind it, its local invariants and known limits. Read before changing that crate or anything the VST3 plugin relies on.
 - [agent_docs/research-sid-instruments.md](agent_docs/research-sid-instruments.md): what a SID instrument is as data (per-note register programs), measured from the repertoire. Read before touching `crates/sid-player/src/patch.rs` or `extract.rs`.
+- [agent_docs/research-embedded-port.md](agent_docs/research-embedded-port.md): the chip in real time on an ESP32-P4 board, done with a changed copy of `sid-core`: what it took and the caveats (not bit-exact, `f32`, a narrower band, an approximated 6581 filter). Read before changing `sid-core` for a small target, or before trying to speed the cycle up with what worked there.
 - [agent_docs/gotchas.md](agent_docs/gotchas.md): traps that each cost a diagnosis round. Skim before touching the player's timing, the harness caches, or the snapshot format.
 
 ## Invariants
