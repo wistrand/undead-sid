@@ -77,6 +77,14 @@ const CTRL_TEST: u8 = 0x08;
 const CTRL_GATE: u8 = 0x01;
 /// Output level ramp, in seconds for a full-scale change.
 const LEVEL_RAMP_SECONDS: f32 = 0.01;
+/// Below this the output is taken for none: 140 dB under full scale, far under what a
+/// 24-bit converter keeps ([Instrument::is_asleep]).
+const SLEEP_FLOOR: f32 = 1.0e-7;
+/// How long the instrument has to be at rest, its output under [SLEEP_FLOOR], before
+/// the chip is stopped. Longer than the 33 ms an envelope's rate counter takes to come
+/// round: a voice parked just before ([Instrument::targets]) is then parked on the
+/// chip too, and the next note starts at once.
+const SLEEP_AFTER_MS: u32 = 40;
 
 /// Modulation steps per second: the PAL frame rate, rounded, which every common sample
 /// rate divides into a whole number of samples.
@@ -802,6 +810,14 @@ pub struct Instrument {
     samples_per_tick: u32,
     /// Samples left until the next modulation tick.
     to_tick: u32,
+    /// The chip is not clocked and the output is zero ([Instrument::is_asleep]).
+    asleep: bool,
+    /// The loudest output since the last tick, before the level, and the samples
+    /// rendered since a tick last found it over [SLEEP_FLOOR] or the instrument not at
+    /// rest; `sleep_after` of them are [SLEEP_AFTER_MS].
+    loud: f32,
+    quiet: u32,
+    sleep_after: u32,
 }
 
 fn chip_index(model: ChipModel) -> usize {
@@ -833,7 +849,48 @@ impl Instrument {
             bend_position: 0,
             samples_per_tick: (sample_rate / TICKS_PER_SECOND).max(1),
             to_tick: (sample_rate / TICKS_PER_SECOND).max(1),
+            asleep: false,
+            loud: 0.0,
+            quiet: 0,
+            sleep_after: (sample_rate as u64 * SLEEP_AFTER_MS as u64).div_ceil(1000) as u32,
         }
+    }
+
+    /// Whether the chip is stopped: nothing is held or ringing out, every envelope is
+    /// at zero and the output has been under [SLEEP_FLOOR] for [SLEEP_AFTER_MS].
+    /// [Instrument::render] then writes zeros and costs next to nothing, so a host
+    /// can take its output for silence. Checked on the ticks, which fall on the same
+    /// samples however the blocks are cut. A note, a patch, a model, a reset or
+    /// [Instrument::set_tight] wakes it at the next rendered sample.
+    ///
+    /// The chip is frozen, not run ahead: its oscillators and envelope counters are
+    /// where they stopped when the next note comes. The ticks run on.
+    pub fn is_asleep(&self) -> bool {
+        self.asleep
+    }
+
+    fn wake(&mut self) {
+        self.asleep = false;
+        self.quiet = 0;
+    }
+
+    /// Nothing sounds and nothing is owed: what sleep asks of the notes and the chip,
+    /// the output aside.
+    fn at_rest(&self) -> bool {
+        let chip = &self.chips[self.active];
+        let sid = chip.runner.sid();
+        if self.reset
+            || !self.voices.iter().all(|voice| !voice.held && !voice.retrigger && voice.release_left == 0)
+            || !self.timing.iter().all(|timing| timing.wait == Wait::No && !timing.late)
+            || !(0..VOICES).all(|voice| sid.envelope(voice) == 0)
+        {
+            return false;
+        }
+        // And every voice has been parked on the chip ([Self::targets]): a chip stopped
+        // with a release rate still in its register would make the next note wait for
+        // the envelope's counter. Pitch and pulse width may still be moving, unheard.
+        let targets = self.targets();
+        (0..VOICES).all(|voice| (4..7).all(|reg| chip.written[voice * 7 + reg] == targets[voice * 7 + reg] as u16))
     }
 
     pub fn model(&self) -> ChipModel {
@@ -848,6 +905,7 @@ impl Instrument {
     pub fn set_model(&mut self, model: ChipModel) {
         let index = chip_index(model);
         if index != self.active {
+            self.wake();
             self.active = index;
             // The chip coming in has not been clocked since it was last active: rewrite
             // every register and clear its stale envelopes.
@@ -881,6 +939,7 @@ impl Instrument {
                 timing.cancel();
             }
         }
+        self.wake();
         self.tight = tight;
     }
 
@@ -895,6 +954,7 @@ impl Instrument {
     /// Takes effect at the next rendered sample, on sounding notes too. A voice the patch
     /// makes a source releases the note it holds.
     pub fn set_patch(&mut self, patch: &Patch) {
+        self.wake();
         let (was, speed) = (speed_of(&self.patch), speed_of(patch));
         for (voice, (old, new)) in self.voices.iter_mut().zip(self.patch.voices.iter().zip(&patch.voices)) {
             // A release still running at a rate that just changed, or counted in ticks
@@ -960,6 +1020,7 @@ impl Instrument {
     /// [Instrument::note_on] for a note that says which chord of the patch's program it
     /// plays ([Program::chords]), counted from 0. A note tied to it keeps the chord.
     pub fn note_on_chord(&mut self, note: u8, chord: u8) {
+        self.wake();
         if self.patch.stack {
             self.note_ons += 1;
             self.voices = [Voice { note, held: true, order: self.note_ons, retrigger: true, age: 0, slide_over: false, release_left: 0, off_age: 0, chord }; VOICES];
@@ -1039,6 +1100,7 @@ impl Instrument {
 
     /// Releases every voice and silences the chip at once.
     pub fn reset(&mut self) {
+        self.wake();
         self.all_notes_off();
         self.reset = true;
         // The reset empties the envelopes at once: nothing is left to ring out.
@@ -1478,25 +1540,44 @@ impl Instrument {
                         voice.off_age = voice.off_age.saturating_add(1);
                     }
                 }
+                // Sleep is decided here and nowhere else ([Self::is_asleep]).
+                if self.loud >= SLEEP_FLOOR || !self.at_rest() {
+                    self.quiet = 0;
+                }
+                self.loud = 0.0;
+                self.asleep = self.quiet >= self.sleep_after;
             }
-            self.flush();
-            let chip = &mut self.chips[self.active];
-            // And where a held-back gate is due, so that it is written from what is
-            // wanted then ([Self::set_tight]).
-            let due = self.due.saturating_sub(chip.samples).max(1);
-            let n = ((out.len() - done).min(self.to_tick as usize) as u64).min(due) as usize;
-            chip.runner.process(&mut out[done..done + n]);
-            chip.samples += n as u64;
+            let left = (out.len() - done).min(self.to_tick as usize);
+            let n = if self.asleep {
+                // The chip, its output path and its sample count stay where they are.
+                out[done..done + left].fill(0.0);
+                left
+            } else {
+                self.flush();
+                let chip = &mut self.chips[self.active];
+                // And where a held-back gate is due, so that it is written from what is
+                // wanted then ([Self::set_tight]).
+                let due = self.due.saturating_sub(chip.samples).max(1);
+                let n = (left as u64).min(due) as usize;
+                chip.runner.process(&mut out[done..done + n]);
+                chip.samples += n as u64;
+                self.quiet = self.quiet.saturating_add(n as u32);
+                n
+            };
+            for sample in &mut out[done..done + n] {
+                if self.level < self.level_target {
+                    self.level = (self.level + self.level_step).min(self.level_target);
+                } else if self.level > self.level_target {
+                    self.level = (self.level - self.level_step).max(self.level_target);
+                }
+                if !self.asleep {
+                    let heard = self.output.process(*sample as f64) as f32;
+                    self.loud = self.loud.max(heard.abs());
+                    *sample = heard * self.level;
+                }
+            }
             self.to_tick -= n as u32;
             done += n;
-        }
-        for sample in out {
-            if self.level < self.level_target {
-                self.level = (self.level + self.level_step).min(self.level_target);
-            } else if self.level > self.level_target {
-                self.level = (self.level - self.level_step).max(self.level_target);
-            }
-            *sample = self.output.process(*sample as f64) as f32 * self.level;
         }
     }
 }
@@ -1720,6 +1801,103 @@ mod tests {
             assert!((got - exact).abs() <= 0.51, "note {note}: {got} vs {exact}");
         }
         assert_eq!(freq_register(127), 0xFFFF);
+    }
+
+    /// Renders in blocks of `block` until the instrument sleeps, and returns the samples.
+    fn until_asleep(instrument: &mut Instrument, block: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        while !instrument.is_asleep() {
+            assert!(out.len() < 10 * RATE as usize, "never asleep");
+            out.extend(render(instrument, block));
+        }
+        out
+    }
+
+    #[test]
+    fn an_idle_instrument_sleeps_and_a_note_wakes_it() {
+        for model in [ChipModel::Mos6581, ChipModel::Mos8580] {
+            let mut instrument = Instrument::new(model, RATE);
+            assert!(!instrument.is_asleep());
+            let before = until_asleep(&mut instrument, 96);
+            assert!(before.len() <= RATE as usize / 10, "{model:?}: {} samples", before.len());
+
+            // Asleep: zeros, and the chip is where it was.
+            let cycle = instrument.chips[instrument.active].runner.cycle();
+            assert!(render(&mut instrument, 48_000).iter().all(|&s| s == 0.0));
+            assert!(instrument.is_asleep());
+            assert_eq!(instrument.chips[instrument.active].runner.cycle(), cycle);
+
+            // A note is heard from the block it is asked for in.
+            instrument.note_on(57);
+            assert!(!instrument.is_asleep());
+            assert!(peak(&render(&mut instrument, 960)) > 0.05, "{model:?}");
+            let held = render(&mut instrument, 48_000);
+            assert!(!instrument.is_asleep() && peak(&held[24_000..]) > 0.05);
+
+            // Let go, it sleeps once its release has run out, and not before: what is
+            // cut off is under the floor.
+            instrument.note_off(57);
+            let tail = until_asleep(&mut instrument, 96);
+            assert!(tail.len() > 4_800 && tail.len() < 48_000, "{model:?}: {} samples", tail.len());
+            assert!(peak(&tail[tail.len() - 960..]) < SLEEP_FLOOR);
+            assert_eq!(instrument.envelope(0), 0);
+
+            // A patch wakes it too, and it sleeps again.
+            instrument.set_patch(&Patch::default());
+            assert!(!instrument.is_asleep());
+            until_asleep(&mut instrument, 96);
+        }
+    }
+
+    #[test]
+    fn a_held_note_that_makes_no_sound_keeps_the_instrument_awake() {
+        let mut instrument = Instrument::new(ChipModel::Mos8580, RATE);
+        let mut patch = Patch::default();
+        for voice in &mut patch.voices {
+            (voice.attack, voice.decay, voice.sustain) = (0, 0, 0);
+        }
+        instrument.set_patch(&patch);
+        instrument.note_on(57);
+        let out = render(&mut instrument, 96_000);
+        assert!(peak(&out[72_000..]) < SLEEP_FLOOR, "the note has died away under its gate");
+        assert!(!instrument.is_asleep());
+        instrument.note_off(57);
+        until_asleep(&mut instrument, 96);
+    }
+
+    #[test]
+    fn output_across_a_sleep_does_not_depend_on_block_size() {
+        let script = |block: usize| {
+            let mut instrument = Instrument::new(ChipModel::Mos6581, RATE);
+            let mut patch = Patch::default();
+            patch.modulation.vibrato_depth = 40;
+            instrument.set_patch(&patch);
+            instrument.set_tight(true);
+            let mut out = Vec::new();
+            let mut slept = 0;
+            // Each step: samples to render, then what happens.
+            let steps: [(usize, i32); 6] = [(5_000, 57), (9_000, -57), (60_000, 64), (7_777, 60), (5_000, -64), (40_000, -60)];
+            for (samples, note) in steps {
+                let mut left = samples;
+                while left > 0 {
+                    let n = left.min(block);
+                    out.extend(render(&mut instrument, n));
+                    left -= n;
+                }
+                slept += instrument.is_asleep() as usize;
+                if note > 0 {
+                    instrument.note_on(note as u8);
+                } else {
+                    instrument.note_off(-note as u8);
+                }
+            }
+            (out, slept)
+        };
+        let (whole, slept) = script(usize::MAX);
+        assert_eq!(slept, 2, "asleep before the first note and in the gap");
+        for block in [1, 64, 479, 960, 4_096] {
+            assert!(script(block) == (whole.clone(), slept), "block {block}");
+        }
     }
 
     #[test]

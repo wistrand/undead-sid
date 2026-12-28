@@ -144,6 +144,25 @@ Instrument::render(out)
   wrap, about 33 ms. With attack 0 and release 6 that hit 97 % of notes. Rate 0 has the
   shortest period, so a parked voice starts any attack at once. Register writes only;
   `sid-core` is unchanged.
+- **An idle instrument sleeps** (2026-12-28). A chip costs the same silent as sounding,
+  and an idle plugin instance paid for a whole one. `render` now stops clocking the chip
+  and writes zeros once nothing is held, ringing out or waiting, every envelope on the
+  chip is at zero, every voice is parked on the chip, and the output after the C64 path
+  has stayed under `SLEEP_FLOOR` for `SLEEP_AFTER_MS`. `Instrument::is_asleep` reports
+  it, for a host that can mark its output silent.
+  - The chip is frozen, not run ahead: oscillators and envelope counters are where they
+    stopped when the next note comes. An idle chip's phase was never the player's to
+    choose, so nothing is lost; the modulation ticks run on.
+  - It is decided on the ticks only, so the output does not depend on the block size.
+    A note, a patch, a model, a reset or `set_tight` wakes it at the next sample.
+  - `SLEEP_AFTER_MS` is longer than an envelope counter's 33 ms wrap. Without that
+    the chip stopped right after the parking write, before the counter had come round,
+    and the next note waited for it (found by `a_note_on_a_silent_voice_starts_at_once`).
+  - The floor is a threshold because the output path decays toward zero and does not
+    reach it: about 200 ms from the envelope's zero to the floor at 48 kHz (measured
+    2026-12-28, the default patch, both chips). What is cut is under the floor.
+  - Not the same samples as before across an idle stretch: the note after one starts
+    from other oscillator phases. `sid-core` is unchanged.
 - **`Instrument::set_tight` times gate edges to the envelope's rate counter**
   (2026-12-15, off by default). A 16th-note line "shuffled": the counter free-runs and is
   compared for equality, so a gate raised while it is past the attack's period waits for
@@ -255,7 +274,9 @@ The unit tests in `src/lib.rs` cover pitch, allocation and stealing, the write b
 block-size independence (plain, modulated, and with a program), each modulation part,
 each program part (the pitch table's three endings, the program speed, the program's own
 gate and the envelope cut among them),
-release behaviour, parking, and for ring and sync the control bits, the source rule, the
+release behaviour, parking, sleep (when it starts, that the chip stops, that a note and a
+patch wake it, that a silent held note does not sleep, block-size independence across a
+sleep), and for ring and sync the control bits, the source rule, the
 sweep and a source's silence on both chips. For `set_tight`: 16ths at five releases on both
 chips, a note soon after parking and one shorter than its wait, what drops a waiting note,
 a program's own timing, block-size independence and the write bound. For `registers`: the
