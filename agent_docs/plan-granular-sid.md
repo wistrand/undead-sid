@@ -35,7 +35,7 @@ repository is one more handover.
 - Never change the `ev_*` ABI or the snapshot format for this without the user.
 - Captured writes and checkpoints of a third-party tune are tune-derived data: never
   committed, never cached inside the repository. Tests use the hand-authored
-  fixtures in `crates/sid-core/fixtures/` and the two tunes in `docs/tunes/`.
+  fixtures in `crates/sid-core/fixtures/` and the original tunes in `docs/tunes/`.
 - Nothing in a grain's sample path or in what decides a register value calls the
   host's libm. The window is a table made once; a pitch change is integer arithmetic
   on the frequency registers (as `bank.rs` does a note's pitch). Random choices come

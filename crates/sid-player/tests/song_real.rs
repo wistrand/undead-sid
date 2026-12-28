@@ -1,6 +1,6 @@
 //! The song export and its reconstruction check on whole tunes.
 //!
-//! The two original tunes in docs/tunes/ are always checked. Tunes fetched by
+//! Two of the original tunes in docs/tunes/ (Clean Room, Kite Circuit) are always checked. Tunes fetched by
 //! scripts/fetch-soasc.sh are checked when they are there and skipped when not: they
 //! are third-party music and never part of the repository, and neither is anything
 //! this test makes from them (it writes no file).

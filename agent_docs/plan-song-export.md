@@ -21,7 +21,7 @@ close the reconstruction is. Never describe the result as lossless.
 - Never commit an export or a fixture made from a third-party tune. Notes, patches, MIDI
   files and reference audio made from a tune are tune-derived data. Tests use hand-
   assembled synthetic tunes (as the tests in `crates/sid-player/src/extract.rs` do) and the
-  two original tunes in `docs/tunes/`.
+  original tunes in `docs/tunes/`.
 - Never add a dependency here for this. A Standard MIDI File is simple enough to write by
   hand. Anything that needs a library (ZIP with compression, JSON parsing) belongs in the
   plugin repository, which has a dependency budget.
@@ -209,7 +209,7 @@ slowest scored the same as the tune's own. What the first run showed is in
 check".
 
 Ground truth for note boundaries and instrument identity exists only for synthetic tunes
-and the two original ones, where the generator knows them (`tests/score.rs`). Real tunes give register and audio distances only.
+and the original ones, where the generator knows them (`tests/score.rs`). Real tunes give register and audio distances only.
 
 ## Steps
 
@@ -240,8 +240,8 @@ Each step lands tested and leaves existing callers unchanged.
   (`original`, `replay`, `compare`, `check`), `PatchSynth::note_on_voice` and
   `note_off_voice`, and the `song_check` example, which adds the sound distance.
   Baseline in "Baseline" below. Tests: unit tests on the synthetic tunes, and
-  `crates/sid-player/tests/song_real.rs`, which always checks the two original tunes
-  against floors a little under the baseline and checks ten fetched tunes when
+  `crates/sid-player/tests/song_real.rs`, which always checks two of the original tunes
+  (Clean Room, Kite Circuit) against floors a little under the baseline and checks ten fetched tunes when
   `.soasc/SID` is there (skipped otherwise; it writes no file).
 - [ ] 4. Extraction quality, measured against step 3. Done: the pitch program as a
   table, which settles the arpeggio, drum, slide and vibrato faults of the diagnosis
@@ -758,6 +758,22 @@ same bytes as before on all 50 files.
 - Not touched: International Karate (59) and Nemesis the Warlock (48), split by chords
   and by movement of their own, and the gate-off or cut that a note's length puts in
   another frame, most of what is left of Kite Circuit's leads and drums.
+
+### A third original tune (2026-12-28)
+
+`docs/tunes/neon_drift.sid` (the `neon_drift` example, written for the 8580) hands over its
+score too, and `tests/score.rs` holds it to what one pass gave:
+
+| Score, one pass                           | `neon_drift.sid` |
+|-------------------------------------------|------------------|
+| notes written, found, extra               | 1373, 1373, 0    |
+| lengths right, within a frame             | 1373             |
+| keys right, of the notes that have one    | 996 of 996       |
+| instruments written                       | 18               |
+| patches extracted, for one or two notes   | 29, 7            |
+| notes whose instrument is the one written | 1357             |
+
+`tests/song_real.rs` still checks Clean Room and Kite Circuit only.
 
 ### Mega Apocalypse: three things the programs could not say (2026-12-16)
 
