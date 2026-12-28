@@ -30,8 +30,9 @@ pub(crate) struct ExtraSids {
 }
 
 impl ExtraSids {
-    pub(crate) fn new(bases: impl Iterator<Item = u16>) -> Self {
-        ExtraSids { chips: bases.map(|base| (base, Readback::new(), 0)).collect(), writes: Vec::new(), mark: 0 }
+    /// Each chip's base address and what kind it is read as.
+    pub(crate) fn new(chips: impl Iterator<Item = (u16, sid_core::ChipModel)>) -> Self {
+        ExtraSids { chips: chips.map(|(base, model)| (base, Readback::with_model(model), 0)).collect(), writes: Vec::new(), mark: 0 }
     }
 
     /// Whether the tune has any.
@@ -135,6 +136,13 @@ impl C64Bus {
             sid_cycle: 0,
             extra: ExtraSids::default(),
         }
+    }
+
+    /// The chip a read of OSC3 answers as: an 8580 unless this says otherwise. Before any
+    /// write, as it starts that chip anew.
+    pub fn set_read_model(&mut self, model: sid_core::ChipModel) {
+        self.sid = Readback::with_model(model);
+        self.sid_cycle = 0;
     }
 
     /// Copy tune data into RAM at the load address.

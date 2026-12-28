@@ -57,7 +57,11 @@ implementation from scratch, never an existing player. Timing traps are in
   rate. No VIC, no banking, no KERNAL. This covers the large majority of HVSC.
 - A SID trap bus records writes as machine-time events with REAL sub-frame timestamps
   (frame start + CPU cycles inside the call). An embedded `sid_core::Readback`
-  serves live OSC3/ENV3 reads, which players use as a random-number source. Never put a
+  serves live OSC3/ENV3 reads, which players use as a random-number source. It is the
+  chip the header names (`Psid::read_model`, an 8580 when it names none; each extra chip
+  its own), since 2026-12-28, when the two chips came to differ in what OSC3 reads with
+  two waveforms selected. A model the caller picks for the sound (`--model`) does not
+  reach it: the writes of a tune are one list, whatever chip plays them. Never put a
   whole `Sid` there: until 2026-12-17 its filter and mix, which nobody heard, took 95 to
   99 % of an extraction's time. Machine time and that
   chip's clock both restart at 0 after init (`C64Bus::restart_time`): until 2026-12-15 only
@@ -301,8 +305,9 @@ address and model of each). Since 2026-12-21:
   `chip_mix_gain` (1/sqrt(chips), PROVISIONAL: a machine with two chips has an output
   for each, and no recording of one is in the manifest). `Frame::regs`, `envelopes` and
   `osc3_env3` are the first chip's. `set_muted` takes three bits a chip.
-- Each extra chip has its own `Readback` for register reads, and gets the host's
-  volume write as the first does.
+- Each extra chip has its own `Readback` for register reads, made as the chip the header
+  names for it (`Psid::extra_read_models`), and gets the host's volume write as the
+  first does.
 - `C64Bus::read` and `write` are passed by every access of every PSID tune. The check
   for extra chips there is one comparison and a flag (`ExtraSids::any`); measured
   2026-12-21 on Commando, 30 minutes of tune: 512 to 518 ms before, 524 to 528 ms after.

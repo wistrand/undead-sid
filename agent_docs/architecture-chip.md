@@ -27,7 +27,7 @@ envelope behavior).
 |------------------------|----------------------------------|-------------------------------------------------------------------------|
 | register file, `Sid`   | `chip.rs`                        | the 29 registers, routing, voice 3 off, OSC3/ENV3 readback, DC and AC coupling |
 | oscillators            | `oscillator.rs`                  | accumulator, waveforms, combined waveforms, LFSR, sync, ring mod         |
-| `Readback`             | `readback.rs`                    | OSC3, ENV3 and the bus without the sound, for the player hosts           |
+| `Readback`             | `readback.rs`                    | OSC3, ENV3 and the bus without the sound, for the player hosts, per chip |
 | envelope               | `envelope.rs`                    | ADSR with the rate counter, the delay bug, a host-side clear               |
 | filter                 | `filter.rs`                      | two-integrator loop at the chip clock, per-revision `FilterParams`       |
 | C64 output path        | `analog.rs`                      | the board's output stage, used when comparing against recordings         |
@@ -181,6 +181,9 @@ two passes for `$51` on both chips; the published "the pulse clears the noise re
 as a rule for the 6581 (it made the one tune that tests it worse). Open: the 8580's
 `$31` and `$71`, where the fold and the distances disagree; noise + pulse on the 6581,
 where two recordings disagree; whether the emptied noise register stays empty.
+A tune gets the chip's rule as it is; the playable instrument fills the register before
+a note ([architecture-instrument.md](architecture-instrument.md), "A note starts with a
+noise register that can sound").
 
 ## The 6581 model
 

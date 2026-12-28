@@ -242,7 +242,8 @@ impl PsidPlayer {
             return Err(format!("subsong {subsong} out of range (tune has {})", header.songs));
         }
         let mut bus = C64Bus::with_video(video);
-        bus.extra = machine::ExtraSids::new(header.extra_sids.iter().map(|chip| chip.0));
+        bus.set_read_model(header.read_model());
+        bus.extra = machine::ExtraSids::new(header.extra_read_models());
         bus.load(header.load_address, &bytes[header.data_offset..]);
         let init = header.init_address;
         let cia = header.cia_speed(subsong);

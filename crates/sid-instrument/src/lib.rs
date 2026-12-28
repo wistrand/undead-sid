@@ -41,6 +41,10 @@
 //! look-ahead for the hard restart the old players used. With [Instrument::set_tight] on
 //! it starts at most 12 ms late, and most often at once.
 //!
+//! On the 8580 a control value with noise and pulse together empties the voice's noise
+//! register. The next note on that voice is preceded by a test-bit pulse that fills it
+//! ([Instrument::flush]); within a note the chip's rule stands.
+//!
 //! Note velocity is ignored: the chip has no per-voice level.
 
 use sid_core::analog::OutputPath;
@@ -52,7 +56,8 @@ pub use sid_core::ChipModel;
 
 pub const VOICES: usize = 3;
 
-/// Upper bound on the register writes pending at once: a test-bit write per voice (reset),
+/// Upper bound on the register writes pending at once: a test-bit write per voice (a reset,
+/// or a note on a voice whose noise register was emptied; never both in one flush),
 /// a gate-off per voice (retrigger), both envelope registers of each voice
 /// ([Instrument::set_tight]) and every register once. [Instrument::render] enqueues
 /// at most this many before each stretch it clocks, and clocking a stretch consumes them.
@@ -75,6 +80,8 @@ const TEST_CYCLES: u64 = 2;
 /// envelope; a reset empties those with [SidRunner::clear_envelopes].
 const CTRL_TEST: u8 = 0x08;
 const CTRL_GATE: u8 = 0x01;
+/// Control-register noise and pulse bits together.
+const CTRL_NOISE_PULSE: u8 = 0xC0;
 /// Output level ramp, in seconds for a full-scale change.
 const LEVEL_RAMP_SECONDS: f32 = 0.01;
 /// Below this the output is taken for none: 140 dB under full scale, far under what a
@@ -745,6 +752,10 @@ struct Chip {
     /// Every write sent to the chip, in the order sent, where they are kept
     /// ([note_writes]). Never on a real-time thread: it grows.
     log: Option<Vec<RegWrite>>,
+    /// The voices whose control register has had noise and pulse together since the test
+    /// bit was last set: on the 8580 that empties the noise register, and only the test
+    /// bit fills it ([Instrument::flush]).
+    emptied: [bool; VOICES],
 }
 
 impl Chip {
@@ -765,12 +776,15 @@ impl Chip {
         }
         let mut written = [UNKNOWN; REGS];
         written[0x18] = MASTER_VOLUME as u16;
-        Chip { runner, samples, written, log: None }
+        Chip { runner, samples, written, log: None, emptied: [false; VOICES] }
     }
 
     /// A write to the chip at `cycle`, kept too where writes are kept.
     fn put(&mut self, cycle: u64, addr: u8, value: u8) {
         self.runner.enqueue(cycle, addr, value);
+        if let Some(voice) = empties(addr as usize, value) {
+            self.emptied[voice] = true;
+        }
         if let Some(log) = &mut self.log {
             log.push(RegWrite { cycle, addr, val: value });
         }
@@ -781,6 +795,12 @@ impl Chip {
     fn sample_of(&self, cycle: u64) -> u64 {
         cycle * self.runner.sample_rate() as u64 / PAL_CLOCK_HZ as u64
     }
+}
+
+/// The voice whose noise register a write of `value` to register `addr` may empty: its
+/// control register, with noise and pulse selected and the test bit clear.
+fn empties(addr: usize, value: u8) -> Option<usize> {
+    (addr < VOICES * 7 && addr % 7 == 4 && value & (CTRL_NOISE_PULSE | CTRL_TEST) == CTRL_NOISE_PULSE).then_some(addr / 7)
 }
 
 pub struct Instrument {
@@ -1268,7 +1288,30 @@ impl Instrument {
                 chip.written[addr] = CTRL_TEST as u16;
                 writes += 1;
             }
+            chip.emptied = [false; VOICES];
             at += TEST_CYCLES;
+        }
+        // A note starts with a noise register that can sound. A patch that selects noise
+        // with pulse empties it on the 8580, and a tune's player would set the test bit
+        // somewhere; an instrument played by hand has no such moment but this one. Within
+        // a note the chip's rule stands. The test bit also zeroes the oscillator, and in
+        // tight timing it ends what the voice was still sounding before the new note's
+        // gate: only on a voice that had noise and pulse written.
+        if chip.runner.sid().model == ChipModel::Mos8580 {
+            let mut filled = false;
+            for voice in 0..VOICES {
+                let addr = voice * 7 + 4;
+                if chip.emptied[voice] && self.voices[voice].retrigger && targets[addr] & CTRL_GATE != 0 {
+                    chip.put(at, addr as u8, CTRL_TEST);
+                    chip.written[addr] = CTRL_TEST as u16;
+                    chip.emptied[voice] = false;
+                    writes += 1;
+                    filled = true;
+                }
+            }
+            if filled {
+                at += TEST_CYCLES;
+            }
         }
         if self.tight {
             return writes + self.flush_tight(targets, at);
@@ -1438,10 +1481,13 @@ impl Instrument {
         }
 
         let mut writes = 0;
-        let Chip { runner, written, log, .. } = &mut self.chips[self.active];
+        let Chip { runner, written, log, emptied, .. } = &mut self.chips[self.active];
         let mut write = |written: &mut [u16; REGS], addr: usize, value: u8, cycle: u64| {
             if written[addr] != value as u16 {
                 runner.enqueue(cycle, addr as u8, value);
+                if let Some(voice) = empties(addr, value) {
+                    emptied[voice] = true;
+                }
                 if let Some(log) = log.as_mut() {
                     log.push(RegWrite { cycle, addr: addr as u8, val: value });
                 }
@@ -2277,6 +2323,57 @@ mod tests {
 
     fn width_of(regs: &[u8; REGS]) -> u16 {
         regs[2] as u16 | (regs[3] as u16) << 8
+    }
+
+    #[test]
+    fn a_note_starts_with_a_noise_register_that_can_sound() {
+        fn rms(samples: &[f32]) -> f32 {
+            (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+        }
+        let mut noise = Patch::default();
+        for voice in &mut noise.voices {
+            (voice.waveform, voice.attack, voice.sustain) = (Waveform::Noise, 0, 15);
+        }
+        // Noise with pulse for two ticks, then pulse: it empties the 8580's noise register.
+        let mut drum = with_program(program(&[(0xC1, 2), (0x41, 1)], PulseProgram::Fixed(0x800), PitchProgram::Steady));
+        drum.voices = noise.voices;
+        let note = |instrument: &mut Instrument, key: u8| {
+            instrument.note_on(key);
+            let heard = rms(&render(instrument, 9_600)[2_400..]);
+            instrument.note_off(key);
+            render(instrument, 4_800);
+            heard
+        };
+        for tight in [false, true] {
+            for model in [ChipModel::Mos6581, ChipModel::Mos8580] {
+                let mut fresh = Instrument::new(model, RATE);
+                fresh.set_tight(tight);
+                fresh.set_patch(&noise);
+                let clean: Vec<f32> = [60, 64, 67, 72].iter().map(|&key| note(&mut fresh, key)).collect();
+
+                let mut instrument = Instrument::new(model, RATE);
+                instrument.set_tight(tight);
+                instrument.set_patch(&drum);
+                for key in [60, 64, 67] {
+                    note(&mut instrument, key);
+                }
+                instrument.set_patch(&noise);
+                let after: Vec<f32> = [60, 64, 67, 72].iter().map(|&key| note(&mut instrument, key)).collect();
+                for (a, b) in clean.iter().zip(&after) {
+                    assert!(*a > 0.02 && (a / b).max(b / a) < 1.25, "{model:?} tight {tight}: {clean:?} {after:?}");
+                }
+                // The test bit was needed on the 8580 alone, and is gone again.
+                let chip = &instrument.chips[instrument.active];
+                // A voice that has had no note since stays marked, and is filled when it gets one.
+                assert!(model == ChipModel::Mos6581 || chip.emptied.contains(&false));
+                assert!((0..VOICES).all(|voice| chip.written[voice * 7 + 4] as u8 & CTRL_TEST == 0));
+            }
+        }
+        // A patch that never selects noise with pulse is not touched: no voice is marked.
+        let mut plain = Instrument::new(ChipModel::Mos8580, RATE);
+        plain.set_patch(&noise);
+        note(&mut plain, 60);
+        assert_eq!(plain.chips[plain.active].emptied, [false; VOICES]);
     }
 
     #[test]

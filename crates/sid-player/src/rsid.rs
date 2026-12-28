@@ -650,7 +650,8 @@ impl RsidPlayer {
         // The volume starts at maximum, as in PsidPlayer::load, for an RSID too: a rip
         // that never writes $D418 (the release-049 Beyond Castle Wolfenstein, whose game
         // code set it) is audible on its SOASC recording, so the rig leaves it on.
-        bus.extra = crate::machine::ExtraSids::new(header.extra_sids.iter().map(|chip| chip.0));
+        bus.sid = Readback::with_model(header.read_model());
+        bus.extra = crate::machine::ExtraSids::new(header.extra_read_models());
         bus.write(0xD418, crate::PSID_DEFAULT_VOLUME);
         bus.extra.turn_on(crate::PSID_DEFAULT_VOLUME);
         // The host's write, not the tune's: the check for an init that never plays

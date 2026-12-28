@@ -1721,7 +1721,9 @@ Limits:
   The same fold needs a tune that holds one alone; Exon_Runner (`$31`) and Diskman
   (`$61`) do in HVSC 85 and have no recording in release 049.
 - `Readback` (a tune reading `$D41B`) has its own oscillators and always uses the 8580
-  table.
+  table. (Later the same day: it is made as the chip the tune's header names,
+  `Readback::with_model`. It had also emptied the noise register of a 6581 tune under
+  noise with pulse. No tune's trace was compared before and after.)
 - `core_probe golden` changed on every chip and runner line, as it must: its random
   registers select `$5x`.
 

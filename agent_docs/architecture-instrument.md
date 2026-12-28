@@ -29,6 +29,7 @@ Instrument::render(out)
 | ring, sync, sweep  | `Patch::is_source`, `lead`, `sweep`   | which voices only modulate another, whose note they follow, the one-shot pitch sweep |
 | register targets   | `Instrument::targets`                 | patch + notes + tick age to register values; all the sound logic      |
 | register diff      | `Instrument::flush`, `Chip::written`  | write only what changed; retrigger and reset sequences                |
+| noise refill       | `Chip::emptied`, `empties`            | a test-bit pulse before a note on a marked voice, 8580 only           |
 | gate timing        | `set_tight`, `flush_tight`, `Timing`  | hold a gate edge until the envelope can act on it                     |
 | pitch              | `freq_register_fine`, `TOP_OCTAVE`    | 1/256-semitone pitch to the frequency register, by table              |
 | two chips          | `Instrument::chips`, `set_model`      | both revisions allocated, only the active one clocked                 |
@@ -198,6 +199,23 @@ Instrument::render(out)
   [architecture-chip.md](architecture-chip.md)), so no sequence of writes silences it at
   once. The counters restart so that tight timing knows where they are after the test
   cycles: with them free-running, a note right after a chip switch waited 33 ms.
+- **A note starts with a noise register that can sound (2026-12-28).** On the 8580 a
+  control value with noise and pulse together empties the voice's noise register, and
+  only the test bit fills it ([architecture-chip.md](architecture-chip.md), "Chip model:
+  settled facts"). A tune's player sets the test bit somewhere; an instrument played by
+  hand never did outside a reset, so one note of a tune's drum left every later noise
+  note on that voice silent, whatever patch followed. `Chip::emptied` marks a voice when
+  such a value is written to it, and `flush` pulses the test bit for `TEST_CYCLES` before
+  the next note-on of a marked voice, on the 8580 only.
+  - At the note-on and nowhere else: within a note the chip's rule stands, so a program
+    that goes from noise + pulse to noise is as silent as on the chip.
+  - A patch that never selects noise with pulse marks nothing and is sample for sample as
+    before.
+  - The test bit also zeroes the oscillator, and with `set_tight` on it ends what the
+    voice was still sounding before the new note's gate (up to 33 ms early). Both only
+    on a marked voice.
+  - A voice is marked by the write, not by the chip's state: an idle voice carries the
+    program's first step and is marked too.
 - **Velocity is ignored.** The chip has no per-voice level.
 
 ## Invariants
@@ -244,7 +262,8 @@ Local to this crate. The global ones are in `CLAUDE.md`.
   or sync listens to the row before it as that one sounds, gated and on its own
   envelope. A program runs on all three alike. With `set_tight` each voice's gate waits
   for its own envelope counter, so the three can start up to 12 ms apart. Oscillators
-  are not reset at a note-on (only `reset` and `set_model` use the test bit), so the
+  are not reset at a note-on (only `reset`, `set_model` and a note on a voice whose noise
+  register was emptied use the test bit), so the
   phase between rows is whatever the free-running oscillators have; in `note_writes`,
   on an instrument that has played nothing, equal rows start in phase and are one wave
   three times as loud. `.sidpatch` has no word for a stack: see
@@ -261,6 +280,13 @@ Local to this crate. The global ones are in `CLAUDE.md`.
   writes: the gate timing of `set_tight` reads the chip's envelope counter, so the
   writes cannot be had without a chip. Its note starts at the start of a tick and with
   the pitch bend at rest. The writes move with the sample rate, as the instrument's do.
+- A program that goes from noise + pulse to noise inside one note is near silent on the
+  8580 on every note: the register is filled at the note-on and emptied again by the
+  program's own first step. That is the chip's answer for those registers, and a tune
+  that sounded there set the test bit between, which a program does not carry (gate and
+  test bits of its wave steps are ignored).
+- The noise refill follows what was written, not the chip: the 6581 is marked and never
+  pulsed, and a voice stays marked until it gets a note or the instrument is reset.
 - Events between renders are not ordered in time: two changes before one render both land
   on its first sample.
 
@@ -274,7 +300,8 @@ The unit tests in `src/lib.rs` cover pitch, allocation and stealing, the write b
 block-size independence (plain, modulated, and with a program), each modulation part,
 each program part (the pitch table's three endings, the program speed, the program's own
 gate and the envelope cut among them),
-release behaviour, parking, sleep (when it starts, that the chip stops, that a note and a
+release behaviour, parking, a noise note after a patch that emptied the 8580's noise
+register (both timings, both chips), sleep (when it starts, that the chip stops, that a note and a
 patch wake it, that a silent held note does not sleep, block-size independence across a
 sleep), and for ring and sync the control bits, the source rule, the
 sweep and a source's silence on both chips. For `set_tight`: 16ths at five releases on both

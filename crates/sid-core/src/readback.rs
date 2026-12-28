@@ -4,9 +4,10 @@
 //! [crate::Sid::clock] computes every cycle with the filter and the mix.
 //!
 //! It uses the chip's own oscillators and envelope, and reads the same as [crate::Sid] on
-//! every cycle (tested below).
+//! every cycle (tested below), for the chip it is made as: the two differ in what OSC3
+//! reads with two waveforms selected, and in the noise register under noise with pulse.
 
-use crate::chip::SYNC_SRC;
+use crate::chip::{ChipModel, SYNC_SRC};
 use crate::envelope::Envelope;
 use crate::oscillator::Oscillator;
 
@@ -27,8 +28,17 @@ impl Default for Readback {
 }
 
 impl Readback {
+    /// An 8580.
     pub fn new() -> Self {
-        Readback { osc: [Oscillator::new(), Oscillator::new(), Oscillator::new()], env: Envelope::new(), last_bus: 0 }
+        Self::with_model(ChipModel::Mos8580)
+    }
+
+    pub fn with_model(model: ChipModel) -> Self {
+        let mut osc = [Oscillator::new(), Oscillator::new(), Oscillator::new()];
+        for osc in &mut osc {
+            osc.set_model(model);
+        }
+        Readback { osc, env: Envelope::new(), last_bus: 0 }
     }
 
     /// As [crate::Sid::write].
@@ -91,7 +101,7 @@ impl Readback {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ChipModel, Sid};
+    use crate::Sid;
 
     #[test]
     fn reads_the_same_as_the_chip() {
@@ -102,29 +112,47 @@ mod tests {
             seed ^= seed << 5;
             seed % below
         };
-        let (mut chip, mut readback) = (Sid::new(ChipModel::Mos8580), Readback::new());
-        let (mut seen_osc, mut seen_env) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
-        for step in 0..60_000 {
-            // Mostly the registers that matter, now and then any of the 32.
-            let addr = if random(8) == 0 { random(32) } else { [0, 1, 4, 7, 8, 11, 14, 15, 16, 17, 18, 18, 19, 20][random(14) as usize] };
-            let val = random(256) as u8;
-            // The test bit and the slow rates would hide the rest if they were as likely.
-            let val = if addr % 7 == 4 && random(4) != 0 { val & !0x08 } else { val };
-            let val = if addr % 7 >= 5 && random(3) != 0 { val & 0x33 } else { val };
-            chip.write(addr as u8, val);
-            readback.write(addr as u8, val);
-            let cycles = [1, 2, 3, 20, 300, 2500][random(6) as usize] + random(40);
-            for _ in 0..cycles {
-                chip.clock();
+        for model in [ChipModel::Mos6581, ChipModel::Mos8580] {
+            let (mut chip, mut readback) = (Sid::new(model), Readback::with_model(model));
+            let (mut seen_osc, mut seen_env) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+            for step in 0..60_000 {
+                // Mostly the registers that matter, now and then any of the 32.
+                let addr = if random(8) == 0 { random(32) } else { [0, 1, 4, 7, 8, 11, 14, 15, 16, 17, 18, 18, 19, 20][random(14) as usize] };
+                let val = random(256) as u8;
+                // The test bit and the slow rates would hide the rest if they were as likely.
+                let val = if addr % 7 == 4 && random(4) != 0 { val & !0x08 } else { val };
+                let val = if addr % 7 >= 5 && random(3) != 0 { val & 0x33 } else { val };
+                chip.write(addr as u8, val);
+                readback.write(addr as u8, val);
+                let cycles = [1, 2, 3, 20, 300, 2500][random(6) as usize] + random(40);
+                for _ in 0..cycles {
+                    chip.clock();
+                }
+                readback.advance(cycles as u64);
+                for reg in 0x19..=0x1D {
+                    assert_eq!(readback.read(reg), chip.read(reg), "{model:?}: register {reg:02X} after step {step}");
+                }
+                seen_osc.insert(chip.read(0x1B));
+                seen_env.insert(chip.read(0x1C));
             }
-            readback.advance(cycles as u64);
-            for reg in 0x19..=0x1D {
-                assert_eq!(readback.read(reg), chip.read(reg), "register {reg:02X} after step {step}");
-            }
-            seen_osc.insert(chip.read(0x1B));
-            seen_env.insert(chip.read(0x1C));
+            assert!(seen_osc.len() > 200 && seen_env.len() > 200, "{} and {} values seen", seen_osc.len(), seen_env.len());
         }
-        assert!(seen_osc.len() > 200 && seen_env.len() > 200, "{} and {} values seen", seen_osc.len(), seen_env.len());
+    }
+
+    #[test]
+    fn the_two_chips_read_differently_with_noise_and_pulse() {
+        // Voice 3 on noise with a pulse that is low half the time, then noise alone.
+        let read = |model| {
+            let mut readback = Readback::with_model(model);
+            for (addr, val) in [(15, 0x40), (17, 0x08), (18, 0xC0)] {
+                readback.write(addr, val);
+            }
+            readback.advance(100_000);
+            readback.write(18, 0x80);
+            (0..64).map(|_| { readback.advance(997); readback.read(0x1B) }).collect::<Vec<u8>>()
+        };
+        assert!(read(ChipModel::Mos8580).iter().all(|&value| value == 0));
+        assert!(read(ChipModel::Mos6581).iter().any(|&value| value != 0));
     }
 
     #[test]

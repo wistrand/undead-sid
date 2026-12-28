@@ -109,7 +109,8 @@ few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
   8580, and the fitted table read by more selections where two tunes each said so. Left:
   the 8580's `$31` and `$71` (the analytic stand-in; the fold and the distances disagree),
   noise + pulse on the 6581 (two recordings disagree), noise with triangle or sawtooth
-  (never checked), and whether an emptied noise register stays empty. What settles each
+  (never checked), and whether an emptied noise register stays empty (`sid-instrument`
+  fills it before a note either way: [architecture-instrument.md](architecture-instrument.md)). What settles each
   is a recording that holds the waveform alone and steady.
 - SOASC mirror durability and licensing of derived fits: recordings are used as measurement
   data, and fitted parameters are facts, but keep the manifest small and documented.

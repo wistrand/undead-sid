@@ -217,6 +217,17 @@ impl Psid {
 
     /// Whether `subsong` (0-based) is CIA-timer driven (the header speed bit; songs
     /// beyond 32 share bit 31, per the spec).
+    /// The chip a read of the first chip's registers answers as: the header's, an 8580
+    /// when it names none (the default of every tool here).
+    pub fn read_model(&self) -> ChipModel {
+        self.model.unwrap_or(ChipModel::Mos8580)
+    }
+
+    /// The same for the second and third chip, with where each sits.
+    pub fn extra_read_models(&self) -> impl Iterator<Item = (u16, ChipModel)> + '_ {
+        self.extra_sids.iter().map(|&(base, model)| (base, model.unwrap_or(self.read_model())))
+    }
+
     pub fn cia_speed(&self, subsong: u32) -> bool {
         self.speed & (1 << subsong.min(31)) != 0
     }
