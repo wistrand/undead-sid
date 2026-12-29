@@ -2088,3 +2088,113 @@ The site's "Measured against real hardware" section was rewritten from this the 
 what the ratio is and how to read 1.0, the two extra columns, why no other emulator is in
 the table, that there is no held-out set, and that the coverage runs test the player and
 not the sound.
+
+## A settled filter left alone: tried, not kept (2026-12-29)
+
+The chip leaves the filter's cycle out when no voice comes in and both integrators are at
+zero (`Filter::is_idle`). On the 6581 a routed voice carries DC into the filter
+(`Sid::moved`), so that never holds while a voice is routed, sounding or not. Tried:
+leave the cycle out whenever no voice comes in and a cycle has left both integrators
+with the bits they had, at zero or at a DC level. Taken out again: it is exact, and it
+gains nothing on a tune.
+
+What was tried, the last of three forms: the filter keeps the input it has come to rest
+on (zero, or nothing) and the output of that cycle. A cycle on that input returns the
+kept output. Any other cycle is worked out, and with no voice coming in its two
+integrators are compared before and after. A write to `$15` to `$18`, the muted
+voices, the DC level, the parameter set and a restore end the hold.
+
+Exact, each against the build before:
+
+- `core_probe golden`: the same 80 lines for every form.
+- `sid2wav --secs 90` on seven files, both chip models: the 14 WAV files hash the same.
+- A chip beside one whose filter is clocked in every cycle, under seeded writes to every
+  register, rests, muted voices, another parameter set and restored snapshots: the same
+  output bits in 4 million cycles on each model. Twelve faults planted one at a time (a
+  write that does not end the hold, one integrator compared and not the other, the kept
+  output not stored, and so on) each failed a test.
+- The filter does come to rest. After a note's envelope reaches zero, with one or three
+  voices routed, over six cutoffs and resonance 0 and 15: 799 to 55,262 cycles on the
+  6581 (0.8 to 56 ms), 1,300 to 35,600 on the 8580 from `$16` = `$20` up.
+
+Nanoseconds for each chip cycle (`core_probe bench`, 8 million cycles, runner at 48 kHz,
+Intel Core Ultra X7 358H; the old build and the new one in turn on one pinned
+performance core, the best of three or four, before to after). The machine was in use:
+the old build's figures moved by 2 % between rounds.
+
+| Form                                                                     | 6581, three voices routed, no note | unfiltered rows   | 6581 filtered  | 8580 filtered  |
+|--------------------------------------------------------------------------|------------------------------------|-------------------|----------------|----------------|
+| the integrators compared in every cycle, held on any steady input        | 13.95 to 7.87                      | 1.5 to 2.9 % less | 13.48 to 13.78 | 11.10 to 11.50 |
+| the resting state kept and compared with, only with no voice coming in   | 13.96 to 8.15                      | 1.5 to 2.5 % more | 13.49 to 13.56 | 11.12 to 11.24 |
+| one integer test, the integrators compared only with no voice coming in  | 13.96 to 7.92                      | 1 to 3 % less     | 13.49 to 13.60 | 11.12 to 11.30 |
+
+What a whole render takes with the last form (`sid2wav --secs 180`, the best of three on
+the 6581 and of two on the 8580, milliseconds, before and after):
+
+| File         | 6581 before | 6581 after | 8580 before | 8580 after |
+|--------------|-------------|------------|-------------|------------|
+| Commando     | 1474        | 1440       | 1479        | 1445       |
+| Delta        | 1421        | 1387       | 1419        | 1390       |
+| Wizball      | 2874        | 2915       | 2533        | 2586       |
+| Cybernoid II | 2558        | 2569       | 2107        | 2134       |
+| Last Ninja   | 1790        | 1767       | 1789        | 1769       |
+| Katakis      | 2568        | 2538       | 2109        | 2139       |
+| Green Beret  | 2432        | 2444       | 1964        | 1990       |
+
+- 0.976 to 1.021 of the time before. The tunes that gain are the ones that use the
+  filter least, and they gain from the shorter test on the unfiltered path, not from the
+  hold.
+- The case that gains 43 %, a 6581 with a voice routed and none of the routed voices
+  sounding, is rare where the chip runs: a tune seldom rests with its routing left on, an
+  idle instrument stops its chip, and a grain under the shared filter has its own
+  bypassed.
+- A filter in use is not faster in any form, and 1 to 4 % slower.
+
+Two things found on the way. Both hold for the code as it is.
+
+**The conversion of the filter's input can chain the cycles.** `routed as f64` is the
+instruction `cvtsi2sd`, which writes half of its register and so waits for whatever
+wrote that register last. The compiler puts a clearing `xorps` before it or not,
+depending on the code around it. The build before has it. Two arrangements of this
+change did not, and there each cycle waited for the end of the one before; a third was
+as slow and is taken for the same (inferred from its timing, not looked at):
+
+| Arrangement                                    | Where                 | 6581 filtered  | 8580 filtered  |
+|------------------------------------------------|-----------------------|----------------|----------------|
+| the hold's test before the filter's call       | chip alone            | 12.64 to 22.0  | 9.95 to 21.7   |
+| the conversion ahead of the test               | runner, 48 kHz        | run disturbed  | 11.1 to 20.9   |
+| two copies of the filter's cycle in the loop   | runner, no samples    | 12.36 to 17.26 | 9.28 to 17.32  |
+
+- Seen in the disassembly of `SidRunner::advance_to_cycle`: `xorps %xmm1,%xmm1` before
+  `cvtsi2sd %rsi,%xmm1` in the build before, the conversion alone in the first two.
+- A conversion that cannot chain, and is exact for any sum within 2^51 of zero: add the
+  integer to the bits of 2^52 + 2^51 (`0x4338_0000_0000_0000`), read them as a number
+  and take 2^52 + 2^51 off. With it the first arrangement read 13.9 and 10.8 chip alone.
+  A test over the range of the voices' sum held it to `as f64` bit for bit.
+- Inferred, not checked: this is the slowdown of 45 % that "The chip clocked in
+  stretches" above left unexplained.
+- Always look at the filtered rows of `core_probe bench` in all four columns after
+  rearranging the cycle. One column at 17 to 22 ns with the others near 11 to 14 is this.
+
+**With nothing routed, a low cutoff takes seconds to reach exact zero.** A cycle writes
+an integrator under `TINY` as zero. Once the band-pass one is there it is zero at the
+start of every cycle, so the low-pass one falls by a factor of 1 - w * w a cycle and no
+faster, w being the integrator's coefficient. Measured on the 6581 at cutoff register 0
+(280 Hz, w = 0.00179, resonance 0) after a note:
+
+| What the filter comes to                        | Cycles    |
+|-------------------------------------------------|-----------|
+| a DC level (a voice routed)                     | 36,490    |
+| exact zero (nothing routed), cutoff register 0  | 2,008,164 |
+| the same, cutoff register 512                   | 1,883,592 |
+| the same, cutoff register 1024                  | 25,633    |
+
+- At 60,000 cycles the low-pass integrator is at 5e-28 with the band-pass one at zero,
+  and it is there for another 1.9 million cycles, the filter clocked in each. On the
+  8580 at cutoff register 0 (30 Hz) it took 546,473 cycles at resonance 0 and 1,852,865
+  at 15.
+- The samples do not hear it: full scale of these states is about 1e6. But the filter's
+  cycle is paid for through it, where `is_idle` was meant to save it.
+- Not changed: writing the low-pass integrator as zero sooner changes samples in their
+  last bits (a value of 1e-34 is a number in `f32`), so `core_probe golden` would no
+  longer agree. Open: do it together with a change that moves the samples anyway.

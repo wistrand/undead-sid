@@ -118,6 +118,19 @@ leaves out, and the rule that keeps each shortcut exact:
 - Clocking the chip in stretches between writes and envelope steps was tried
   (2026-12-28) and not kept: exact, but slower native for a sounding chip ("The chip
   clocked in stretches" in [findings-measurements.md](findings-measurements.md)).
+- Leaving the filter's cycle out once it has come to rest at a DC level, not only at
+  zero, was tried (2026-12-29) and not kept: exact, 43 % off a 6581 with a voice routed
+  and nothing sounding, and nothing off a tune ("A settled filter left alone" in
+  [findings-measurements.md](findings-measurements.md)). Two facts from it hold for the
+  code as it is:
+  - The conversion of the filter's input (`routed as f64`) can make every cycle wait
+    for the one before, depending on how the code around it is arranged. Always read
+    the filtered rows of `core_probe bench` in all four columns after rearranging the
+    cycle; the same section has a conversion that cannot do it.
+  - With nothing routed, the filter is not idle for seconds after a note at a low
+    cutoff: its low-pass integrator falls to exact zero by a factor of 1 - w * w a
+    cycle once the band-pass one is under `TINY`. Shortening that changes samples in
+    their last bits. Open.
 - Open: a voice whose envelope stands at zero still runs its oscillator in every cycle
   (inferred as the next gain, and not a small change: sync, ring modulation and OSC3
   all read it). The wasm build has no SIMD, so its stage-2 sums are scalar; `simd128`

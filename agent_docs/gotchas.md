@@ -217,3 +217,14 @@ Non-obvious traps in the SID crates and the harness, with the symptom that revea
 - **`BTreeMap` in the site's wasm cost 13 kB more than a `HashMap` of a type already
   in it.** A generic collection is paid for once for each set of types. Reuse one that
   is there (`HashMap<Vec<u8>, usize>`, as `songsid.rs` has) before adding another.
+
+- **A filtered chip cycle at 17 to 22 ns is one instruction, not the change you made.**
+  The filter's input is converted with `routed as f64` (`cvtsi2sd`), which waits for
+  whatever last wrote its register. The compiler clears the register first in the
+  current arrangement of `Sid::clock` and stopped doing so in three rearrangements
+  tried on 2026-12-29, each exact and each 40 to 120 % slower in one column of
+  `core_probe bench` and not in the others. Symptom to remember: the filtered rows far
+  off in "chip alone" or "runner, no samples" while the unfiltered rows have not moved.
+  Check with `objdump -d` for `cvtsi2sd` with no `xorps` on the same register before
+  it. The way round it is in "A settled filter left alone" in
+  [findings-measurements.md](findings-measurements.md).
