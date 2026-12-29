@@ -8,7 +8,7 @@
 //! Tune-derived data when it comes from a tune: never write such a song into the
 //! repository.
 
-use crate::bank::{self, Bank, Clock, Model};
+use crate::bank::{self, Bank, Clock, Model, Places};
 use crate::json::{self, Value};
 use crate::song::{self, Song, SongNote};
 use std::borrow::Cow;
@@ -25,6 +25,17 @@ pub const TRANSPOSE_MAX: i16 = 127;
 /// The most notes the plays of a song may write out, counted as [SidSong::play_notes]
 /// counts them.
 pub const PLAYED_MAX: usize = 1 << 20;
+/// The loudest a chip or a track is in the mix, in hundredths: twice as loud as it is.
+pub const LEVEL_MAX: u8 = 200;
+/// The furthest to a side a chip or a track is put: to the left below 0.
+pub const PAN_MAX: i8 = 100;
+/// The most characters the id of a pattern or of a track has, as a patch's.
+pub const ID_MAX: usize = 64;
+/// The most remarks a reader keeps. A file can earn one for every few bytes of it, each
+/// with the id of what it is about.
+pub const REMARKS_MAX: usize = 1000;
+/// The cycles of the clock a beat may have in a tempo change.
+pub const BEAT_CYCLES: (i64, i64) = (1000, 1_000_000_000);
 
 /// How a note joins the one the voice holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -88,6 +99,9 @@ pub struct Play {
     pub at: u32,
     /// The id of its pattern.
     pub pattern: String,
+    /// The id of the track it is played on. None: on a voice of a chip, which chip and
+    /// voice say; with a track they are 0 and mean nothing, and it has no patch.
+    pub track: Option<String>,
     pub chip: u8,
     pub voice: u8,
     /// How many times in a row, at least 1.
@@ -98,6 +112,124 @@ pub struct Play {
     pub patch: Option<String>,
     /// Likewise the label. For people.
     pub label: Option<String>,
+}
+
+/// A note of a track: when, how long and which. How it sounds is its instrument's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackNote {
+    pub at: u32,
+    /// Calls until it is let go, at least 1.
+    pub length: u32,
+    /// MIDI note number.
+    pub note: u8,
+}
+
+/// How loud a chip or a track is among the others, and where between left and right:
+/// for what plays a song on two channels. Nothing a chip's registers hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// Hundredths of its own level, 0 to [LEVEL_MAX].
+    pub level: u8,
+    /// -[PAN_MAX] is all to the left, 0 the middle, [PAN_MAX] all to the right.
+    pub pan: i8,
+}
+
+impl Default for Place {
+    fn default() -> Place {
+        Place { level: 100, pan: 0 }
+    }
+}
+
+impl Place {
+    fn from_json(value: &Value) -> Result<Place, String> {
+        Ok(Place { level: bank::int_or(value, "level", 0, LEVEL_MAX as i64)?.unwrap_or(100) as u8, pan: bank::int_or(value, "pan", -(PAN_MAX as i64), PAN_MAX as i64)?.unwrap_or(0) as i8 })
+    }
+
+    fn fits(&self) -> bool {
+        self.level <= LEVEL_MAX && (-PAN_MAX..=PAN_MAX).contains(&self.pan)
+    }
+
+    /// The members that are not the default.
+    fn members(&self) -> Vec<(&'static str, Value)> {
+        let mut members = Vec::new();
+        if self.level != 100 {
+            members.push(("level", bank::n(self.level)));
+        }
+        if self.pan != 0 {
+            members.push(("pan", bank::n(self.pan)));
+        }
+        members
+    }
+}
+
+/// A part of the song that no chip of it plays: notes for an instrument that is named,
+/// with that instrument's own sound. This crate keeps a track and plays none: the
+/// reference player and the .sid writer are for the chips.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    /// What plays name it by.
+    pub id: String,
+    /// For people.
+    pub name: Option<String>,
+    /// What plays it, by the name its maker gave it.
+    pub instrument: String,
+    /// The sound, as that instrument has it: a JSON object this crate reads nothing of
+    /// and writes as it came.
+    pub sound: Value,
+    pub place: Place,
+    /// The notes it has outside any pattern, in order of [TrackNote::at]. Any number at
+    /// once. All of them are [SidSong::track_notes].
+    pub notes: Vec<TrackNote>,
+}
+
+impl Track {
+    /// A track, if no other has its id. A note of it that cannot be read is left out
+    /// and named in the remarks.
+    fn from_json(value: &Value, calls: u32, taken: &Places, remarks: &mut Remarks) -> Result<Track, String> {
+        if value.as_object().is_none() {
+            return Err("not an object".to_string());
+        }
+        let name = |key: &str| match value.get(key) {
+            None => Ok(None),
+            Some(Value::String(name)) => Ok(Some(name.clone())),
+            Some(other) => Err(format!("{key} {other} is not a string")),
+        };
+        let id = id_of(value)?;
+        if taken.get(&id).is_some() {
+            return Err(format!("another track has the id {}", json::quote(&id)));
+        }
+        let instrument = name("instrument")?.filter(|instrument| !instrument.is_empty()).ok_or("no instrument")?;
+        let sound = value.get("sound").filter(|sound| sound.as_object().is_some()).ok_or("no sound, or one that is not an object")?.clone();
+        let place = Place::from_json(value)?;
+        let mut notes = Vec::new();
+        for (at, note) in list(value, "notes")?.iter().enumerate() {
+            let read = || -> Result<TrackNote, String> {
+                if note.as_object().is_none() {
+                    return Err("not an object".to_string());
+                }
+                Ok(TrackNote { at: bank::int(note, "at", 0, calls as i64 - 1)? as u32, length: bank::int(note, "length", 1, CALLS_MAX as i64)? as u32, note: bank::int(note, "note", 0, 127)? as u8 })
+            };
+            match read() {
+                Ok(note) => notes.push(note),
+                Err(e) => remarks.push(format!("track {}: note {} is left out: {e}", json::quote(&id), at + 1)),
+            }
+        }
+        in_order(&mut notes, |note| note.at);
+        // The name is for people: one that is none is no reason to lose the track.
+        let name = name("name").unwrap_or_else(|e| {
+            remarks.push(format!("track {}: its name is ignored: {e}", json::quote(&id)));
+            None
+        });
+        Ok(Track { id, name, instrument, sound, place, notes })
+    }
+}
+
+/// How long a beat is from a call on. For people.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tempo {
+    pub at: u32,
+    /// Cycles of the song's clock a beat, within [BEAT_CYCLES].
+    pub cycles: u32,
 }
 
 /// A chip's filter from a call on, where the song has it.
@@ -160,7 +292,7 @@ fn lines(moves: &[FilterMove]) -> Vec<FilterMove> {
             }
         }
     }
-    out.sort_by_key(|one| one.at);
+    in_order(&mut out, |one| one.at);
     out
 }
 
@@ -203,11 +335,87 @@ pub struct SidSong {
     pub plays: Vec<Play>,
     pub filter: Vec<FilterMove>,
     pub volume: Vec<VolumeMove>,
+    /// The parts that an instrument plays and no chip.
+    pub tracks: Vec<Track>,
+    /// Each chip among the others, the first chip first. Empty where nothing is said,
+    /// else one for each chip.
+    pub mix: Vec<Place>,
+    /// Where the beats are when a beat is no whole number of calls, or changes length:
+    /// in order of [Tempo::at]. For people.
+    pub tempo: Vec<Tempo>,
     /// What the reader left out or changed, for a person to read. Not written.
     pub remarks: Vec<String>,
 }
 
-fn text(value: &Value, key: &str, remarks: &mut Vec<String>) -> Option<String> {
+impl Default for SidSong {
+    /// One call of nothing on one PAL chip, with an empty bank. For a song built in
+    /// code: name what it has and take the rest from here, so that a member added to
+    /// the format later is no change to the code.
+    fn default() -> SidSong {
+        SidSong {
+            clock: Clock::Pal,
+            rate: None,
+            chips: 1,
+            calls: 1,
+            loop_at: None,
+            models: Vec::new(),
+            beat: None,
+            notice: None,
+            title: None,
+            author: None,
+            released: None,
+            tool: None,
+            bank: Bank::default(),
+            notes: Vec::new(),
+            patterns: Vec::new(),
+            plays: Vec::new(),
+            filter: Vec::new(),
+            volume: Vec::new(),
+            tracks: Vec::new(),
+            mix: Vec::new(),
+            tempo: Vec::new(),
+            remarks: Vec::new(),
+        }
+    }
+}
+
+/// What a reader has to say: the first [REMARKS_MAX] of it, and how many more there
+/// were. 70000 notes that could not be read in a track with an id of 64 kB were 4.5 GB
+/// of remarks from a file of 200 kB (2026-12-29).
+struct Remarks {
+    said: Vec<String>,
+    more: usize,
+}
+
+impl Remarks {
+    fn push(&mut self, remark: String) {
+        match self.said.len() < REMARKS_MAX {
+            true => self.said.push(remark),
+            false => self.more += 1,
+        }
+    }
+
+    fn done(mut self) -> Vec<String> {
+        if self.more > 0 {
+            self.said.push(format!("and {} more that are not listed", self.more));
+        }
+        self.said
+    }
+}
+
+/// The id of a pattern or of a track: a name of 1 to [ID_MAX] characters.
+fn id_of(value: &Value) -> Result<String, String> {
+    match value.get("id") {
+        Some(Value::String(id)) if id.is_empty() => Err("no id".to_string()),
+        Some(Value::String(id)) if id.chars().nth(ID_MAX).is_some() => Err(format!("its id is longer than {ID_MAX} characters")),
+        Some(Value::String(id)) => Ok(id.clone()),
+        Some(Value::Array(_) | Value::Object(_)) => Err("its id is not a name".to_string()),
+        Some(other) => Err(format!("id {other} is not a name")),
+        None => Err("no id".to_string()),
+    }
+}
+
+fn text(value: &Value, key: &str, remarks: &mut Remarks) -> Option<String> {
     match value.get(key) {
         None => None,
         Some(Value::String(text)) => Some(text.clone()),
@@ -216,6 +424,46 @@ fn text(value: &Value, key: &str, remarks: &mut Vec<String>) -> Option<String> {
             None
         }
     }
+}
+
+/// Whether the arrays and objects of a value nest no deeper than so many levels, the
+/// value itself being the first if it is one.
+fn shallow(value: &Value, levels: usize) -> bool {
+    match value {
+        Value::Array(items) => levels > 0 && items.iter().all(|item| shallow(item, levels - 1)),
+        Value::Object(members) => levels > 0 && members.iter().all(|(_, member)| shallow(member, levels - 1)),
+        _ => true,
+    }
+}
+
+/// A list put in the order of a time, what shares a time staying in the order it had.
+/// Every list of a song is ordered here, by the one sort below: a sort of its own for
+/// each kind of thing costs the site's wasm some 5 kB apiece.
+fn in_order<T>(items: &mut [T], at: impl Fn(&T) -> u32) {
+    if items.windows(2).all(|pair| at(&pair[0]) <= at(&pair[1])) {
+        return;
+    }
+    let mut order: Vec<(u32, usize)> = items.iter().enumerate().map(|(place, item)| (at(item), place)).collect();
+    sort_pairs(&mut order);
+    // What belongs at k is at order[k].1. Each round of places that hand on to one
+    // another is gone through once, swapping, and marked done by naming itself: no
+    // second list of the things, which for a million notes was the size of the first.
+    for start in 0..order.len() {
+        let mut k = start;
+        loop {
+            let from = std::mem::replace(&mut order[k].1, k);
+            if from == start {
+                break;
+            }
+            items.swap(k, from);
+            k = from;
+        }
+    }
+}
+
+#[inline(never)]
+fn sort_pairs(order: &mut [(u32, usize)]) {
+    order.sort_unstable();
 }
 
 fn list<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], String> {
@@ -228,14 +476,14 @@ fn list<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], String> {
 impl Note {
     /// A note of the song, or with `within` the length of a pattern, a note of that
     /// pattern: its time is then below that, and it has no chip and no voice.
-    fn from_json(value: &Value, chips: u8, calls: u32, bank: &Bank, within: Option<u32>) -> Result<Note, String> {
+    fn from_json(value: &Value, chips: u8, calls: u32, patches: &Places, within: Option<u32>) -> Result<Note, String> {
         if value.as_object().is_none() {
             return Err("not an object".to_string());
         }
         let at = bank::int(value, "at", 0, within.unwrap_or(calls) as i64 - 1)? as u32;
         let patch = match value.get("patch") {
             None => None,
-            Some(Value::String(id)) if bank.find(id).is_some() => Some(id.clone()),
+            Some(Value::String(id)) if patches.get(id).is_some() => Some(id.clone()),
             Some(other) => return Err(format!("patch {other} is not the id of a patch of the bank")),
         };
         let tie = match value.get("tie") {
@@ -291,23 +539,19 @@ impl Note {
 impl Pattern {
     /// A pattern, if no other has its id. A note of it that cannot be read is left out
     /// and named in the remarks.
-    fn from_json(value: &Value, chips: u8, calls: u32, bank: &Bank, taken: &[Pattern], remarks: &mut Vec<String>) -> Result<Pattern, String> {
+    fn from_json(value: &Value, chips: u8, calls: u32, patches: &Places, taken: &Places, remarks: &mut Remarks) -> Result<Pattern, String> {
         if value.as_object().is_none() {
             return Err("not an object".to_string());
         }
-        let id = match value.get("id") {
-            Some(Value::String(id)) if !id.is_empty() => id.clone(),
-            Some(other) => return Err(format!("id {other} is not a name")),
-            None => return Err("no id".to_string()),
-        };
-        if taken.iter().any(|other| other.id == id) {
+        let id = id_of(value)?;
+        if taken.get(&id).is_some() {
             return Err(format!("another pattern has the id {}", json::quote(&id)));
         }
         let length = bank::int(value, "length", 1, CALLS_MAX as i64)? as u32;
         let (mut notes, mut placed) = (Vec::new(), false);
         for (place, note) in value.get("notes").and_then(Value::as_array).ok_or("no list of notes")?.iter().enumerate() {
             placed |= note.get("voice").is_some() || note.get("chip").is_some();
-            match Note::from_json(note, chips, calls, bank, Some(length)) {
+            match Note::from_json(note, chips, calls, patches, Some(length)) {
                 Ok(note) => notes.push(note),
                 Err(e) => remarks.push(format!("pattern {}: note {} is left out: {e}", json::quote(&id), place + 1)),
             }
@@ -315,7 +559,7 @@ impl Pattern {
         if placed {
             remarks.push(format!("pattern {}: the voice and the chip of its notes are ignored, its plays say them", json::quote(&id)));
         }
-        notes.sort_by_key(|note| note.at);
+        in_order(&mut notes, |note| note.at);
         Ok(Pattern { id, length, notes })
     }
 }
@@ -332,11 +576,16 @@ impl Play {
             Some(Value::String(name)) => Ok(Some(name.clone())),
             Some(other) => Err(format!("{key} {other} is not a string")),
         };
+        let track = name("track")?;
+        if track.is_some() && ["voice", "chip", "patch"].iter().any(|key| value.get(key).is_some()) {
+            return Err("it names a track, and a voice, a chip or a patch with it".to_string());
+        }
         Ok(Play {
             at: bank::int(value, "at", 0, CALLS_MAX as i64 - 1)? as u32,
             pattern: name("pattern")?.ok_or("no pattern")?,
             chip: bank::int_or(value, "chip", 0, 2)?.unwrap_or(0) as u8,
-            voice: bank::int(value, "voice", 0, 2)? as u8,
+            voice: if track.is_some() { 0 } else { bank::int(value, "voice", 0, 2)? as u8 },
+            track,
             times: bank::int_or(value, "times", 1, TIMES_MAX as i64)?.unwrap_or(1) as u32,
             transpose: bank::int_or(value, "transpose", -(TRANSPOSE_MAX as i64), TRANSPOSE_MAX as i64)?.unwrap_or(0) as i16,
             patch: name("patch")?,
@@ -346,10 +595,15 @@ impl Play {
 
     fn to_json(&self) -> Value {
         let mut members = vec![("at", bank::n(self.at)), ("pattern", Value::from(self.pattern.as_str()))];
-        if self.chip != 0 {
-            members.push(("chip", bank::n(self.chip)));
+        match self.track.as_deref() {
+            Some(track) => members.push(("track", Value::from(track))),
+            None => {
+                if self.chip != 0 {
+                    members.push(("chip", bank::n(self.chip)));
+                }
+                members.push(("voice", bank::n(self.voice)));
+            }
         }
-        members.push(("voice", bank::n(self.voice)));
         if self.times != 1 {
             members.push(("times", bank::n(self.times)));
         }
@@ -362,6 +616,11 @@ impl Play {
     }
 }
 
+/// The lowest and the highest pitch of a pattern's notes. None where none has a pitch.
+fn span(pattern: &Pattern) -> Option<(u8, u8)> {
+    pattern.notes.iter().filter_map(|note| note.note).fold(None, |span, note| Some(span.map_or((note, note), |(low, high): (u8, u8)| (low.min(note), high.max(note)))))
+}
+
 impl SidSong {
     /// The pattern with an id.
     pub fn pattern(&self, id: &str) -> Option<&Pattern> {
@@ -370,31 +629,61 @@ impl SidSong {
 
     /// A play's pattern, or why the play is none of this song's: a number out of its
     /// range, a pattern or a patch the song has not, a note moved out of the scale.
-    fn play_fits(&self, play: &Play) -> Result<&Pattern, String> {
-        let pattern = self.pattern(&play.pattern).ok_or(format!("pattern {} is not the id of a pattern of the song", json::quote(&play.pattern)))?;
+    ///
+    /// `spans` has the lowest and the highest pitch of each pattern ([span]), found once.
+    /// Going through the pattern's notes for each play is the plays times the notes: 55000
+    /// plays of a pattern of 90000 notes, a file of 3.6 MB, took 3.6 s (2026-12-29).
+    fn play_fits(&self, play: &Play, patterns: &Places, tracks: &Places, patches: &Places, spans: &[Option<(u8, u8)>]) -> Result<&Pattern, String> {
+        let place = patterns.get(&play.pattern).filter(|&place| place < self.patterns.len()).ok_or(format!("pattern {} is not the id of a pattern of the song", json::quote(&play.pattern)))?;
+        let pattern = &self.patterns[place];
         if play.at >= self.calls || play.chip >= self.chips || play.voice > 2 || !(1..=TIMES_MAX).contains(&play.times) || !(-TRANSPOSE_MAX..=TRANSPOSE_MAX).contains(&play.transpose) {
             return Err(format!("a number is out of its range: {play:?}"));
         }
-        if let Some(id) = play.patch.as_deref().filter(|id| self.bank.find(id).is_none()) {
+        if let Some(id) = play.patch.as_deref().filter(|id| patches.get(id).is_none()) {
             return Err(format!("patch {} is not the id of a patch of the bank", json::quote(id)));
         }
-        if let Some(note) = pattern.notes.iter().filter_map(|note| note.note).find(|&note| !(0..=127).contains(&(note as i16 + play.transpose))) {
+        if let Some(id) = play.track.as_deref() {
+            if tracks.get(id).is_none() {
+                return Err(format!("track {} is not the id of a track of the song", json::quote(id)));
+            }
+            if play.chip != 0 || play.voice != 0 || play.patch.is_some() {
+                return Err(format!("it names a track, and a voice, a chip or a patch with it: {play:?}"));
+            }
+        }
+        let ends = spans.get(place).copied().flatten().map_or([None, None], |(low, high)| [Some(low), Some(high)]);
+        if let Some(note) = ends.into_iter().flatten().find(|&note| !(0..=127).contains(&(note as i16 + play.transpose))) {
             return Err(format!("moved by {} its note {note} is outside 0 to 127", play.transpose));
         }
         Ok(pattern)
+    }
+
+    /// The lowest and the highest pitch of each pattern, for [SidSong::play_fits].
+    fn spans(&self) -> Vec<Option<(u8, u8)>> {
+        self.patterns.iter().map(span).collect()
     }
 
     /// The notes a play counts as, against [PLAYED_MAX]: its pattern's, for each repeat
     /// that starts before the song ends. As many as a usize holds where they are more:
     /// 65535 repeats of a long pattern are past 32 bits, which is all a browser has.
     pub fn play_notes(&self, play: &Play) -> usize {
-        match self.pattern(&play.pattern) {
-            Some(pattern) if pattern.length > 0 && play.at < self.calls => {
-                let repeats = (self.calls - play.at).div_ceil(pattern.length).min(play.times) as u64;
-                usize::try_from(repeats.saturating_mul(pattern.notes.len() as u64)).unwrap_or(usize::MAX)
-            }
-            _ => 0,
+        self.pattern(&play.pattern).map_or(0, |pattern| self.counted(pattern, play))
+    }
+
+    /// [SidSong::play_notes] of a play whose pattern is at hand.
+    fn counted(&self, pattern: &Pattern, play: &Play) -> usize {
+        if pattern.length == 0 || play.at >= self.calls {
+            return 0;
         }
+        let repeats = (self.calls - play.at).div_ceil(pattern.length).min(play.times) as u64;
+        usize::try_from(repeats.saturating_mul(pattern.notes.len() as u64)).unwrap_or(usize::MAX)
+    }
+
+    fn pattern_places(&self) -> Places {
+        Places::of(self.patterns.iter().map(|one| one.id.as_str()))
+    }
+
+    fn track_places(&self) -> Places {
+        Places::of(self.tracks.iter().map(|one| one.id.as_str()))
     }
 
     /// Every note of the song as it is played: its own, and after them what each play
@@ -403,42 +692,134 @@ impl SidSong {
     /// repeat, on its chip and voice, moved by its transposition, with its patch and
     /// label where a note has none; a note at or past the song's end is not written.
     pub fn all_notes(&self) -> Cow<'_, [Note]> {
-        if self.plays.is_empty() {
+        self.notes_out(true)
+    }
+
+    /// [SidSong::all_notes] for a player, which reads no label: a note that a play
+    /// writes out has none here. A label has no length of its own to keep to, and one
+    /// of 8000 characters on a note played 65535 times was 512 MB for a file of 8 kB
+    /// (2026-12-29).
+    pub(crate) fn played_notes(&self) -> Cow<'_, [Note]> {
+        self.notes_out(false)
+    }
+
+    fn notes_out(&self, labels: bool) -> Cow<'_, [Note]> {
+        if self.plays.iter().all(|play| play.track.is_some()) {
             return Cow::Borrowed(&self.notes);
         }
         let mut all = self.notes.clone();
-        for play in &self.plays {
-            let Some(pattern) = self.pattern(&play.pattern).filter(|one| one.length > 0) else { continue };
-            for time in 0..play.times as u64 {
-                let start = play.at as u64 + time * pattern.length as u64;
-                if start >= self.calls as u64 {
-                    break;
-                }
-                for note in pattern.notes.iter().filter(|note| start + (note.at as u64) < self.calls as u64) {
-                    let moved = note.note.map(|at| at as i16 + play.transpose);
-                    if moved.is_some_and(|at| !(0..=127).contains(&at)) {
-                        continue;
-                    }
-                    all.push(Note {
-                        at: (start + note.at as u64) as u32,
-                        chip: play.chip,
-                        voice: play.voice,
-                        note: moved.map(|at| at as u8),
-                        patch: note.patch.clone().or_else(|| play.patch.clone()),
-                        label: note.label.clone().or_else(|| play.label.clone()),
-                        ..note.clone()
-                    });
-                }
-            }
+        let patterns = self.pattern_places();
+        for play in self.plays.iter().filter(|play| play.track.is_none()) {
+            let Some(pattern) = patterns.get(&play.pattern).map(|place| &self.patterns[place]) else { continue };
+            all.extend(self.placed(pattern, play).map(|(at, note, moved)| Note {
+                at,
+                chip: play.chip,
+                voice: play.voice,
+                note: moved,
+                patch: note.patch.clone().or_else(|| play.patch.clone()),
+                label: if labels { note.label.clone().or_else(|| play.label.clone()) } else { None },
+                length: note.length,
+                cents: note.cents,
+                tie: note.tie,
+                chord: note.chord,
+                slide: note.slide,
+            }));
         }
-        all.sort_by_key(|note| note.at);
+        in_order(&mut all, |note| note.at);
         Cow::Owned(all)
     }
 
-    /// The same song with no patterns: every play written out as notes. It plays the
-    /// same registers in every call.
+    /// What a play puts into the song, in the order it is written out: for each repeat
+    /// that starts before the song ends, each note of the pattern that starts before
+    /// it too, as the call it is in, the pattern's note, and its pitch moved by the
+    /// play's transposition. A note moved outside 0 to 127 is not put.
+    fn placed<'a>(&'a self, pattern: &'a Pattern, play: &'a Play) -> impl Iterator<Item = (u32, &'a Note, Option<u8>)> + 'a {
+        let calls = self.calls as u64;
+        // A pattern without notes is not gone through repeat by repeat: it counts as no
+        // notes against [PLAYED_MAX], so nothing bounds how often it is played.
+        Some(pattern).filter(|one| one.length > 0 && !one.notes.is_empty()).into_iter().flat_map(move |pattern| {
+            (0..play.times as u64).map(move |time| play.at as u64 + time * pattern.length as u64).take_while(move |&start| start < calls).flat_map(move |start| {
+                pattern.notes.iter().filter_map(move |note| {
+                    let at = start + note.at as u64;
+                    let moved = note.note.map(|pitch| pitch as i16 + play.transpose);
+                    (at < calls && moved.is_none_or(|pitch| (0..=127).contains(&pitch))).then(|| (at as u32, note, moved.map(|pitch| pitch as u8)))
+                })
+            })
+        })
+    }
+
+    /// The track with an id.
+    pub fn track(&self, id: &str) -> Option<&Track> {
+        self.tracks.iter().find(|one| one.id == id)
+    }
+
+    /// Every note of every track, a list for each in the order of [SidSong::tracks]: a
+    /// track's own notes, and after them what each play on it writes out, the plays in
+    /// their order, all in order of [TrackNote::at] with those of one call left in that
+    /// order. A play writes the notes of its pattern that have a pitch, moved by its
+    /// transposition, with the pattern's length; what else a pattern's note says is for
+    /// a chip's voice and means nothing here.
+    pub fn tracks_notes(&self) -> Vec<Vec<TrackNote>> {
+        let (patterns, tracks) = (self.pattern_places(), self.track_places());
+        let mut all: Vec<Vec<TrackNote>> = self.tracks.iter().map(|track| track.notes.clone()).collect();
+        for play in &self.plays {
+            let Some(track) = play.track.as_deref().and_then(|id| tracks.get(id)) else { continue };
+            let Some(pattern) = patterns.get(&play.pattern).map(|place| &self.patterns[place]) else { continue };
+            all[track].extend(self.placed(pattern, play).filter_map(|(at, note, moved)| moved.map(|pitch| TrackNote { at, length: note.length, note: pitch })));
+        }
+        for notes in &mut all {
+            in_order(notes, |note| note.at);
+        }
+        all
+    }
+
+    /// The notes of one track, as [SidSong::tracks_notes] has them; none for an id no
+    /// track has. For all the tracks of a song ask that: this goes through every play.
+    pub fn track_notes(&self, id: &str) -> Vec<TrackNote> {
+        let Some(track) = self.track(id) else { return Vec::new() };
+        let patterns = self.pattern_places();
+        let mut all = track.notes.clone();
+        for play in self.plays.iter().filter(|play| play.track.as_deref() == Some(id)) {
+            let Some(pattern) = patterns.get(&play.pattern).map(|place| &self.patterns[place]) else { continue };
+            all.extend(self.placed(pattern, play).filter_map(|(at, note, moved)| moved.map(|pitch| TrackNote { at, length: note.length, note: pitch })));
+        }
+        in_order(&mut all, |note| note.at);
+        all
+    }
+
+    /// The ids of the tracks that have a note: what a player of the chips alone leaves
+    /// out of the song.
+    pub fn tracks_with_notes(&self) -> Vec<&str> {
+        let (patterns, tracks) = (self.pattern_places(), self.track_places());
+        let mut has: Vec<bool> = self.tracks.iter().map(|track| !track.notes.is_empty()).collect();
+        for play in &self.plays {
+            let Some(track) = play.track.as_deref().and_then(|id| tracks.get(id)) else { continue };
+            let Some(pattern) = patterns.get(&play.pattern).map(|place| &self.patterns[place]) else { continue };
+            has[track] = has[track] || self.placed(pattern, play).any(|(_, _, moved)| moved.is_some());
+        }
+        self.tracks.iter().zip(has).filter(|(_, has)| *has).map(|(track, _)| track.id.as_str()).collect()
+    }
+
+    /// The track a play names that the song has not, if there is such a play: only in a
+    /// song built in code, since a reader keeps none.
+    pub fn stray_track(&self) -> Option<&str> {
+        let tracks = self.track_places();
+        self.plays.iter().filter_map(|play| play.track.as_deref()).find(|id| tracks.get(id).is_none())
+    }
+
+    /// The song's chips alone: without its tracks and the plays on them. Whoever plays
+    /// or writes this for the song says what [SidSong::tracks_with_notes] named.
+    pub fn without_tracks(mut self) -> SidSong {
+        self.tracks.clear();
+        self.plays.retain(|play| play.track.is_none());
+        self
+    }
+
+    /// The same song with no patterns: every play written out as notes, of the chips'
+    /// voices and of the tracks. It plays the same registers in every call.
     pub fn written_out(&self) -> SidSong {
-        SidSong { notes: self.all_notes().into_owned(), patterns: Vec::new(), plays: Vec::new(), ..self.clone() }
+        let tracks = self.tracks.iter().zip(self.tracks_notes()).map(|(track, notes)| Track { notes, ..track.clone() }).collect();
+        SidSong { notes: self.all_notes().into_owned(), patterns: Vec::new(), plays: Vec::new(), tracks, ..self.clone() }
     }
 
     /// Cycles of the clock between two calls.
@@ -470,8 +851,15 @@ impl SidSong {
         let rate = bank::int_or(value, "rate", bank::RATE.0, bank::RATE.1)?.map(|rate| rate as u32);
         let chips = bank::int_or(value, "chips", 1, 3)?.unwrap_or(1) as u8;
         let calls = bank::int(value, "calls", 1, CALLS_MAX as i64)? as u32;
-        let bank = Bank::from_json(value.get("bank").ok_or("no bank")?).map_err(|e| format!("bank: {e}"))?;
-        let mut remarks: Vec<String> = bank.remarks.iter().map(|remark| format!("bank: {remark}")).collect();
+        // A song whose notes name no patch needs no bank: one of tracks alone.
+        let bank = match value.get("bank") {
+            None => Bank::default(),
+            Some(bank) => Bank::from_json(bank).map_err(|e| format!("bank: {e}"))?,
+        };
+        let mut remarks = Remarks { said: Vec::new(), more: 0 };
+        for remark in &bank.remarks {
+            remarks.push(format!("bank: {remark}"));
+        }
         let beat = match bank::int_or(value, "beat", 1, 65_535) {
             Ok(beat) => beat.map(|beat| beat as u32),
             Err(e) => {
@@ -520,33 +908,78 @@ impl SidSong {
             plays: Vec::new(),
             filter: Vec::new(),
             volume: Vec::new(),
+            tracks: Vec::new(),
+            mix: Vec::new(),
+            tempo: Vec::new(),
             remarks: Vec::new(),
         };
+        // For what plays on two channels and for people: what cannot be read is ignored.
+        if let Some(mix) = value.get("mix") {
+            match mix.as_array().filter(|mix| mix.len() == chips as usize).and_then(|mix| mix.iter().map(|one| one.as_object().and_then(|_| Place::from_json(one).ok())).collect::<Option<Vec<Place>>>()) {
+                Some(mix) => song.mix = mix,
+                None => remarks.push(format!("mix is ignored: {mix} is not a level and a pan for each of {chips} chips")),
+            }
+        }
+        match value.get("tempo") {
+            None => {}
+            Some(Value::Array(changes)) => {
+                for (place, one) in changes.iter().enumerate() {
+                    let read = || -> Result<Tempo, String> {
+                        if one.as_object().is_none() {
+                            return Err("not an object".to_string());
+                        }
+                        Ok(Tempo { at: bank::int(one, "at", 0, calls as i64 - 1)? as u32, cycles: bank::int(one, "cycles", BEAT_CYCLES.0, BEAT_CYCLES.1)? as u32 })
+                    };
+                    match read() {
+                        Ok(one) => song.tempo.push(one),
+                        Err(e) => remarks.push(format!("tempo change {} is left out: {e}", place + 1)),
+                    }
+                }
+                in_order(&mut song.tempo, |one| one.at);
+            }
+            Some(other) => remarks.push(format!("tempo is ignored: {other} is not a list")),
+        }
+        let mut tracks = Places::of([].into_iter());
+        for (place, one) in list(value, "tracks")?.iter().enumerate() {
+            match Track::from_json(one, calls, &tracks, &mut remarks) {
+                Ok(one) => {
+                    tracks.add(&one.id, song.tracks.len());
+                    song.tracks.push(one);
+                }
+                Err(e) => remarks.push(format!("track {} is left out: {e}", place + 1)),
+            }
+        }
+        let patches_of = song.bank.places();
         for (place, note) in value.get("notes").and_then(Value::as_array).ok_or("no list of notes")?.iter().enumerate() {
-            match Note::from_json(note, chips, calls, &song.bank, None) {
+            match Note::from_json(note, chips, calls, &patches_of, None) {
                 Ok(note) => song.notes.push(note),
                 Err(e) => remarks.push(format!("note {} is left out: {e}", place + 1)),
             }
         }
+        let (mut patterns, mut spans) = (Places::of([].into_iter()), Vec::new());
         for (place, one) in list(value, "patterns")?.iter().enumerate() {
-            match Pattern::from_json(one, chips, calls, &song.bank, &song.patterns, &mut remarks) {
-                Ok(one) => song.patterns.push(one),
+            match Pattern::from_json(one, chips, calls, &patches_of, &patterns, &mut remarks) {
+                Ok(one) => {
+                    patterns.add(&one.id, song.patterns.len());
+                    spans.push(span(&one));
+                    song.patterns.push(one);
+                }
                 Err(e) => remarks.push(format!("pattern {} is left out: {e}", place + 1)),
             }
         }
         let mut written = 0;
         for (place, one) in list(value, "plays")?.iter().enumerate() {
-            let read = || -> Result<Play, String> {
+            let read = || -> Result<(Play, usize), String> {
                 let play = Play::from_json(one)?;
-                song.play_fits(&play)?;
-                match song.play_notes(&play) {
-                    notes if notes > PLAYED_MAX - written => Err(format!("with it the plays write out more than {PLAYED_MAX} notes")),
-                    _ => Ok(play),
+                let notes = song.counted(song.play_fits(&play, &patterns, &tracks, &patches_of, &spans)?, &play);
+                match notes > PLAYED_MAX - written {
+                    true => Err(format!("with it the plays write out more than {PLAYED_MAX} notes")),
+                    false => Ok((play, notes)),
                 }
             };
             match read() {
-                Ok(play) => {
-                    written += song.play_notes(&play);
+                Ok((play, notes)) => {
+                    written += notes;
                     song.plays.push(play);
                 }
                 Err(e) => remarks.push(format!("play {} is left out: {e}", place + 1)),
@@ -582,11 +1015,11 @@ impl SidSong {
             }
         }
         // In order of time, whatever the file's order; what shares a call keeps the file's.
-        song.notes.sort_by_key(|note| note.at);
-        song.plays.sort_by_key(|play| play.at);
-        song.filter.sort_by_key(|one| one.at);
-        song.volume.sort_by_key(|one| one.at);
-        song.remarks = remarks;
+        in_order(&mut song.notes, |note| note.at);
+        in_order(&mut song.plays, |play| play.at);
+        in_order(&mut song.filter, |one| one.at);
+        in_order(&mut song.volume, |one| one.at);
+        song.remarks = remarks.done();
         Ok(song)
     }
 
@@ -612,22 +1045,41 @@ impl SidSong {
         }
         key("loop", self.loop_at.map(bank::n));
         key("models", Some(&self.models).filter(|models| !models.is_empty()).map(|models| Value::Array(models.iter().map(|&model| Value::from(if model == Model::Mos6581 { "6581" } else { "8580" })).collect())));
+        if self.beat.is_some_and(|beat| !(1..=65_535).contains(&beat)) {
+            return Err(format!("a beat of {:?} calls, and it is 1 to 65535", self.beat));
+        }
         key("beat", self.beat.map(bank::n));
+        if self.tempo.iter().enumerate().any(|(place, one)| one.at >= calls || !(BEAT_CYCLES.0..=BEAT_CYCLES.1).contains(&(one.cycles as i64)) || (place > 0 && self.tempo[place - 1].at > one.at)) {
+            return Err(format!("a tempo change is out of range or out of order: {:?}", self.tempo));
+        }
+        key("tempo", Some(&self.tempo).filter(|tempo| !tempo.is_empty()).map(|tempo| Value::Array(tempo.iter().map(|one| bank::object(vec![("at", bank::n(one.at)), ("cycles", bank::n(one.cycles))])).collect())));
+        if !(self.mix.is_empty() || self.mix.len() == self.chips as usize) || self.mix.iter().any(|one| !one.fits()) {
+            return Err(format!("a mix of {} places for {} chips, or one out of range: {:?}", self.mix.len(), self.chips, self.mix));
+        }
+        key("mix", Some(&self.mix).filter(|mix| !mix.is_empty()).map(|mix| Value::Array(mix.iter().map(|one| bank::object(one.members())).collect())));
         for (name, text) in [("notice", &self.notice), ("title", &self.title), ("author", &self.author), ("released", &self.released), ("tool", &self.tool)] {
             key(name, text.as_deref().map(Value::from));
         }
-        let bank = self.bank.to_json().map_err(|e| format!("bank: {e}"))?;
-        lines.push(format!("  \"bank\": {}", bank.trim_end().replace('\n', "\n  ")));
+        // A bank has a patch or is not written. One without that says something (a
+        // clock, a notice) would lose it, and is refused.
+        if self.bank.patches.is_empty() && self.bank != Bank::default() {
+            return Err("bank: no patches, and it cannot be written without one".to_string());
+        }
+        if !self.bank.patches.is_empty() {
+            let bank = self.bank.to_json().map_err(|e| format!("bank: {e}"))?;
+            lines.push(format!("  \"bank\": {}", bank.trim_end().replace('\n', "\n  ")));
+        }
+        let (pattern_places, track_places, patch_places, spans) = (self.pattern_places(), self.track_places(), self.bank.places(), self.spans());
         if !self.patterns.is_empty() {
             let mut patterns = Vec::new();
             for (place, one) in self.patterns.iter().enumerate() {
-                if one.id.is_empty() || self.patterns[..place].iter().any(|other| other.id == one.id) || !(1..=CALLS_MAX).contains(&one.length) {
-                    return Err(format!("pattern {} has no id of its own, or a length out of range: {} of {} calls", place + 1, json::quote(&one.id), one.length));
+                if one.id.is_empty() || one.id.chars().nth(ID_MAX).is_some() || pattern_places.get(&one.id) != Some(place) || !(1..=CALLS_MAX).contains(&one.length) {
+                    return Err(format!("pattern {} has no id of its own, or a length out of range: {} calls", place + 1, one.length));
                 }
                 let mut notes = Vec::new();
                 for (at, note) in one.notes.iter().enumerate() {
                     let fits = note.at < one.length && (1..=CALLS_MAX).contains(&note.length) && note.note.is_none_or(|n| n <= 127) && (-100..=100).contains(&note.cents) && note.slide <= SLIDE_MAX;
-                    if !fits || (at > 0 && one.notes[at - 1].at > note.at) || note.patch.as_deref().is_some_and(|id| self.bank.find(id).is_none()) {
+                    if !fits || (at > 0 && one.notes[at - 1].at > note.at) || note.patch.as_deref().is_some_and(|id| patch_places.get(id).is_none()) {
                         return Err(format!("pattern {}: note {} has a number out of its range, starts before the one ahead of it or names a patch the bank has not: {note:?}", json::quote(&one.id), at + 1));
                     }
                     notes.push(format!("      {}", note.to_json(true)));
@@ -645,7 +1097,7 @@ impl SidSong {
             if place > 0 && self.notes[place - 1].at > note.at {
                 return Err(format!("note {} starts before the one ahead of it", place + 1));
             }
-            if note.patch.as_deref().is_some_and(|id| self.bank.find(id).is_none()) {
+            if note.patch.as_deref().is_some_and(|id| patch_places.get(id).is_none()) {
                 return Err(format!("note {} names a patch the bank has not", place + 1));
             }
             notes.push(format!("    {}", note.to_json(false)));
@@ -654,8 +1106,8 @@ impl SidSong {
         if !self.plays.is_empty() {
             let (mut plays, mut written) = (Vec::new(), 0usize);
             for (place, play) in self.plays.iter().enumerate() {
-                self.play_fits(play).map_err(|e| format!("play {}: {e}", place + 1))?;
-                written = written.saturating_add(self.play_notes(play));
+                let pattern = self.play_fits(play, &pattern_places, &track_places, &patch_places, &spans).map_err(|e| format!("play {}: {e}", place + 1))?;
+                written = written.saturating_add(self.counted(pattern, play));
                 if written > PLAYED_MAX || (place > 0 && self.plays[place - 1].at > play.at) {
                     return Err(format!("play {} starts before the one ahead of it, or with it the plays write out more than {PLAYED_MAX} notes", place + 1));
                 }
@@ -697,6 +1149,35 @@ impl SidSong {
             }
             lines.push(format!("  \"volume\": [\n{}\n  ]", moves.join(",\n")));
         }
+        if !self.tracks.is_empty() {
+            let mut tracks = Vec::new();
+            for (place, one) in self.tracks.iter().enumerate() {
+                if one.id.is_empty() || one.id.chars().nth(ID_MAX).is_some() || track_places.get(&one.id) != Some(place) || one.instrument.is_empty() || one.sound.as_object().is_none() || !one.place.fits() {
+                    return Err(format!("track {} has no id of its own, no instrument, a sound that is not an object, or a level or a pan out of range", place + 1));
+                }
+                // The sound sits three deep in the file, and a reader reads no deeper
+                // than [json::MAX_DEPTH].
+                if !shallow(&one.sound, json::MAX_DEPTH - 3) {
+                    return Err(format!("track {}: its sound is nested deeper than a file can be", place + 1));
+                }
+                let mut members = vec![("id", Value::from(one.id.as_str()))];
+                members.extend(one.name.as_deref().map(|name| ("name", Value::from(name))));
+                members.push(("instrument", Value::from(one.instrument.as_str())));
+                members.extend(one.place.members());
+                members.push(("sound", one.sound.clone()));
+                let mut notes = Vec::new();
+                for (at, note) in one.notes.iter().enumerate() {
+                    if note.at >= calls || !(1..=CALLS_MAX).contains(&note.length) || note.note > 127 || (at > 0 && one.notes[at - 1].at > note.at) {
+                        return Err(format!("track {}: note {} has a number out of its range or starts before the one ahead of it: {note:?}", json::quote(&one.id), at + 1));
+                    }
+                    notes.push(format!("      {}", bank::object(vec![("at", bank::n(note.at)), ("length", bank::n(note.length)), ("note", bank::n(note.note))])));
+                }
+                let head = bank::object(members).to_string();
+                let notes = if notes.is_empty() { "[]".to_string() } else { format!("[\n{}\n    ]", notes.join(",\n")) };
+                tracks.push(format!("    {}, \"notes\": {notes}}}", head.strip_suffix('}').ok_or("a track is an object")?));
+            }
+            lines.push(format!("  \"tracks\": [\n{}\n  ]", tracks.join(",\n")));
+        }
         Ok(format!("{{\n{}\n}}\n", lines.join(",\n")))
     }
 
@@ -735,19 +1216,20 @@ impl SidSong {
         }
         let filter = lines(&filter);
         let bank = Bank { clock, rate, ..bank };
-        Ok(SidSong { clock, rate, chips: song.chips.clamp(1, 3), calls, loop_at: None, models: Vec::new(), beat: None, notice: None, title: None, author: None, released: None, tool: None, bank, notes, patterns: Vec::new(), plays: Vec::new(), filter, volume: Vec::new(), remarks: Vec::new() })
+        Ok(SidSong { clock, rate, chips: song.chips.clamp(1, 3), calls, bank, notes, filter, ..SidSong::default() })
     }
 
     /// The song for what takes a [Song]: each time the first cycle of its call. What
     /// is played is [Song::programs], the bank's patches in the bank's order;
     /// [Song::patches] has one for each, of which only the name means anything. The
-    /// volume moves, the labels, the chips' models, the loop and a note's slide have no
+    /// volume moves, the labels, the chips' models, the loop, the tracks and a note's slide have no
     /// place in a [Song] and are left out: the song is played once, and a note with a
     /// slide is tied on at once. A filter move's line is counted out, a move a call, and
     /// a play is written out as its notes.
     pub fn to_song(&self) -> Song {
         let cycles = self.call_cycles() as u64;
-        let index = |id: &str| self.bank.patches.iter().position(|slot| slot.id.as_deref() == Some(id));
+        let patch_places = self.bank.places();
+        let index = |id: &str| patch_places.get(id);
         let all = self.all_notes();
         let notes = all.iter().map(|note| SongNote {
             start_cycle: note.at as u64 * cycles,
@@ -881,6 +1363,12 @@ mod tests {
             plays: Vec::new(),
             filter: vec![FilterMove { at: 0, chip: 0, cutoff: 2047, line: None, resonance: 15, modes: 0x50 }, FilterMove { at: 3, chip: 1, cutoff: 0, line: Some((2047, 300)), resonance: 0, modes: 0 }],
             volume: vec![VolumeMove { at: 0, chip: 0, volume: 15 }, VolumeMove { at: 100, chip: 1, volume: 0 }],
+            tracks: vec![
+                Track { id: "pad".to_string(), name: Some("A \"pad\"".to_string()), instrument: "some-synth".to_string(), sound: json::parse(r#"{"7": -3, "name": "x", "list": [1, {"a": null}]}"#).unwrap(), place: Place { level: 200, pan: -100 }, notes: vec![TrackNote { at: 0, length: 600, note: 0 }, TrackNote { at: 0, length: 1, note: 127 }, TrackNote { at: 499, length: 1, note: 60 }] },
+                Track { id: "empty".to_string(), name: None, instrument: "another".to_string(), sound: json::parse("{}").unwrap(), place: Place::default(), notes: Vec::new() },
+            ],
+            mix: vec![Place { level: 0, pan: 100 }, Place::default()],
+            tempo: vec![Tempo { at: 0, cycles: 492_624 }, Tempo { at: 250, cycles: 1_000_000_000 }],
             remarks: Vec::new(),
         }
     }
@@ -948,11 +1436,14 @@ mod tests {
         wrong.loop_at = Some(500);
         assert!(wrong.to_json().is_err());
         // What cannot be read at all.
-        for (from, to) in [("\"sidsong\": 1", "\"sidsong\": 2"), ("\"calls\": 500", "\"calls\": 0"), ("\"clock\": \"ntsc\"", "\"clock\": \"secam\""), ("\"bank\":", "\"banc\":"), ("\"notes\":", "\"tones\":")] {
+        for (from, to) in [("\"sidsong\": 1", "\"sidsong\": 2"), ("\"calls\": 500", "\"calls\": 0"), ("\"clock\": \"ntsc\"", "\"clock\": \"secam\""), ("\"notes\":", "\"tones\":"), ("\"patches\": [", "\"patches\": 3, \"x\": [")] {
             let broken = text.replacen(from, to, 1);
             assert_ne!(broken, text, "{from}");
             assert!(SidSong::parse(&broken).is_err(), "{from}");
         }
+        // Without a bank the song is read, and every note that names a patch is left out.
+        let bankless = SidSong::parse(&text.replacen("\"bank\":", "\"banc\":", 1)).unwrap();
+        assert_eq!((bankless.notes.len(), bankless.remarks.len(), bankless.tracks.len()), (1, 4, 2), "{:?}", bankless.remarks);
         // A writer does not write what a reader would leave out.
         let mut wrong = small();
         wrong.notes[1].patch = Some("none".to_string());
@@ -1048,7 +1539,7 @@ mod tests {
         let long = format!(r#"{{"sidsong": 1, "calls": 200000, {TWO}, "patterns": [{{"id": "p", "length": 1, "notes": [{}]}}], "notes": [], "plays": [{{"at": 0, "pattern": "p", "voice": 0, "times": 65535}}]}}"#, vec![r#"{"at": 0, "length": 1, "note": 1}"#; 65_538].join(", "));
         let read = SidSong::parse(&long).unwrap();
         assert_eq!((read.plays.len(), read.remarks.len(), read.patterns[0].notes.len()), (0, 1, 65_538), "{:?}", read.remarks);
-        assert!(SidSong { plays: vec![Play { at: 0, pattern: "p".to_string(), chip: 0, voice: 0, times: 65_535, transpose: 0, patch: None, label: None }], ..read.clone() }.to_json().is_err());
+        assert!(SidSong { plays: vec![Play { at: 0, pattern: "p".to_string(), track: None, chip: 0, voice: 0, times: 65_535, transpose: 0, patch: None, label: None }], ..read.clone() }.to_json().is_err());
         // What is no list is no song.
         assert!(SidSong::parse(&format!(r#"{{"sidsong": 1, "calls": 40, {TWO}, "notes": [], "plays": {{}}}}"#)).is_err());
         // A writer writes none of it.
@@ -1073,8 +1564,264 @@ mod tests {
         let song = SidSong::parse(&block(2)).unwrap();
         assert!(song.remarks.is_empty() && song.patterns.len() == 1 && song.plays.len() == 2 && song.notes.is_empty(), "{:?}", song.remarks);
         let listed = json::parse(&block(3)).unwrap();
-        let listed: Vec<Note> = listed.as_array().unwrap().iter().map(|note| Note::from_json(note, song.chips, song.calls, &song.bank, None).unwrap()).collect();
+        let listed: Vec<Note> = listed.as_array().unwrap().iter().map(|note| Note::from_json(note, song.chips, song.calls, &song.bank.places(), None).unwrap()).collect();
         assert_eq!(listed.len(), 6);
         assert_eq!(song.all_notes()[..], listed[..]);
+    }
+
+    /// The track example of the spec: the track's notes are those the page lists, the
+    /// chips play as if the track were not there, and no .sid file is written of it
+    /// unless the chips' part is asked for.
+    #[test]
+    fn the_track_example_on_the_page_is_the_notes_beside_it() {
+        let page = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/sidsong.md")).unwrap();
+        let block = |at: usize| page.split("```json\n").nth(at).unwrap().split("```").next().unwrap().to_string();
+        let song = SidSong::parse(&block(4)).unwrap();
+        assert!(song.remarks.is_empty(), "{:?}", song.remarks);
+        assert_eq!((song.tracks.len(), song.plays.len(), &song.mix[..], &song.tempo[..]), (1, 2, &[Place { level: 100, pan: -30 }][..], &[Tempo { at: 0, cycles: 492_624 }][..]));
+        let track = &song.tracks[0];
+        assert_eq!((track.id.as_str(), track.name.as_deref(), track.instrument.as_str(), track.place), ("bass", Some("grain bass"), "example-synth", Place { level: 80, pan: 30 }));
+        assert_eq!(track.sound.get("grains").and_then(Value::as_i64), Some(12));
+        let listed = json::parse(&block(5)).unwrap();
+        let listed: Vec<TrackNote> = listed.as_array().unwrap().iter().map(|note| TrackNote { at: bank::int(note, "at", 0, 95).unwrap() as u32, length: bank::int(note, "length", 1, 99).unwrap() as u32, note: bank::int(note, "note", 0, 127).unwrap() as u8 }).collect();
+        assert_eq!(listed.len(), 5);
+        assert_eq!(song.track_notes("bass"), listed);
+        assert!(song.track_notes("none").is_empty());
+        // The chips have the play on the voice and nothing of the track.
+        let played = song.all_notes();
+        assert_eq!(played.iter().map(|note| (note.at, note.voice, note.note, note.cents)).collect::<Vec<_>>(), [(0, 0, Some(45), 0), (24, 0, Some(52), 10)]);
+        assert_eq!(song.tracks_with_notes(), ["bass"]);
+        let chips = song.clone().without_tracks();
+        assert!(chips.tracks.is_empty() && chips.plays.len() == 1 && chips.tracks_with_notes().is_empty());
+        assert!(crate::songplay::registers(&song, 96) == crate::songplay::registers(&chips, 96));
+        // Written out, the track has its plays' notes as its own.
+        let flat = song.written_out();
+        assert!(flat.plays.is_empty() && flat.tracks[0].notes == listed && flat.notes.len() == 2);
+        assert_eq!(flat.track_notes("bass"), listed);
+        // Written and read, it is the same song, and the same text again.
+        let text = song.to_json().unwrap();
+        let read = SidSong::parse(&text).unwrap();
+        assert!(read == song && read.to_json().unwrap() == text, "{text}");
+        // A top-level key by an instrument's name is that instrument's: passed over
+        // without a remark, and not written by this writer.
+        let kept = SidSong::parse(&block(4).replacen("\"calls\": 96,", "\"calls\": 96, \"example-synth\": {\"song\": {\"tempo\": 120, \"tracks\": []}},", 1)).unwrap();
+        assert!(kept == song && kept.remarks.is_empty() && !kept.to_json().unwrap().contains("\"song\""));
+        // A file is for the chips: the whole song is refused, by the track's name.
+        let refused = crate::songsid::write(&song).err().unwrap();
+        assert!(refused.contains("\"bass\"") && refused.contains("1 track"), "{refused}");
+        assert!(crate::songsid::write(&chips).is_ok());
+        // A track without a note leaves nothing out, and is no reason to refuse.
+        let silent = SidSong { tracks: vec![Track { notes: Vec::new(), ..track.clone() }], plays: chips.plays.clone(), ..song.clone() };
+        assert!(silent.tracks_with_notes().is_empty() && crate::songsid::write(&silent).is_ok());
+    }
+
+    #[test]
+    fn a_reader_leaves_out_tracks_it_cannot_read_and_says_so() {
+        let song = |rest: &str| format!(r#"{{"sidsong": 1, "calls": 100, "chips": 2, "notes": [], "patterns": [{{"id": "p", "length": 10, "notes": [{{"at": 0, "length": 5, "note": 120}}, {{"at": 5, "length": 5}}]}}], {rest}}}"#);
+        let read = SidSong::parse(&song(
+            r#""tracks": [
+                {"id": "a", "instrument": "x", "sound": {"b": 1.50, "a": 1e3, "a": [true, null]}, "extra": 1, "notes": [
+                    {"at": 99, "length": 1, "note": 127}, {"at": 100, "length": 1, "note": 1}, {"at": 0, "length": 0, "note": 1}, {"at": 0, "length": 1, "note": 128}, {"at": 0, "length": 1}, 7, {"at": 3, "length": 16777215, "note": 0}
+                ]},
+                {"instrument": "x", "sound": {}},
+                {"id": "a", "instrument": "x", "sound": {}},
+                {"id": "b", "sound": {}},
+                {"id": "c", "instrument": "", "sound": {}},
+                {"id": "d", "instrument": "x"},
+                {"id": "e", "instrument": "x", "sound": [1]},
+                {"id": "f", "instrument": "x", "sound": {}, "level": 201},
+                {"id": "g", "instrument": "x", "sound": {}, "pan": -101},
+                {"id": "h", "instrument": "x", "sound": {}, "notes": {}},
+                {"id": "i", "instrument": "x", "sound": {}, "name": 5},
+                "j",
+                {"id": "k", "instrument": "y", "sound": {}, "level": 0, "pan": 100}
+            ],
+            "plays": [
+                {"at": 0, "pattern": "p", "track": "a"},
+                {"at": 0, "pattern": "p", "track": "a", "voice": 0},
+                {"at": 0, "pattern": "p", "track": "a", "chip": 0},
+                {"at": 0, "pattern": "p", "track": "a", "patch": "x"},
+                {"at": 0, "pattern": "p", "track": "b"},
+                {"at": 0, "pattern": "p"},
+                {"at": 0, "pattern": "p", "track": 3},
+                {"at": 0, "pattern": "p", "track": "k", "transpose": 8},
+                {"at": 95, "pattern": "p", "track": "k", "times": 9, "transpose": -120, "label": "low"}
+            ],
+            "mix": [{"level": 50}],
+            "tempo": [{"at": 100, "cycles": 5000}, {"at": 50, "cycles": 999}, {"at": 50, "cycles": 1000}, {"at": 0, "cycles": 1000000000}, {"at": 1}, 3]"#,
+        ))
+        .unwrap();
+        let ids: Vec<&str> = read.tracks.iter().map(|track| track.id.as_str()).collect();
+        assert_eq!(ids, ["a", "i", "k"], "{:?}", read.remarks);
+        assert_eq!(read.tracks[1].name, None);
+        // The notes that can be read, in order of time; the sound as the file has it.
+        assert_eq!(read.tracks[0].notes, [TrackNote { at: 3, length: 16_777_215, note: 0 }, TrackNote { at: 99, length: 1, note: 127 }]);
+        assert_eq!(read.tracks[0].sound.to_string(), json::parse(r#"{"b": 1.50, "a": 1e3, "a": [true, null]}"#).unwrap().to_string());
+        assert!(read.tracks[0].sound.to_string().contains("1.50") && read.tracks[0].sound.to_string().contains("1e3"));
+        assert_eq!(read.tracks[2].place, Place { level: 0, pan: 100 });
+        // Of the plays: the one on a, and the last on k, whose first repeat alone is in
+        // the song and whose note without a pitch is none of the track's.
+        assert_eq!(read.plays.iter().map(|play| (play.at, play.track.as_deref(), play.transpose)).collect::<Vec<_>>(), [(0, Some("a"), 0), (95, Some("k"), -120)]);
+        assert_eq!(read.track_notes("a"), [TrackNote { at: 0, length: 5, note: 120 }, TrackNote { at: 3, length: 16_777_215, note: 0 }, TrackNote { at: 99, length: 1, note: 127 }]);
+        assert_eq!(read.track_notes("k"), [TrackNote { at: 95, length: 5, note: 0 }]);
+        assert!(read.all_notes().is_empty() && read.tracks_with_notes() == ["a", "k"]);
+        assert!(read.mix.is_empty());
+        assert_eq!(read.tempo, [Tempo { at: 0, cycles: 1_000_000_000 }, Tempo { at: 50, cycles: 1000 }]);
+        for said in [
+            "track \"a\": note 2 is left out", "track \"a\": note 3 is left out", "track \"a\": note 4 is left out", "track \"a\": note 5 is left out", "track \"a\": note 6 is left out",
+            "track 2 is left out: no id", "track 3 is left out: another track has the id \"a\"", "track 4 is left out: no instrument", "track 5 is left out: no instrument", "track 6 is left out: no sound", "track 7 is left out: no sound",
+            "track 8 is left out", "track 9 is left out", "track 10 is left out: notes must be a list", "track \"i\": its name is ignored: name 5 is not a string", "track 12 is left out: not an object",
+            "play 2 is left out: it names a track, and a voice", "play 3 is left out: it names a track", "play 4 is left out: it names a track", "play 5 is left out: track \"b\" is not the id of a track", "play 6 is left out", "play 7 is left out: track 3 is not a string", "play 8 is left out: moved by 8 its note 120 is outside 0 to 127",
+            "mix is ignored", "tempo change 1 is left out", "tempo change 2 is left out", "tempo change 5 is left out", "tempo change 6 is left out",
+        ] {
+            assert!(read.remarks.iter().any(|remark| remark.contains(said)), "{said}: {:?}", read.remarks);
+        }
+        assert_eq!(read.remarks.len(), 28, "{:?}", read.remarks);
+        // Written, it is read again as it is, with nothing to remark.
+        let again = SidSong::parse(&read.to_json().unwrap()).unwrap();
+        assert!(again.remarks.is_empty(), "{:?}", again.remarks);
+        assert_eq!(SidSong { remarks: Vec::new(), ..read.clone() }, again);
+
+        // Lists that are none: the song is not read, but for the two that are for people.
+        assert!(SidSong::parse(&song(r#""tracks": {}"#)).err().unwrap().contains("tracks must be a list"));
+        let people = SidSong::parse(&song(r#""tempo": 120, "mix": [{"level": 100, "pan": 0}, {"pan": 101}]"#)).unwrap();
+        assert!(people.tempo.is_empty() && people.mix.is_empty() && people.remarks.len() == 2, "{:?}", people.remarks);
+        let two = SidSong::parse(&song(r#""mix": [{}, {"level": 200, "pan": -100}]"#)).unwrap();
+        assert!(two.remarks.is_empty() && two.mix == [Place::default(), Place { level: 200, pan: -100 }]);
+
+        // The song has no bank, which one whose notes name no patch needs not have, and
+        // is written without one. A note that names a patch is then left out.
+        assert!(read.bank == Bank::default() && !read.to_json().unwrap().contains("\"bank\""));
+        let named = SidSong::parse(r#"{"sidsong": 1, "calls": 9, "notes": [{"at": 0, "length": 1, "voice": 0, "note": 60, "patch": "x"}, {"at": 0, "length": 1, "voice": 0, "note": 60}]}"#).unwrap();
+        assert!(named.notes.len() == 1 && named.remarks.len() == 1 && named.remarks[0].contains("note 1 is left out"), "{:?}", named.remarks);
+        assert!(crate::songsid::write(&named).is_ok());
+
+        // And a writer writes none of it.
+        let track = read.tracks[0].clone();
+        for wrong in [
+            SidSong { tracks: vec![track.clone(), track.clone()], ..read.clone() },
+            SidSong { tracks: vec![Track { id: String::new(), ..track.clone() }], plays: Vec::new(), ..read.clone() },
+            SidSong { tracks: vec![Track { instrument: String::new(), ..track.clone() }], ..read.clone() },
+            SidSong { tracks: vec![Track { sound: Value::Null, ..track.clone() }], ..read.clone() },
+            SidSong { tracks: vec![Track { place: Place { level: 201, pan: 0 }, ..track.clone() }], ..read.clone() },
+            SidSong { tracks: vec![Track { notes: vec![TrackNote { at: 100, length: 1, note: 1 }], ..track.clone() }], ..read.clone() },
+            SidSong { tracks: vec![Track { notes: vec![TrackNote { at: 5, length: 1, note: 1 }, TrackNote { at: 4, length: 1, note: 1 }], ..track.clone() }], ..read.clone() },
+            SidSong { tracks: vec![Track { notes: vec![TrackNote { at: 5, length: 0, note: 1 }], ..track.clone() }], ..read.clone() },
+            SidSong { tracks: vec![track.clone()], ..read.clone() },
+            SidSong { plays: vec![Play { voice: 1, ..read.plays[0].clone() }], ..read.clone() },
+            SidSong { mix: vec![Place::default()], ..read.clone() },
+            SidSong { mix: vec![Place::default(), Place { level: 0, pan: 101 }], ..read.clone() },
+            SidSong { tempo: vec![Tempo { at: 100, cycles: 5000 }], ..read.clone() },
+            SidSong { tempo: vec![Tempo { at: 0, cycles: 999 }], ..read.clone() },
+            SidSong { tempo: vec![Tempo { at: 9, cycles: 5000 }, Tempo { at: 8, cycles: 5000 }], ..read.clone() },
+        ] {
+            assert!(wrong.to_json().is_err(), "{:?} {:?} {:?} {:?}", wrong.tracks, wrong.plays, wrong.mix, wrong.tempo);
+        }
+    }
+
+    /// A list put in order is the list a stable sort by the time gives.
+    #[test]
+    fn a_list_put_in_order_is_as_a_stable_sort_leaves_it() {
+        let mut seed = 12_345u32;
+        let mut next = |below: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % below
+        };
+        for round in 0..400 {
+            let (length, keys) = (next(60) as usize, 1 + next(if round % 2 == 0 { 4 } else { 1000 }));
+            let list: Vec<(u32, usize)> = (0..length).map(|serial| (next(keys), serial)).collect();
+            let (mut ordered, mut sorted) = (list.clone(), list.clone());
+            in_order(&mut ordered, |one| one.0);
+            sorted.sort_by_key(|one| one.0);
+            assert_eq!(ordered, sorted, "{list:?}");
+        }
+        let mut falling: Vec<(u32, usize)> = (0..1000).map(|serial| (999 - serial as u32 / 3, serial)).collect();
+        let mut sorted = falling.clone();
+        in_order(&mut falling, |one| one.0);
+        sorted.sort_by_key(|one| one.0);
+        assert_eq!(falling, sorted);
+    }
+
+    /// What a file, or a song built in code, cannot make a reader or a writer do.
+    #[test]
+    fn a_reader_and_a_writer_keep_within_bounds() {
+        // An id has ID_MAX characters at most, and a remark about a longer one does not
+        // repeat it.
+        let (fits, long) = ("i".repeat(ID_MAX), "L".repeat(ID_MAX + 1));
+        let read = SidSong::parse(&format!(
+            r#"{{"sidsong": 1, "calls": 50, "notes": [],
+                "patterns": [{{"id": "{fits}", "length": 5, "notes": []}}, {{"id": "{long}", "length": 5, "notes": []}}, {{"id": ["{long}"], "length": 5, "notes": []}}],
+                "tracks": [{{"id": "{fits}", "instrument": "x", "sound": {{}}}}, {{"id": "{long}", "instrument": "x", "sound": {{}}}}]}}"#
+        ))
+        .unwrap();
+        assert_eq!((read.patterns.len(), read.tracks.len(), read.remarks.len()), (1, 1, 3), "{:?}", read.remarks);
+        assert!(read.remarks.iter().all(|remark| !remark.contains("LLLL") && remark.len() < 100), "{:?}", read.remarks);
+        assert!(SidSong { patterns: vec![Pattern { id: long.clone(), ..read.patterns[0].clone() }], ..read.clone() }.to_json().is_err());
+        assert!(SidSong { tracks: vec![Track { id: long.clone(), ..read.tracks[0].clone() }], ..read.clone() }.to_json().is_err());
+        assert!(read.to_json().is_ok());
+
+        // A file earns REMARKS_MAX remarks and a count of the rest.
+        let notes = vec!["0"; 3000].join(",");
+        let many = SidSong::parse(&format!(r#"{{"sidsong": 1, "calls": 50, "notes": [{notes}], "tracks": [{{"id": "{fits}", "instrument": "x", "sound": {{}}, "notes": [{notes}]}}]}}"#)).unwrap();
+        assert_eq!(many.remarks.len(), REMARKS_MAX + 1);
+        assert_eq!(many.remarks[REMARKS_MAX], "and 5000 more that are not listed");
+        assert!(many.notes.is_empty() && many.tracks[0].notes.is_empty());
+
+        // A pattern without notes puts nothing anywhere, however often it is played:
+        // it is not gone through once for each repeat.
+        let empty = SidSong::parse(&format!(
+            r#"{{"sidsong": 1, "calls": 16777215, "notes": [], "patterns": [{{"id": "p", "length": 1, "notes": []}}], "tracks": [{{"id": "t", "instrument": "x", "sound": {{}}}}], "plays": [{}]}}"#,
+            vec![r#"{"at": 0, "pattern": "p", "track": "t", "times": 65535}, {"at": 0, "pattern": "p", "voice": 0, "times": 65535}"#; 20_000].join(",")
+        ))
+        .unwrap();
+        assert!(empty.remarks.is_empty() && empty.plays.len() == 40_000);
+        assert!(empty.tracks_with_notes().is_empty() && empty.all_notes().is_empty() && empty.tracks_notes() == [Vec::new()]);
+
+        // A play on a track the song has not is no song's: not written, as a song or as
+        // a .sid file.
+        let stray = SidSong { tracks: Vec::new(), ..empty.clone() };
+        assert!(stray.to_json().is_err() && stray.track_notes("t").is_empty());
+        let refused = crate::songsid::write(&SidSong { calls: 50, plays: stray.plays[..1].to_vec(), ..stray.clone() }).err().unwrap();
+        assert!(refused.contains("\"t\"") && refused.contains("has not"), "{refused}");
+
+        // A bank without a patch is not written, and one that says something is refused.
+        assert!(SidSong { bank: Bank { clock: Clock::Ntsc, ..Bank::default() }, ..read.clone() }.to_json().is_err());
+
+        // A sound as deep as a file can be is written and read; one level more is refused.
+        let deep = |levels: usize| json::parse(&format!("{{\"a\": {}1{}}}", "[".repeat(levels - 1), "]".repeat(levels - 1))).unwrap();
+        let with = |sound: Value| SidSong { tracks: vec![Track { sound, ..read.tracks[0].clone() }], ..read.clone() };
+        let most = json::MAX_DEPTH - 3;
+        let text = with(deep(most)).to_json().unwrap();
+        assert_eq!(SidSong::parse(&text).unwrap().tracks[0].sound, deep(most));
+        assert!(with(deep(most + 1)).to_json().is_err());
+
+        // A play is checked against its pattern's lowest and highest note, found once
+        // for all plays: the verdict is that of going through the notes.
+        for pitches in [vec![], vec![None], vec![Some(60)], vec![Some(0), None, Some(127)], vec![Some(100), Some(5), Some(64)]] {
+            let notes: Vec<Note> = pitches.iter().map(|&note| Note { at: 0, length: 1, chip: 0, voice: 0, note, cents: 0, patch: None, tie: Tie::None, chord: 0, slide: 0, label: None }).collect();
+            let song = SidSong { calls: 50, patterns: vec![Pattern { id: "p".into(), length: 5, notes }], ..SidSong::default() };
+            for transpose in -TRANSPOSE_MAX..=TRANSPOSE_MAX {
+                let play = Play { at: 0, pattern: "p".into(), chip: 0, voice: 0, track: None, times: 1, transpose, patch: None, label: None };
+                let fits = pitches.iter().flatten().all(|&note| (0..=127).contains(&(note as i16 + transpose)));
+                assert_eq!(song.play_fits(&play, &song.pattern_places(), &song.track_places(), &song.bank.places(), &song.spans()).is_ok(), fits, "{pitches:?} moved by {transpose}");
+            }
+        }
+
+        // A player reads no label, and gets none with a note that a play writes out:
+        // nothing else of the notes differs.
+        let labelled = SidSong::parse(
+            r#"{"sidsong": 1, "calls": 50, "notes": [],
+                "patterns": [{"id": "p", "length": 5, "notes": [{"at": 0, "length": 1, "note": 60, "label": "own"}, {"at": 1, "length": 1, "note": 62}]}],
+                "plays": [{"at": 0, "pattern": "p", "voice": 0, "times": 3, "label": "the play's"}]}"#,
+        )
+        .unwrap();
+        let (all, played) = (labelled.all_notes(), labelled.played_notes());
+        assert_eq!(all.iter().map(|note| note.label.as_deref()).collect::<Vec<_>>(), [Some("own"), Some("the play's")].repeat(3));
+        assert!(played.len() == 6 && played.iter().all(|note| note.label.is_none()));
+        assert_eq!(played.to_vec(), all.iter().map(|note| Note { label: None, ..note.clone() }).collect::<Vec<_>>());
+
+        // A beat that a reader would ignore is not written.
+        assert!(SidSong { beat: Some(0), ..read.clone() }.to_json().is_err() && SidSong { beat: Some(65_536), ..read.clone() }.to_json().is_err());
+        assert!(SidSong { beat: Some(65_535), ..read.clone() }.to_json().is_ok());
     }
 }

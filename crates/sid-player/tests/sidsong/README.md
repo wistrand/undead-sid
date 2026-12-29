@@ -13,11 +13,12 @@ file, which is held to the reference player where it is written
 
 `NAME.json` is a vector, `NAME.registers` what a player must leave.
 
-| Key     | Meaning                                                              |
-|---------|----------------------------------------------------------------------|
-| `rule`  | the rule of the spec the vector checks                               |
-| `calls` | how many calls are played, numbered from 0                           |
-| `song`  | a version 1 song, as a `.sidsong` file holds it                      |
+| Key      | Meaning                                                                                                   |
+|----------|-----------------------------------------------------------------------------------------------------------|
+| `rule`   | the rule of the spec the vector checks                                                                    |
+| `calls`  | how many calls are played, numbered from 0                                                                |
+| `song`   | a version 1 song, as a `.sidsong` file holds it                                                           |
+| `tracks` | in a vector whose song has tracks: for each by its `id`, its notes written out, each `[at, length, note]` |
 
 `calls` is more than the song's own where the song goes round. A song that ends is
 played to its end.
@@ -28,6 +29,11 @@ hex digits each. All registers start at 0. Where a voice's gate was cleared and 
 the call ("The gate" in the spec), the line ends in ` gate` and ` C.V` for each such
 voice, chip C and voice V from 0. That is the one thing a player is held to that the
 registers after a call do not show.
+
+A track ("Tracks" in the spec) is no chip's and is in no register. A vector with tracks
+holds a reader to the notes it finds on each, listed under `tracks`, and a player to
+the registers of the song without them. Nothing here holds a player to how a track
+sounds.
 
 | Vector             | What it holds                                                        |
 |--------------------|----------------------------------------------------------------------|
@@ -55,3 +61,4 @@ registers after a call do not show.
 | `pattern-tie`      | a pattern's tied notes, joined to what the voice holds               |
 | `pattern-order`    | the song's own notes and the plays' in one call                      |
 | `pattern-loop`     | a play over the seam of a song that goes round                       |
+| `track`            | tracks beside the voices: their notes, and the registers left alone  |

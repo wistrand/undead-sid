@@ -35,6 +35,11 @@ const WAIT: u8 = 0x80;
 const WAIT_MOST: usize = 127;
 /// The rounds played at most to find one that begins as an earlier one did.
 const ROUNDS: usize = 4096;
+/// The notes gone through at most in that search, round after round. The rounds and
+/// the calls do not bound them: a play can put a million notes into one call, and a
+/// round of them 4096 times over was minutes (2026-12-29). A song that starts two notes
+/// on a voice in every call of [CALLS_MOST] stays below this.
+const NOTES_MOST: u64 = 4 * crate::sidsong::PLAYED_MAX as u64;
 /// The most calls a file is made of: every one is played and kept while it is written.
 /// At two bytes a second of music, which no song with a note in it gets down to, this
 /// many calls would not fit below [TOP].
@@ -123,6 +128,7 @@ fn play(song: &SidSong) -> Result<(Played, SongPlayer<'_>), String> {
     let mut player = SongPlayer::new(song);
     let mut played = Played { registers: vec![Vec::new(); chips], gates: vec![Vec::new(); chips], began: vec![Vec::new(); chips], back: None };
     let mut rounds: Vec<(usize, State)> = Vec::new();
+    let round_notes = from.map_or(0, |from| player.notes_from(from as u32)) as u64;
     for now in 0.. {
         match from {
             None if now == calls => break,
@@ -132,7 +138,7 @@ fn play(song: &SidSong) -> Result<(Played, SongPlayer<'_>), String> {
                     played.back = Some(*earlier);
                     break;
                 }
-                if rounds.len() == ROUNDS || now > CALLS_MOST {
+                if rounds.len() == ROUNDS || now > CALLS_MOST || rounds.len() as u64 * round_notes > NOTES_MOST {
                     return Err(format!("the song goes round and no round of {}, {now} calls, begins as one before it did: a note held or left from before, with a program that never comes back to where it was", rounds.len()));
                 }
                 rounds.push((now, state));
@@ -475,11 +481,22 @@ pub struct Written {
 
 /// The song as a `.sid` file. An error says in words why there is none: a song that
 /// does not fit, a call rate a host does not take, a song that goes round and never
-/// repeats. Nothing of a song is ever left out of a file.
+/// repeats, a song with tracks, which an instrument plays and no chip. Nothing of a
+/// song is ever left out of a file: the chips' part alone is
+/// [SidSong::without_tracks], for a caller that says what it left out.
 pub fn write(song: &SidSong) -> Result<Written, String> {
     let chips = song.chips as usize;
     if !(1..=3).contains(&chips) {
         return Err(format!("a file is for one to three chips, and the song has {chips}"));
+    }
+    // A song built in code may name a track it has not. The reader keeps no such play.
+    if let Some(stray) = song.stray_track() {
+        return Err(format!("a play names the track {}, which the song has not", crate::json::quote(&stray.chars().take(64).collect::<String>())));
+    }
+    let tracks = song.tracks_with_notes();
+    if !tracks.is_empty() {
+        let names: Vec<String> = tracks.iter().take(4).map(|id| crate::json::quote(id)).collect();
+        return Err(format!("a file holds what chips play, and the song has {} track(s) for an instrument: {}{}", tracks.len(), names.join(", "), if tracks.len() > names.len() { ", ..." } else { "" }));
     }
     let cycles = song.call_cycles();
     let timed = cycles != song.clock.frame_cycles();
@@ -755,6 +772,15 @@ mod tests {
         assert!(error.contains("no round of 4, 239988 calls, begins as one before it did"), "{error}");
         let error = write(&SidSong { calls: 200_001, loop_at: None, ..endless }).err().unwrap();
         assert!(error.contains("200001 calls, and a file is made of 200000 at most"), "{error}");
+        // A round of a million notes in one call, with a note held from before it that
+        // keeps the rounds apart: given up by the notes gone through, long before the
+        // rounds are.
+        let mut crowded = song(r#""calls": 2, "loop": 1, "notes": [{"at": 0, "length": 16000000, "voice": 1, "note": 60, "patch": "saw"}]"#);
+        let one = Note { at: 0, length: 1, chip: 0, voice: 0, note: Some(60), cents: 0, patch: Some("saw".into()), tie: Tie::None, chord: 0, slide: 0, label: None };
+        crowded.patterns = vec![crate::sidsong::Pattern { id: "p".into(), length: 1, notes: vec![one; 32768] }];
+        crowded.plays = vec![crate::sidsong::Play { at: 1, pattern: "p".into(), chip: 0, voice: 0, track: None, times: 1, transpose: 0, patch: None, label: None }; 32];
+        let error = write(&crowded).err().unwrap();
+        assert!(error.contains("no round of 5, 6 calls, begins as one before it did"), "{error}");
     }
 
     #[test]

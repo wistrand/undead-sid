@@ -1,0 +1,39 @@
+{
+  "rule": "Tracks: a track and the plays on it change nothing in the registers; the notes of a track are its own and after them what the plays on it write out, in the order of at, a note of a pattern without a pitch being none of them",
+  "calls": 40,
+  "tracks": {
+    "bass": [[0, 6, 33], [4, 4, 70], [8, 1, 20], [8, 6, 40], [16, 6, 33], [24, 6, 40], [32, 6, 33]],
+    "pad": [[2, 6, 52], [10, 6, 59]]
+  },
+  "song": {
+    "sidsong": 1,
+    "calls": 40,
+    "tempo": [{"at": 0, "cycles": 492624}, {"at": 20, "cycles": 656832}],
+    "mix": [{"level": 80, "pan": -40}],
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}]}
+    ]},
+    "patterns": [
+      {"id": "riff", "length": 16, "notes": [
+        {"at": 0, "length": 6, "note": 45, "patch": "lead"},
+        {"at": 8, "length": 6, "note": 52, "patch": "lead", "tie": "pitch", "slide": 3},
+        {"at": 12, "length": 2}
+      ]}
+    ],
+    "notes": [
+      {"at": 4, "length": 4, "voice": 1, "note": 64, "patch": "lead"}
+    ],
+    "plays": [
+      {"at": 0, "pattern": "riff", "voice": 0, "times": 2},
+      {"at": 0, "pattern": "riff", "track": "bass", "times": 3, "transpose": -12},
+      {"at": 2, "pattern": "riff", "track": "pad", "transpose": 7}
+    ],
+    "tracks": [
+      {"id": "bass", "instrument": "example-synth", "level": 120, "pan": 25, "sound": {"grains": 12}, "notes": [
+        {"at": 4, "length": 4, "note": 70},
+        {"at": 8, "length": 1, "note": 20}
+      ]},
+      {"id": "pad", "name": "a pad", "instrument": "another-synth", "sound": {}}
+    ]
+  }
+}

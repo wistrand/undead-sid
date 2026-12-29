@@ -6,6 +6,7 @@ use crate::bank::{Clock, Filter, Patch};
 use crate::play::{self, Player};
 use crate::sidsong::{FilterMove, Note, SidSong, Tie};
 use std::borrow::Cow;
+use std::sync::Arc;
 use sid_core::RegWrite;
 
 struct Chip {
@@ -31,7 +32,7 @@ pub struct SongPlayer<'a> {
     notes: Cow<'a, [Note]>,
     chips: Vec<Chip>,
     /// Each slot of the bank as it is played, and the clock its values are for.
-    patches: Vec<(Patch, Clock)>,
+    patches: Vec<(Arc<Patch>, Clock)>,
     /// For each note: its patch's slot, if it is played at all.
     played: Vec<Option<usize>>,
     /// For each note: the next note of its voice has a tie, so it gets no note-off.
@@ -44,9 +45,13 @@ pub struct SongPlayer<'a> {
 
 impl<'a> SongPlayer<'a> {
     pub fn new(song: &'a SidSong) -> SongPlayer<'a> {
-        let patches: Vec<(Patch, Clock)> = song.bank.patches.iter().map(|slot| slot.played()).map(|patch| (song.bank.clock_of(&patch), patch)).map(|(clock, patch)| (patch, clock)).collect();
-        let slot = |id: &str| song.bank.patches.iter().position(|slot| slot.id.as_deref() == Some(id));
-        let notes = song.all_notes();
+        // Each shared with the notes that play it: a note-on copies none.
+        let patches: Vec<(Arc<Patch>, Clock)> = song.bank.patches.iter().map(|slot| slot.played()).map(|patch| (song.bank.clock_of(&patch), patch)).map(|(clock, patch)| (Arc::new(patch), clock)).collect();
+        // By an index: a play may write out a million notes, and a search of the bank
+        // for each took 34 s with 16000 patches in it.
+        let places = song.bank.places();
+        let slot = |id: &str| places.get(id);
+        let notes = song.played_notes();
         let played: Vec<Option<usize>> = notes.iter().map(|note| note.patch.as_deref().and_then(slot).filter(|_| note.note.is_some() && note.voice <= 2 && note.chip < song.chips)).collect();
         // The next played note of a note's voice: the one after it in the file, or for
         // the last in a song that goes round, the first of the round.
@@ -71,6 +76,12 @@ impl<'a> SongPlayer<'a> {
         }
         let chips = (0..song.chips).map(|_| Chip { player: Player::new(song.clock), holding: [None; 3], songs_filter: false, filter: None, volume: 15, began: [false; 3] }).collect();
         SongPlayer { song, notes, chips, patches, played, tied_on, call: 0, next: [0; 3] }
+    }
+
+    /// The notes of the song from a call on, played or not: what a round from there
+    /// goes through.
+    pub fn notes_from(&self, at: u32) -> usize {
+        self.notes.len() - self.notes.partition_point(|note| note.at < at)
     }
 
     /// Calls made so far.

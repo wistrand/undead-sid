@@ -21,7 +21,9 @@
 //!   A file that is JSON is taken for a song (`.sidsong`, `docs/sidsong.md`): it is
 //!   written as a `.sid` file in memory (`sid_player::songsid::write`, which plays and
 //!   checks it) and that file is loaded. A song that cannot be such a file fails with
-//!   the reason. The eleventh field then says what was done and what the reader left out.
+//!   the reason. The eleventh field then says what was done, how many tracks (parts for
+//!   an instrument, which no chip plays) are not played with the first by its id, and
+//!   what the reader left out.
 //! - `web_render(n) -> produced`: run the tune's 6502 code far enough to cover `n` more
 //!   samples, render them through the chip and the C64 output path into `web_out_ptr()`.
 //!   Returns fewer than `n` (possibly 0) once the tune's code has stopped; the reason is
@@ -156,11 +158,22 @@ fn song_file(input: &[u8]) -> Option<Result<(Vec<u8>, String), String>> {
     let json = sid_player::json::parse(core::str::from_utf8(text).ok()?).ok()?;
     let read = || {
         let song = SidSong::from_json(&json).map_err(|e| format!("not a song this player reads: {e}"))?;
+        // The chips' part is what this player has; the tracks are named as left out.
+        let plain = |text: &str| text.chars().take(60).filter(|c| !c.is_control()).collect::<String>();
+        let tracks = song.tracks_with_notes();
+        let left_out = tracks.first().map(|first| format!(" Not played: {} track(s) that an instrument plays and no chip ({}, for {}).", tracks.len(), plain(first), song.track(first).map_or(String::new(), |track| plain(&track.instrument))));
+        let song = song.without_tracks();
         let written = songsid::write(&song).map_err(|e| format!("the song cannot be played as a .sid file: {e}"))?;
         let mut about = format!("A song, played as a .sid file of {} bytes made from it.", written.bytes.len());
+        about.extend(left_out);
         if let Some(first) = song.remarks.first() {
             let first: String = first.chars().take(160).filter(|c| !c.is_control()).collect();
-            about.push_str(&format!(" Left out by the reader: {} ({}).", song.remarks.len(), first));
+            // Past the most a reader lists, its last remark is the count of the rest.
+            let count = match song.remarks.len() > sid_player::sidsong::REMARKS_MAX {
+                true => format!("more than {}", sid_player::sidsong::REMARKS_MAX),
+                false => song.remarks.len().to_string(),
+            };
+            about.push_str(&format!(" Left out by the reader: {count} ({first})."));
         }
         Ok((written.bytes, about))
     };

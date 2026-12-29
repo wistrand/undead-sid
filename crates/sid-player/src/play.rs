@@ -7,6 +7,7 @@
 //! caller's business.
 
 use crate::bank::{register, Clock, Filter, Modulator, Patch, Pitch, PitchEnd, PitchStep, Pulse, TableEnd};
+use std::sync::Arc;
 
 /// The length of a call of a patch with this rate, in cycles of the chip's clock:
 /// "Another clock" in the spec.
@@ -20,14 +21,18 @@ pub fn call_cycles(rate: u32, patch: Clock, chip: Clock) -> u32 {
 
 /// A note on a voice, from its note-on to the next note-on there.
 struct Note {
-    patch: Patch,
+    /// Shared with whoever started the note. A patch may hold 64 tables of 1024 steps,
+    /// and with a copy for each of a million note-ons a song of 135 kB took 24 s
+    /// (2026-12-29).
+    patch: Arc<Patch>,
     /// The note's pitch, in cents above MIDI note 0.
     cents: i32,
-    /// The pitch program the note plays and the clock its values are for: its patch's,
-    /// or that of a note tied on with one of its own ([Player::tie_program]).
-    pitch: Option<Pitch>,
+    /// The patch whose pitch program the note plays and the clock its values are for:
+    /// its own, or that of a note tied on with one of its own ([Player::tie_program]).
+    pitch_of: Arc<Patch>,
     pitch_clock: Clock,
-    /// The note's age at call 0 of that program.
+    /// The note's age at call 0 of that program. Above the age between a tie that
+    /// starts a program and the voice's next call: [Note::pitch_age].
     pitch_from: u32,
     /// A slide the program had ended in was stopped by a tie, and what it had added
     /// dropped.
@@ -69,13 +74,14 @@ pub struct State {
 /// programs can still tell them apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct NoteState {
-    patch: Patch,
+    patch: Same,
     cents: i32,
-    pitch: Option<Pitch>,
+    pitch_of: Same,
     pitch_clock: Clock,
     slide_over: bool,
     age: u32,
-    pitch_age: u32,
+    /// None: the pitch program has not had its call 0.
+    pitch_age: Option<u32>,
     off: Option<u32>,
     wave_at: usize,
     wave_left: u8,
@@ -84,6 +90,22 @@ struct NoteState {
     chord: usize,
     glide: Option<Glide>,
 }
+
+/// A patch in a state, as the one a note was handed: two are equal when they are the
+/// same one, and nothing in them is compared. A state is kept for each round of a song
+/// that goes round and compared with every one before it, and with a patch of 64
+/// tables of 1024 steps in each, compared step by step, a song of 134 kB was stopped
+/// after 90 s, not done (2026-12-29).
+#[derive(Clone, Debug)]
+struct Same(Arc<Patch>);
+
+impl PartialEq for Same {
+    fn eq(&self, other: &Same) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Same {}
 
 fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 {
@@ -141,7 +163,9 @@ impl Player {
     /// equal, called alike from there on, leave the same registers after every call:
     /// what a song that goes round is found to repeat by. A note's age is in it only as
     /// far as a program can still tell: not past the end of a table that holds, and by
-    /// its place in one that goes round.
+    /// its place in one that goes round. A patch is in it as the one a note was handed,
+    /// not by what it holds: two notes have the same patch where they were started
+    /// with the same shared one ([Player::note_on_cents]).
     pub fn state(&self) -> State {
         State { registers: self.registers, filter: self.filter, notes: [0, 1, 2].map(|voice| self.notes[voice].as_ref().map(Note::state)) }
     }
@@ -179,6 +203,8 @@ impl Player {
 
     /// Call 0 of a note: the voice (0 to 2) starts MIDI note midi with this patch,
     /// whose values are for clock. Whatever the voice's last note had running ends.
+    /// The note gets a copy of the patch for itself: for many notes, or where states
+    /// are compared, [Player::note_on_cents] takes one that is shared.
     pub fn note_on(&mut self, voice: usize, midi: u8, patch: &Patch, clock: Clock) {
         self.note_on_chord(voice, midi, patch, clock, 0);
     }
@@ -186,15 +212,15 @@ impl Player {
     /// [Player::note_on] for a note that says which of the patch's chords it plays,
     /// counted from 0. One the patch has not, or a patch without chords: as the first.
     pub fn note_on_chord(&mut self, voice: usize, midi: u8, patch: &Patch, clock: Clock, chord: usize) {
-        self.note_on_cents(voice, 100 * midi as i32, patch, clock, chord);
+        self.note_on_cents(voice, 100 * midi as i32, &Arc::new(patch.clone()), clock, chord);
     }
 
     /// [Player::note_on_chord] for a note that is not on a MIDI note: its pitch in cents
     /// above MIDI note 0, which is what every rule of "Pitch, exactly" counts from. A
     /// note of a song with its tuning. On a voice whose gate is up this writes no gate
     /// edge, since a register is written when its value changes: every program starts
-    /// and the chip's envelope runs on.
-    pub fn note_on_cents(&mut self, voice: usize, cents: i32, patch: &Patch, clock: Clock, chord: usize) {
+    /// and the chip's envelope runs on. The patch is shared and not copied.
+    pub fn note_on_cents(&mut self, voice: usize, cents: i32, patch: &Arc<Patch>, clock: Clock, chord: usize) {
         let base = voice * 7;
         let width = match patch.pulse {
             None => 2048,
@@ -202,7 +228,7 @@ impl Player {
             Some(Pulse::Sweep { start, .. } | Pulse::Wrap { start, .. }) => start,
             Some(Pulse::Swing { low, start, .. }) => start.unwrap_or(low),
         };
-        let note = Note { patch: patch.clone(), cents, pitch: patch.pitch.clone(), pitch_clock: clock, pitch_from: 0, slide_over: false, age: 0, off: None, wave_at: 0, wave_left: patch.wave[0].frames, width: width as i32, up: true, chord, glide: None };
+        let note = Note { patch: Arc::clone(patch), cents, pitch_of: Arc::clone(patch), pitch_clock: clock, pitch_from: 0, slide_over: false, age: 0, off: None, wave_at: 0, wave_left: patch.wave[0].frames, width: width as i32, up: true, chord, glide: None };
         // 1. The envelope.
         let envelope = patch.envelope.start.word();
         self.set(base + 5, (envelope >> 8) as u8);
@@ -264,8 +290,9 @@ impl Player {
         };
         let from = note.cents_now();
         note.glide = Some(Glide { from, calls: over, done: 0 }).filter(|_| over > 0 && from != cents);
-        let age = (note.age - note.pitch_from) as usize;
-        let sliding = note.pitch.as_ref().and_then(|pitch| pitch.table(note.chord)).is_some_and(|(steps, end)| matches!(end, PitchEnd::Slide { .. }) && age >= steps.len());
+        // A program that a tie of this call started has had no call: it slides nowhere yet.
+        let age = note.pitch_age();
+        let sliding = note.pitch_of.pitch.as_ref().and_then(|pitch| pitch.table(note.chord)).is_some_and(|(steps, end)| matches!(end, PitchEnd::Slide { .. }) && age.is_some_and(|age| age as usize >= steps.len()));
         note.slide_over |= sliding;
         note.cents = cents;
         true
@@ -274,12 +301,12 @@ impl Player {
     /// As [Player::tie_pitch], and the pitch program is this patch's from its start,
     /// with this chord: call 0 of it is the voice's next [Player::call]. Envelope,
     /// waveform, pulse width and filter run on as the held note's patch has them.
-    pub fn tie_program(&mut self, voice: usize, cents: i32, patch: &Patch, clock: Clock, chord: usize, over: u32) -> bool {
+    pub fn tie_program(&mut self, voice: usize, cents: i32, patch: &Arc<Patch>, clock: Clock, chord: usize, over: u32) -> bool {
         if !self.tie_pitch(voice, cents, over) {
             return false;
         }
         let note = self.notes[voice].as_mut().expect("held");
-        (note.pitch, note.pitch_clock, note.pitch_from, note.slide_over, note.chord) = (patch.pitch.clone(), clock, note.age + 1, false, chord);
+        (note.pitch_of, note.pitch_clock, note.pitch_from, note.slide_over, note.chord) = (Arc::clone(patch), clock, note.age + 1, false, chord);
         true
     }
 
@@ -384,6 +411,14 @@ impl Player {
 }
 
 impl Note {
+    /// Calls the pitch program has had since its call 0. None between a tie that starts
+    /// one and the voice's next call, which is its call 0: a second tie in that call,
+    /// or a state taken after it, finds the program not begun. The difference taken
+    /// plainly wrapped there, and a slide the new program ends in never slid.
+    fn pitch_age(&self) -> Option<u32> {
+        self.age.checked_sub(self.pitch_from)
+    }
+
     fn state(&self) -> NoteState {
         // The envelope's table, read while the note is held, and the cutoff count the
         // note's age.
@@ -407,7 +442,7 @@ impl Note {
             }
         }
         // The pitch program counts from where it began.
-        let (pitch_lead, pitch_round) = match &self.pitch {
+        let (pitch_lead, pitch_round) = match &self.pitch_of.pitch {
             None => (0, Some(1)),
             Some(pitch @ (Pitch::Table { .. } | Pitch::Chords(_))) => match pitch.table(self.chord) {
                 None => (0, Some(1)),
@@ -440,13 +475,13 @@ impl Note {
         // A last step with nothing after it lasts however long it has left.
         let last = self.patch.wave_loop.is_none() && self.wave_at + 1 == self.patch.wave.len();
         NoteState {
-            patch: self.patch.clone(),
+            patch: Same(Arc::clone(&self.patch)),
             cents: self.cents,
-            pitch: self.pitch.clone(),
+            pitch_of: Same(Arc::clone(&self.pitch_of)),
             pitch_clock: self.pitch_clock,
             slide_over: self.slide_over,
             age: told(self.age, lead, Some(round)),
-            pitch_age: told(self.age - self.pitch_from, pitch_lead, pitch_round),
+            pitch_age: self.pitch_age().map(|age| told(age, pitch_lead, pitch_round)),
             off,
             wave_at: self.wave_at,
             wave_left: if last { 0 } else { self.wave_left },
@@ -476,13 +511,13 @@ impl Note {
     /// The frequency register at the age of the note's pitch program, in that program's
     /// clock.
     fn pitch(&self) -> u16 {
-        let (age, base) = ((self.age - self.pitch_from) as usize, self.note_register());
+        let (age, base) = (self.pitch_age().unwrap_or(0) as usize, self.note_register());
         let value = |step: PitchStep| match step {
             PitchStep::Cents(cents) => register(self.pitch_clock, self.cents_now() + cents as i32),
             PitchStep::Offset(offset) => (base as i32 + offset).clamp(0, 0xFFFF) as u16,
             PitchStep::Register(value) => value,
         };
-        match &self.pitch {
+        match &self.pitch_of.pitch {
             None => base,
             Some(pitch @ (Pitch::Table { .. } | Pitch::Chords(_))) => {
                 let Some((steps, end)) = pitch.table(self.chord) else { return base };
@@ -540,12 +575,12 @@ mod tests {
             let vector = crate::json::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
             let bank = Bank::from_json(vector.get("bank").unwrap()).unwrap();
             for slot in &bank.patches {
-                let patch = slot.played();
+                let patch = Arc::new(slot.played());
                 for off in [None, Some(0), Some(3), Some(40)] {
                     for tie in [false, true] {
                         let mut player = Player::new(Clock::Pal);
                         player.poke(0x18, 15);
-                        player.note_on_chord(1, 57, &patch, bank.clock_of(&patch), 1);
+                        player.note_on_cents(1, 5700, &patch, bank.clock_of(&patch), 1);
                         let (mut states, mut registers) = (Vec::new(), Vec::new());
                         for call in 0..9000 {
                             if off == Some(call) {
@@ -574,5 +609,38 @@ mod tests {
             }
         }
         assert!(patches > 200 && again * 10 > patches * 9, "{again} of {patches} come back to a state they had");
+    }
+
+    /// A tie that starts a pitch program, and in the same call another tie or a state
+    /// taken: the program has had no call. Its age was taken as a difference that
+    /// wrapped there, so a slide it ends in was held over before it began.
+    #[test]
+    fn a_program_tied_on_and_tied_again_in_one_call_still_slides() {
+        let bank = Bank::from_json(&crate::json::parse(r#"{"sidpatch": 1, "patches": [{"id": "s", "name": "s", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [0], "end": {"kind": "slide", "step": 100, "frames": 0}}}]}"#).unwrap()).unwrap();
+        let patch = Arc::new(bank.patches[0].played());
+        let frequency = |player: &Player| u16::from_le_bytes([player.registers()[0], player.registers()[1]]);
+        let run = |again: bool| {
+            let mut player = Player::new(Clock::Pal);
+            player.note_on_cents(0, 6000, &patch, Clock::Pal, 0);
+            for _ in 0..5 {
+                player.call(0);
+            }
+            assert!(player.tie_program(0, 6200, &patch, Clock::Pal, 0, 0));
+            if again {
+                assert!(player.tie_pitch(0, 6200, 0));
+            }
+            // The state between the tie and the call is none the calls after it have.
+            let between = player.state();
+            let mut out = Vec::new();
+            for _ in 0..6 {
+                player.call(0);
+                assert!(player.state() != between);
+                out.push(frequency(&player));
+            }
+            out
+        };
+        let (once, twice) = (run(false), run(true));
+        assert_eq!(once, twice);
+        assert!(once.windows(2).skip(1).all(|pair| pair[1] == pair[0] + 100), "{once:?}");
     }
 }

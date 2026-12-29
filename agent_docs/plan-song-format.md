@@ -19,7 +19,8 @@ and replayed registers cost about 400 bytes a second.
 | the spec (draft)             | `docs/sidsong.md`, `docs/sidsong-1.schema.json` |
 | model, reader, writer        | `crates/sid-player/src/sidsong.rs` (`SidSong`) |
 | from and to a `Song`         | `SidSong::from_song`, `SidSong::to_song`      |
-| patterns written out         | `SidSong::all_notes`, `SidSong::written_out`  |
+| patterns written out         | `SidSong::all_notes`, `SidSong::written_out`; for a player `played_notes` |
+| tracks (an instrument's parts) | `Track`, `SidSong::tracks_notes`, `track_notes`, `tracks_with_notes`, `without_tracks`, `stray_track` |
 | a tune written as a song     | `export_song --song` (`song.sidsong`)          |
 | the reference player         | `crates/sid-player/src/songplay.rs` (`SongPlayer`, `registers`, `writes`) |
 | what a patch does in a call  | `crates/sid-player/src/play.rs` (`Player`)    |
@@ -35,18 +36,46 @@ and replayed registers cost about 400 bytes a second.
 - Never release the format piecemeal: the open points below are settled in one draft
   (the user's rule for format changes).
 - Never write a `.sid` file that leaves something of the song out. A song that does not
-  fit is refused with the reason in words.
+  fit is refused with the reason in words, and so is one with a track that has a note.
+  The chips' part alone is `SidSong::without_tracks`; a caller that writes or plays it
+  always says which tracks (`SidSong::tracks_with_notes`) are missing. What a file
+  drops without a word is only what is not played: the chips' `mix`, for which it has
+  no place, a track without a note, and what is for people (`tempo`, `beat`, labels).
+- Never look a pattern, a track or a patch up by going through the list for each play
+  or note. `Places` in `bank.rs` has them by id (`Bank::places` for the patches);
+  `SidSong::pattern`, `track` and `Bank::find` are for one lookup.
+- Never do for each play what can be found once for its pattern (`span`, the lowest
+  and highest pitch a transposition is checked against).
+- Never copy a patch for a note or into a state. A patch may hold 64 tables of 1024
+  steps; `SongPlayer` shares each with its notes (`Arc<Patch>`), and a state has a
+  patch as the one it is, not by what it holds (`Same` in `play.rs`).
+- Never hand a player a label: `SidSong::played_notes` is `all_notes` without them.
+- Never let a file decide how much a reader says. A remark does not repeat an id
+  longer than `ID_MAX`, and `Remarks` keeps `REMARKS_MAX` of them and counts the rest.
+  A reason that is repeated for each item under it is cut short (`brief` in `bank.rs`:
+  a bank's clock or rate that takes its patches). A remark may quote a value of the
+  item it is about, which the file holds once.
 - Always check a written `.sid` file by running it: the registers after every call must
   be the song's.
+- Never read anything inside a track's `sound`, and always write it back as it was
+  read. It is the instrument's, kept as the JSON value it came as.
+- Never play a track in this repository. The reference player, the `.sid` writer and
+  the site are for the chips; an instrument's rendering is its maker's.
+- Always build a `SidSong` in code from `SidSong::default()` (`..SidSong::default()`),
+  so that a member added to the draft does not break the code.
 - Never give a pattern a rule of its own in a player. A play is its notes written out
-  (`SidSong::all_notes`), and `SongPlayer`, the `.sid` writer and `to_song` take only
-  those. Anything that reads `SidSong::notes` for the whole song is wrong for a song
+  (`SidSong::all_notes`; `played_notes` is the same without labels), and `SongPlayer`,
+  the `.sid` writer and `to_song` take only those. Anything that reads `SidSong::notes` for the whole song is wrong for a song
   with plays.
 
 ## Decided in the draft
 
 - Time is whole calls of the song's player. `clock` and `rate` say how long a call is,
-  as in a bank. `beat` (calls a beat) is a label for people; tempo is not in the format.
+  as in a bank. `beat` (calls a beat) is a label for people, and so is `tempo` (2026-12-29): changes
+  of the beat's length in cycles of the clock, for a beat that is no whole number of
+  calls or that changes. Cycles and not beats a minute: 120 a minute on PAL is 492624
+  cycles exactly, and a reader needs only `rate` to place a beat, no clock frequency.
+  Nothing is played by either.
 - The bank is inside the song, a whole `.sidpatch` version 1 document. A note names a
   patch by its `id`. Every patch is stepped once a call of the song, whatever rate the
   bank names.
@@ -68,7 +97,8 @@ and replayed registers cost about 400 bytes a second.
   from one whose patch has a filter of its own. As `replay` has it since 2026-12-22.
 - `volume` is new: `Song` has no place for it, so `to_song` leaves it out, as it does
   the labels.
-- A track is a `label` on a note. Level and pan of a chip are a mixer's, not the song's.
+- A part on a chip's voices is a `label` on its notes. Level and pan of a chip were
+  first left to a mixer; since 2026-12-29 the song may say them (`mix`, below).
 - Two players agree when the 25 registers of every chip are equal after every call and
   the gate is written as above.
 - `models`: what each chip is, a hint as the bank's `model` is; a song for two chips may
@@ -120,7 +150,112 @@ and replayed registers cost about 400 bytes a second.
     that are not played. Both fixed and held by tests
     ([gotchas.md](gotchas.md)). The worst file the limit lets through, a million notes
     in 200000 calls, is now read and played or refused in about 1.3 s in the browser's
-    wasm, with 80 to 100 MB of memory.
+    wasm, with 80 to 100 MB of memory (about 1.0 s and 50 MB since the lists are put
+    in order in place, see "Tracks"). That was the worst file of plain notes and small
+    patches; "A second look" under "Tracks" has files that were far worse.
+
+- **Tracks** (2026-12-29, asked for by the plugin repository after its user got a song
+  with a granular bass that no `.sidsong` could hold: "since the sid instrument can
+  play more than a plain sid, like grains, it must be supported"). One format for all
+  the instrument plays, not a second file around this one.
+  - A track is notes for a named instrument with that instrument's sound: `id`,
+    `name`, `instrument`, `sound`, `level`, `pan`, `notes`. The sound is an object
+    this side reads nothing of (`Track::sound` is a `json::Value`, written back member
+    for member with every number as spelled). What is in it is on the instrument's
+    page; for `undead-sid-synth` that is `docs/sidsong-sound.md` in the plugin
+    repository (settings by parameter ID, written 2026-12-29).
+  - A track's note is `at`, `length`, `note`. No voice: any number at once. No
+    velocity, no bend: not asked for, and listed as open in the spec.
+  - A play names a track in place of a voice (`Play::track`). It writes the pattern's
+    notes that have a pitch; ties, patches and the rest are a voice's and say nothing
+    there. `SidSong::placed` is the one loop both kinds of play are written out by.
+  - `level` (0 to 200 hundredths) and `pan` (-100 to 100, the far channel lowered in
+    proportion, the near one left) are the plugin's song layer's own units and law, so
+    that nothing is lost between the two. `mix` says the same for each chip.
+  - `bank` is no longer required: a song of tracks alone names no patch, and a bank
+    has at least one. A file without a bank whose notes name patches is read with
+    those notes left out and reported, where before it was not read.
+  - This crate keeps tracks and plays none. `songsid::write` refuses a song with a
+    track that has a note; `song_sid --chips-only` and the site take
+    `without_tracks()` and name what is missing (the site in its eleventh text field).
+  - A track is not reproducible to the sample (seeded grains), so no vector holds a
+    player to its sound. The vector `track` lists each track's notes written out and
+    holds the registers to those of the song without tracks.
+  - `to_song` leaves the tracks out, so a MIDI file made of a song has the chips only.
+  - An instrument may keep its own view of the song under a top-level key that is its
+    name (the plugin's tools keep the song as a model wrote it under
+    `undead-sid-synth`, and use it only while it agrees with the file). The reader
+    here passes over it like any key it does not know and the writer does not write
+    it: a song changed here must not carry a view that is no longer true.
+  - Found the same day, looking for bugs with a second reader of the diff, each tried
+    on a file made for it and on the site's wasm from Node:
+    - A lookup by id was a search of the list, once or more for each play, and the
+      check for a second use of an id likewise. Files of 3 to 4 MB with 40000 patterns
+      and plays, 40000 tracks and plays on them, or 90000 tracks took 7 to 9 s to load
+      in the browser's wasm (10 to 13 s natively). The pattern half of this was there
+      before tracks. Now under 0.1 s (`Places`).
+    - A remark for every note that cannot be read repeated the id of its track or
+      pattern, and nothing bounded the id or the number of remarks: 70000 such notes
+      under an id of 64 kB, a file of 200 kB, were 4.5 GB of remarks. An id is now 1 to
+      64 characters (`ID_MAX`, as a patch's), and a reader keeps 1000 remarks
+      (`REMARKS_MAX`) and counts the rest.
+    - A pattern without notes counts as nothing against `PLAYED_MAX`, and was still
+      gone through once for each repeat: 80000 plays of 65535 repeats each. `placed`
+      now puts nothing for such a pattern without looking.
+    - `in_order` first moved a list into a second one; it now swaps in place, with
+      one pair of numbers for each item beside the list. The worst file (half a
+      million notes written out on a voice and as many on a track, 196000 calls) loads
+      in 1.0 s with 50 MB.
+    - A song built in code with a play on a track it has not was written as a `.sid`
+      file without that play and without a word. `songsid::write` refuses it
+      (`SidSong::stray_track`). A reader never keeps such a play.
+    - A bank without a patch that says something (a clock, a notice) was dropped by
+      the writer without a word; it is refused, as every bank without a patch was
+      before today. A `sound` nested deeper than a file can be was written and then
+      not read; the writer refuses it.
+    - A track's `name` that is not a string cost the whole track and its plays; it is
+      now ignored and reported, as a song's `title` is.
+    - The schema took a play with `voice`, `track` and `chip` together. The spec did
+      not say that a track's note and a tempo change are below `calls`, that a play
+      on a track drops a note past the end, or that the reader orders them; and its
+      "`length` the pattern's" could be read as the pattern's own length.
+  - A second look the same day, with another reader of the whole load path of the
+    site. Each file was made and timed on the site's wasm from Node, before and after;
+    a load is the reading, the playing and the writing of the `.sid` file.
+    - A note's patch was looked up by a search of the bank, for each note. 16000
+      patches and a million notes written out by one play that names the last of them,
+      2.2 MB: 34.5 s. Now 0.2 s (`Bank::places`, in the reader, the writer, `to_song`
+      and `SongPlayer::new`; the bank's own check for a second use of an id likewise).
+    - Every note-on copied its patch, and the pitch program again. One patch of 64
+      chords of 1024 steps and a million note-ons, 135 kB: 24 s. Now 0.2 s.
+    - Each round of a song that goes round kept a state with a whole patch for each
+      voice, compared step by step with every state before it. The same patch held
+      over a round of one call that never repeats, 134 kB: stopped after 90 s, still
+      running. Now 0.1 s and 10 MB until it is refused.
+    - `ROUNDS` and `CALLS_MOST` bound the rounds and the calls of that search, not the
+      notes: a round of one call with a million notes in it, 1 MB, was stopped after
+      90 s. `NOTES_MOST` now bounds the notes gone through: 0.2 s.
+    - A play was checked against every note of its pattern for its transposition,
+      also a play that is then left out for `PLAYED_MAX`. 55000 plays of a pattern of
+      90000 notes, 3.6 MB: 3.6 s. Now 0.1 s (`span`, once for each pattern).
+    - A label was copied with every note a play writes out, and a label has no length
+      to keep to. One of 8000 characters on a note played 65535 times, a file of 8 kB:
+      512 MB. A player now gets no labels: 13 MB. `all_notes` and `written_out` still
+      copy them, for a caller that wants them (the plugin's tools read them).
+    - A bank's `clock` that no reader knows was quoted whole in the reason of every
+      patch it takes and again in a remark for each. A clock of 100 kB over 3000
+      patches, 500 kB: 582 MB. Now cut to 120 characters: 10 MB.
+    - A tie that starts a pitch program, and a second tie on the voice in the same
+      call (or a state taken before the voice's next call, as after a plain note and a
+      program tie in the last call of a round): the program's age was a difference
+      that wrapped, and a slide the new program ends in never slid. `Note::pitch_age`
+      is None there. The tests run in release, where no overflow is checked, so none
+      saw it; `a_program_tied_on_and_tied_again_in_one_call_still_slides` holds it.
+    - The writer wrote a `beat` that the reader ignores (0, or above 65535); refused.
+    - Not done: the ids' index is a `HashMap`, whose keys are fixed in wasm32
+      (INFERRED from the standard library, not tried). Ids made to collide would slow
+      a load again, by seconds at most for 40000 of them (INFERRED), and cost whoever
+      makes them billions of hashes; the file harms only the page it is dropped on.
 
 ## Measured (2026-12-28)
 
@@ -249,7 +384,8 @@ and replayed registers cost about 400 bytes a second.
   option, tests (2026-12-28).
 - [x] 2. A player in calls (2026-12-28): `songplay::SongPlayer`, and `registers` and
   `writes` over it. `play::Player` got what it had not: a note by its pitch in cents
-  (`note_on_cents`, so `cents` is exact), `tie_pitch`, `tie_program` and `hold_filter`;
+  (`note_on_cents`, so `cents` is exact; since 2026-12-29 it and `tie_program` take the
+  patch shared, an `Arc<Patch>`), `tie_pitch`, `tie_program` and `hold_filter`;
   its own vectors pass unchanged. Tests: the three ties and the tuning, the gate edge,
   whose the filter is, a song that goes round, the three original tunes against their
   replay. Left: test vectors for songs, as the bank has them.
@@ -263,7 +399,8 @@ and replayed registers cost about 400 bytes a second.
   same day (twenty-four): a play on three voices of two chips, ties over a play's
   border, the order within a call, a play over the loop's seam. The test also holds
   each of them to the song written out: the same registers and the same `.sid` file,
-  byte for byte.
+  byte for byte. One more for tracks (twenty-five): the notes a reader finds on each
+  track, and the registers those of the song without them.
 - [x] 3. A PSID writer (2026-12-29): `songsid::write`, tool `song_sid`. See "The file".
 - [x] 4. The writes of a written file with their real cycles, for sound: nothing new. A
   written file is a tune like any other, and `sid2wav`, `psid_trace`,
@@ -278,6 +415,9 @@ held to is what it plays. As built:
   of each chip and what each gate did. The file is made of that and not of the notes,
   which is why it is exact: every rule of the spec is in one place, the reference
   player, and the 6502 knows none of them.
+- (In this section a track is a list of blocks in the written file, the writer's own
+  word from before the format had tracks. It has nothing to do with `tracks` of a
+  song, which are never in a file.)
 - A track for each voice (its seven registers) and one for each chip's shared registers
   ($D415 to $D418). A voice's track is cut into blocks where a note of the song begins
   on it, tied or not; a shared track is one block. Equal blocks are kept once. A track
@@ -297,7 +437,14 @@ held to is what it plays. As built:
   not keep the rounds apart for ever, and a program that goes round is found by its
   place in its round. A file can thus hold several rounds before it repeats (a pulse
   width that takes four calls to go round, in a round of six calls: two rounds).
-  `ROUNDS` bounds the search, and `CALLS_MOST` the calls played for it.
+  `ROUNDS` bounds the search, `CALLS_MOST` the calls played for it and `NOTES_MOST`
+  the notes gone through.
+- A patch is in that state as the one it is (`Same` in `play.rs`), and so is the patch
+  whose pitch program a tie started. Two patches of the bank that hold the same, or two
+  with the same pitch program, are told apart: where the intro leaves a voice with one
+  and the round with the other, the file holds a round more than it needs (INFERRED
+  from the code; no song at hand does it). Comparing what they hold is what a file
+  of 134 kB made last past 90 s.
 - The song's filter is in that state by what the last move sets (a line under way by
   how far along it is), not by which move it was: a round that ends with the filter
   where the intro left it begins as the first did. Found 2026-12-29: with the move
@@ -313,6 +460,8 @@ held to is what it plays. As built:
 Limits, all refused in words:
 
 - About 48.8 kB for lists and blocks. The table under "Measured" says what fits.
+- `NOTES_MOST` notes gone through in the rounds played to find where a song repeats: a
+  song that starts two notes on a voice in every call of `CALLS_MOST` stays below it.
 - `CALLS_MOST` calls, of the song or of the rounds played to find where it repeats.
   Every call played is kept until the file is written. Found 2026-12-29, when the
   site began to write files: a song with a round of 3000 calls that never repeats was
@@ -348,7 +497,9 @@ Not done, and where bytes are left:
 
 ## Open
 
-- Everything under "Open" in `docs/sidsong.md`: the voice-3 bit, more than three chips.
+- Everything under "Open" in `docs/sidsong.md`: the voice-3 bit, more than three chips,
+  what a track's note cannot say (how hard, a bend, a sound that moves), a name for a
+  chip.
   The name `.sidsong` is free in the plugin repository.
 - A glide by a fixed register step a call, as tunes and Sidplayer's portamento have
   it, is not something a note can say: `slide` is a length. Extracted songs keep such

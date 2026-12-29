@@ -161,3 +161,59 @@ Non-obvious traps in the SID crates and the harness, with the symptom that revea
   A song's plays can write out a million notes; notes that are not played have no next
   note, and `SongPlayer::new` took four minutes on such a file (2026-12-29). One pass
   from the end with the next note of each voice kept along the way.
+
+- **Every sort of a new type is about 5 kB of the site's wasm.** Three `sort_by_key`
+  calls for the tracks of a song grew `sid_web.wasm` by 15 kB (2026-12-29). The lists of
+  a song are ordered by `in_order` in `sidsong.rs`, which sorts pairs of a time and a
+  place with the one sort there is; with it the whole of tracks cost 332 bytes. Compare
+  the size `build-web.sh` prints before and after a change to what the site loads.
+
+- **A lookup by name inside a loop over a file's list is quadratic, and a file chooses
+  both lengths.** 40000 patterns and 40000 plays, 3 MB of JSON, took 9 s to load in the
+  site's wasm (2026-12-29): each play searched the patterns, and each pattern searched
+  those before it for its id. Build the index once (`Places` in `bank.rs`). Try a
+  new list of the format with tens of thousands of entries before calling it done.
+  The same trap was one list further on: each note's patch was searched for in the
+  bank, 34 s for a million notes and 16000 patches (`Bank::places`). When a lookup is
+  fixed, look for every other list that is searched by name.
+
+- **A remark that quotes a name, pushed once for each bad item, lets a file choose the
+  product.** An id of 64 kB and 70000 unreadable notes under it: 4.5 GB of remarks from
+  a 200 kB file. Bound the name (`ID_MAX`) and the count (`REMARKS_MAX`), and keep a
+  quoted value out of any remark that repeats. A value of the file above the items is
+  the same trap: a bank's unknown `clock` of 100 kB, quoted in the reason of each of
+  3000 patches under it, was 582 MB (`brief` in `bank.rs`). A remark may quote what its
+  own item holds, which the file has once.
+
+- **A limit counted in notes does not bound a loop counted in repeats.** A pattern
+  without notes counts as zero against `PLAYED_MAX` however often it is played, and
+  writing it out still went round once for each of 65535 repeats of each of 80000 plays.
+  Whatever a limit multiplies, check the loop for the case where one factor is zero.
+
+- **A copy for each note of something a file can make large.** A patch may be a megabyte
+  (64 chords of 1024 steps) and a label any length. A note-on that copied its patch, a
+  state that held one for each voice of each round, and a label copied with each note a
+  play writes out made files of 8 to 135 kB take 24 s, more than the 90 s one was given,
+  and 512 MB (2026-12-29).
+  Share the large thing (`Arc<Patch>`), compare it as the one it is where a file sets
+  how often it is compared (`Same` in `play.rs`), and leave out what the code at hand
+  does not read (`SidSong::played_notes`).
+
+- **A check made for each play that goes through its pattern.** The transposition was
+  checked against every note of the pattern, for each play: 55000 plays times 90000
+  notes, 3.6 s. What depends on the pattern alone is found once for the pattern
+  (`span` in `sidsong.rs`).
+
+- **Rounds and calls were bounded, notes were not.** A search bounded by two counts can
+  still do a third without end: 4096 rounds of one call with a million notes in it.
+  Name what the loop body costs and bound that (`NOTES_MOST` in `songsid.rs`).
+
+- **`cargo test --release` checks no overflow.** `age - pitch_from` in `play.rs` went
+  below zero after a tie that starts a pitch program and wrapped: no panic, a wrong
+  pitch from a song file (2026-12-29). Every test here runs in release. Where a
+  difference of two counts can be negative, take it with `checked_sub` and say what
+  None means.
+
+- **`BTreeMap` in the site's wasm cost 13 kB more than a `HashMap` of a type already
+  in it.** A generic collection is paid for once for each set of types. Reuse one that
+  is there (`HashMap<Vec<u8>, usize>`, as `songsid.rs` has) before adding another.

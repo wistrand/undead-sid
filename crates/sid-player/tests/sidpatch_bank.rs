@@ -263,6 +263,11 @@ fn the_top_level() {
     let bank = Bank::parse(&format!(r#"{{"sidpatch": 1, "clock": "secam", "patches": [{{"id": "a", "name": "a", {PLAIN}}}, {{"id": "b", "name": "b", "clock": "ntsc", {PLAIN}}}]}}"#)).unwrap();
     assert!(bank.patches[0].patch.as_ref().is_err_and(|why| why.contains("the file's clock \"secam\" is not known")));
     assert!(bank.patches[1].patch.is_ok());
+    // The reason is said for each patch it takes, and is short however long the value.
+    let long = "x".repeat(5000);
+    let bank = Bank::parse(&format!(r#"{{"sidpatch": 1, "clock": "{long}", "patches": [{{"id": "a", "name": "a", {PLAIN}}}, {{"id": "b", "name": "b", "clock": "ntsc", {PLAIN}}}]}}"#)).unwrap();
+    assert!(bank.patches[0].patch.as_ref().is_err_and(|why| why.starts_with("the file's clock \"xxx") && why.len() < 130));
+    assert!(bank.remarks.iter().all(|remark| remark.len() < 200), "{:?}", bank.remarks);
 
     // A rate that is wrong takes the patches that would step at it: on the file's clock,
     // with no rate of their own.

@@ -70,7 +70,7 @@ fn play(song: &SidSong, calls: i64) -> String {
 #[test]
 fn the_reference_player_leaves_the_registers_of_every_vector() {
     let vectors = vectors();
-    assert!(vectors.len() >= 24, "{} vectors", vectors.len());
+    assert!(vectors.len() >= 25, "{} vectors", vectors.len());
     for path in vectors {
         let name = path.file_stem().unwrap().to_string_lossy().to_string();
         let vector = json::parse(&std::fs::read_to_string(&path).unwrap()).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -86,11 +86,24 @@ fn the_reference_player_leaves_the_registers_of_every_vector() {
             assert_eq!(found, wanted, "{name}: the registers after call {call}");
         }
         assert_eq!(found.lines().count(), wanted.lines().count(), "{name}: the calls");
+        // A vector with tracks: the notes a reader finds on each, and the chips as they
+        // are without them.
+        let listed = vector.get("tracks").map(|tracks| tracks.as_object().expect("tracks by their ids"));
+        assert_eq!(listed.is_some(), !song.tracks.is_empty(), "{name}: a vector with tracks lists their notes");
+        for (id, notes) in listed.unwrap_or(&[]) {
+            let wanted: Vec<[i64; 3]> = notes.as_array().expect("a list of notes").iter().map(|note| std::array::from_fn(|at| note.as_array().and_then(|note| note.get(at)).and_then(Value::as_i64).expect("[at, length, note]"))).collect();
+            let found: Vec<[i64; 3]> = song.track_notes(id).iter().map(|note| [note.at as i64, note.length as i64, note.note as i64]).collect();
+            assert!(song.track(id).is_some() && found == wanted, "{name}: the notes of track {id}: {found:?}");
+        }
+        if !song.tracks.is_empty() {
+            assert_eq!(listed.map(|listed| listed.len()), Some(song.tracks.len()), "{name}");
+            assert!(play(&song.clone().without_tracks(), vector.get("calls").and_then(Value::as_i64).unwrap()) == found, "{name}: the registers without the tracks");
+        }
     }
 }
 
-/// A song read, written and read again plays the same registers, a song with plays the
-/// same as with them written out, and so does the
+/// A song read, written and read again plays the same registers and has the same
+/// tracks, a song with plays the same as with them written out, and so does the
 /// `.sid` file written of it: the writer holds the file to the reference player.
 #[test]
 fn every_vector_is_written_as_a_song_and_as_a_sid_file() {
@@ -102,11 +115,18 @@ fn every_vector_is_written_as_a_song_and_as_a_sid_file() {
         let again = SidSong::parse(&song.to_json().unwrap_or_else(|e| panic!("{name}: {e}"))).unwrap();
         assert_eq!(play(&again, calls), play(&song, calls), "{name}: written and read again");
         assert!(again.patterns == song.patterns && again.plays == song.plays, "{name}: the patterns and the plays, written and read again");
+        assert!(again.tracks == song.tracks && again.mix == song.mix && again.tempo == song.tempo, "{name}: the tracks, the mix and the tempo, written and read again");
+        // A file is of the chips: a song with a track that has a note is refused whole.
+        let whole = song;
+        let song = whole.clone().without_tracks();
+        assert_eq!(sid_player::songsid::write(&whole).is_err(), !whole.tracks_with_notes().is_empty(), "{name}");
         let written = sid_player::songsid::write(&song).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(written.back.is_some(), song.loop_at.is_some(), "{name}");
         // A song with plays is the song they write out: the same registers, the same file.
         if !song.plays.is_empty() {
-            let flat = song.written_out();
+            let flat = whole.written_out();
+            assert!(flat.tracks.iter().all(|track| track.notes == whole.track_notes(&track.id)), "{name}");
+            let flat = flat.without_tracks();
             assert!(flat.plays.is_empty() && flat.notes.len() > song.notes.len(), "{name}");
             assert_eq!(play(&flat, calls), play(&song, calls), "{name}: written out");
             assert!(sid_player::songsid::write(&flat).unwrap().bytes == written.bytes, "{name}: the file of the song written out");

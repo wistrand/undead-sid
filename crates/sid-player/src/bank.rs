@@ -4,10 +4,12 @@
 //!
 //! This is the format's own model. [crate::patch::Patch] is the older one that the
 //! extractor writes and [crate::patch::PatchSynth] plays; [Patch::from_version0] takes
-//! one to the other as "From version 0" in the spec says. Nothing plays a [Patch] yet.
+//! one to the other as "From version 0" in the spec says. [crate::play::Player] plays a
+//! [Patch].
 
 use crate::json::{self, Value};
 use crate::patch as v0;
+use std::collections::HashMap;
 
 #[path = "bank_tables.rs"]
 mod tables;
@@ -747,6 +749,43 @@ impl Patch {
     }
 }
 
+/// Where each thing of a list is, by its id: the first with an id. A play is looked up
+/// here once. A search of the list for every play is the plays times the patterns, and
+/// a file of 3 MB with 40000 of each took ten seconds to read; a search of the bank for
+/// every note of a million that a play wrote out, 34 s (2026-12-29). A hash map
+/// of the id's bytes, as the .sid writer has one of blocks: the site's wasm then holds
+/// that code once, where a BTreeMap of strings was 13 kB more.
+pub(crate) struct Places(HashMap<Vec<u8>, usize>);
+
+impl Places {
+    pub(crate) fn of<'a>(ids: impl Iterator<Item = &'a str>) -> Places {
+        let mut places = Places(HashMap::new());
+        for (place, id) in ids.enumerate() {
+            places.0.entry(id.as_bytes().to_vec()).or_insert(place);
+        }
+        places
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<usize> {
+        self.0.get(id.as_bytes()).copied()
+    }
+
+    /// The place of an id that had none; one that had keeps its own.
+    pub(crate) fn add(&mut self, id: &str, place: usize) {
+        self.0.entry(id.as_bytes().to_vec()).or_insert(place);
+    }
+}
+
+/// A reason that is said once for each patch it takes with it, cut short: the value it
+/// quotes is the file's and may be all of the file, and a clock of 100 kB that no
+/// reader knows, with 3000 patches under it, was 582 MB (2026-12-29).
+fn brief(reason: String) -> String {
+    match reason.char_indices().nth(120) {
+        None => reason,
+        Some((end, _)) => format!("{}...", &reason[..end]),
+    }
+}
+
 impl Bank {
     /// The clock a patch of this bank is for.
     pub fn clock_of(&self, patch: &Patch) -> Clock {
@@ -763,6 +802,16 @@ impl Bank {
     /// The first slot with this id: what a song means by it.
     pub fn find(&self, id: &str) -> Option<&Slot> {
         self.patches.iter().find(|slot| slot.id.as_deref() == Some(id))
+    }
+
+    /// Where each patch is, by its id. For whoever looks up a patch for each note of a
+    /// song: [Bank::find] goes through the bank each time.
+    pub(crate) fn places(&self) -> Places {
+        let mut places = Places::of([].into_iter());
+        for (place, id) in self.patches.iter().enumerate().filter_map(|(place, slot)| slot.id.as_deref().map(|id| (place, id))) {
+            places.add(id, place);
+        }
+        places
     }
 
     /// Read a bank of either version: version 1 if the first character that is not
@@ -794,13 +843,13 @@ impl Bank {
         if let Some(clock) = value.get("clock") {
             match clock.as_str().and_then(Clock::named) {
                 Some(clock) => bank.clock = clock,
-                None => no_clock = Some(format!("the file's clock {clock} is not known")),
+                None => no_clock = Some(brief(format!("the file's clock {clock} is not known"))),
             }
         }
         let mut no_rate = None;
         match int_or(value, "rate", RATE.0, RATE.1) {
             Ok(rate) => bank.rate = rate.map(|rate| rate as u32),
-            Err(e) => no_rate = Some(format!("the file's {e}")),
+            Err(e) => no_rate = Some(brief(format!("the file's {e}"))),
         }
         bank.remarks.extend(no_clock.iter().chain(&no_rate).cloned());
 
@@ -838,6 +887,7 @@ impl Bank {
         }
         bank.remarks.extend(ignored);
 
+        let mut taken = Places::of([].into_iter());
         for (place, item) in list.iter().enumerate() {
             let short = |text: &&str| (1..=64).contains(&text.chars().count());
             let id = item.get("id").and_then(Value::as_str).filter(short).map(str::to_string);
@@ -858,7 +908,10 @@ impl Bank {
                     patch = Err(why.clone());
                 }
             }
-            let known = id.as_deref().is_some_and(|id| bank.find(id).is_some());
+            let known = id.as_deref().is_some_and(|id| taken.get(id).is_some());
+            if let Some(id) = id.as_deref() {
+                taken.add(id, place);
+            }
             let label = format!("patch {} ({})", place + 1, id.as_deref().or(name).unwrap_or("no id"));
             if known {
                 bank.remarks.push(format!("{label}: a patch before it has the same id, so no song can name this one"));
