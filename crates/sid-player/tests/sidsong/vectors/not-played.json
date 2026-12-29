@@ -1,0 +1,20 @@
+{
+  "rule": "A note without a pitch or without a patch is not played: it starts nothing, ends nothing, and is not the next note of its voice for a tie",
+  "calls": 20,
+  "song": {
+    "sidsong": 1,
+    "calls": 20,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 4, "voice": 0, "note": 60, "patch": "lead"},
+      {"at": 2, "length": 4, "voice": 0, "patch": "lead"},
+      {"at": 3, "length": 2, "voice": 0, "note": 72},
+      {"at": 4, "length": 2, "voice": 0, "note": 72, "tie": "pitch"},
+      {"at": 8, "length": 4, "voice": 0, "note": 62, "patch": "lead"},
+      {"at": 12, "length": 4, "voice": 0, "patch": "lead", "tie": "pitch"},
+      {"at": 14, "length": 4, "voice": 1, "note": 50, "patch": "lead"}
+    ]
+  }
+}

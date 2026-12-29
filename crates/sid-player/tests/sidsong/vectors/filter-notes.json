@@ -1,0 +1,26 @@
+{
+  "rule": "Whose the filter is: a note whose patch has a filter of its own makes the filter the notes', and the song's moves are not written until a routed note starts; then the move the song made meanwhile is",
+  "calls": 28,
+  "song": {
+    "sidsong": 1,
+    "calls": 28,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "routed", "name": "routed", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "triangle"]}], "filter": {"kind": "routed"}},
+      {"id": "own", "name": "own", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "filter": {"kind": "table", "modes": ["band"], "resonance": 3, "steps": [100, 200, 300], "end": {"kind": "hold"}}},
+      {"id": "saw", "name": "saw", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}]}
+    ]},
+    "notes": [
+      {"at": 2, "length": 3, "voice": 0, "note": 60, "patch": "routed"},
+      {"at": 8, "length": 4, "voice": 1, "note": 60, "patch": "own"},
+      {"at": 13, "length": 3, "voice": 2, "note": 55, "patch": "saw"},
+      {"at": 18, "length": 3, "voice": 2, "note": 60, "patch": "routed"},
+      {"at": 22, "length": 3, "voice": 1, "note": 62, "patch": "own"}
+    ],
+    "filter": [
+      {"at": 0, "cutoff": 1000, "resonance": 15, "modes": ["low"]},
+      {"at": 9, "cutoff": 50, "resonance": 0, "modes": []},
+      {"at": 15, "cutoff": 60, "resonance": 1, "modes": ["high"]},
+      {"at": 24, "cutoff": 900, "resonance": 9, "modes": ["low"]}
+    ]
+  }
+}

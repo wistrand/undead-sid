@@ -462,6 +462,15 @@ pub struct Settings {
     pub cutoff_cents: i32,
     /// How far from the middle a grain may sit, 0 to 1.
     pub spread: f32,
+    /// What puts a grain there ([Place]). PROVISIONAL, as the next.
+    pub place: Place,
+    /// With a number, a grain is two chips started on the same sample of the tune,
+    /// one on the left side alone and one on the right, this many cents apart (half
+    /// down, half up, 1200 at most): two oscillators that drift against each other
+    /// where a pan only places one. The grain's place sets the balance of the two.
+    /// Each counts as a grain for the limit, the count and the views; with one chip
+    /// free, the grain is one chip as at 0.
+    pub twin_cents: u32,
     /// The share of a grain its window takes to rise, 0 to 1: a half is the Hann
     /// window, less is a grain that starts fast and dies away long, 0 one that starts
     /// at full level (with the click that is).
@@ -522,6 +531,22 @@ pub struct Settings {
     pub level: f32,
 }
 
+/// What a grain's place between the sides follows, as far as [Settings::spread] lets it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Place {
+    /// A draw for each grain.
+    #[default]
+    Random,
+    /// The voices the grain plays ([Settings::voices]): the first on the left, the
+    /// second in the middle, the third on the right, a grain of two between its two.
+    /// A grain of all three is in the middle.
+    Voice,
+    /// The grain's note: two octaves under the capture's own pitch, or under the C
+    /// of MIDI note 60 for a note by its pitch, is the left end, two above the right.
+    /// A grain of no note is in the middle.
+    Pitch,
+}
+
 /// One filter of the chip's kind for each output side, after the grains are mixed:
 /// with it on, a grain's voices go past its own filter (the routing and mode bits of
 /// its chip cleared from its first sample on) and all of them meet in this one, so
@@ -542,17 +567,21 @@ pub struct Bus {
     /// The mix times this into the filter, and divided by it after: how hard the
     /// filter's input stage is driven. 1 is the level of one chip.
     pub drive: f32,
+    /// The right side's cutoff over the left's, in cents: half down on the left and
+    /// half up on the right, through the chip model's curve. 0 is one cutoff.
+    /// PROVISIONAL.
+    pub split_cents: i32,
 }
 
 impl Default for Bus {
     fn default() -> Bus {
-        Bus { on: false, follow: true, cutoff: 1024, resonance: 8, mode: MODE_LP, drive: 1.0 }
+        Bus { on: false, follow: true, cutoff: 1024, resonance: 8, mode: MODE_LP, drive: 1.0, split_cents: 0 }
     }
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { frozen: false, scan: ONE / 4, length: 12_000, density: 16 * ONE, scatter: 0, pitch_cents: 0, detune_cents: 0, cutoff_cents: 0, spread: 0.0, attack: 0.5, jitter: 0.0, release: 1.0, burst: 0, strum: 0, damp: 0, seek_sound: false, voices: 3, pulse_offset: 0, pulse_scatter: 0, hold_pitch: false, bus: Bus::default(), bounds: None, level: 0.5 }
+        Settings { frozen: false, scan: ONE / 4, length: 12_000, density: 16 * ONE, scatter: 0, pitch_cents: 0, detune_cents: 0, cutoff_cents: 0, spread: 0.0, place: Place::Random, twin_cents: 0, attack: 0.5, jitter: 0.0, release: 1.0, burst: 0, strum: 0, damp: 0, seek_sound: false, voices: 3, pulse_offset: 0, pulse_scatter: 0, hold_pitch: false, bus: Bus::default(), bounds: None, level: 0.5 }
     }
 }
 
@@ -1078,11 +1107,16 @@ impl Engine {
         let detune = self.random_within(s.detune_cents.min(12_000));
         let side = self.random() as f32 * (1.0 / 4_294_967_296.0) - 0.5;
         // Counted over all the chips: one that sounds past a lowered limit is in use.
-        let free = self.slots[..self.limit].iter().position(|slot| !slot.active);
-        let Some(slot) = free.filter(|_| self.slots.iter().filter(|slot| slot.active).count() < self.limit) else {
+        let room = self.limit.saturating_sub(self.slots.iter().filter(|slot| slot.active).count());
+        let mut open = self.slots[..self.limit].iter().enumerate().filter(|(_, slot)| !slot.active).map(|(at, _)| at);
+        let twin = s.twin_cents.min(1200) as i32;
+        let (first, second) = (open.next().filter(|_| room >= 1), open.next().filter(|_| room >= 2 && twin > 0));
+        let Some(first) = first else {
             self.dropped += 1;
             return next;
         };
+        // The note's distance from the middle of [Place::Pitch].
+        let key = if absolute { cents.saturating_sub(6_000) } else { cents };
         let (from, to) = self.span();
         let start = ((self.cursor >> 16) as i64).saturating_add(offset).saturating_add(scatter).clamp(from as i64, to as i64 - 1) as u64;
         let start = if s.seek_sound { self.capture.sounding_from(start, s.scatter as u64, total).clamp(from, to - 1) } else { start };
@@ -1095,29 +1129,47 @@ impl Engine {
         // Under the shared filter the grain's own is out of the way, and the cutoff
         // setting is the shared one's.
         let cutoff = if s.cutoff_cents == 0 || s.bus.on { 1.0 } else { self.tuning.ratio(s.cutoff_cents) };
-        // A note by its pitch: the frequency register the note is on this chip's clock,
-        // for the grain to take its voice to. 440 Hz is MIDI note 69.
-        let target = absolute.then(|| 440.0 * self.tuning.ratio(cents.saturating_sub(6_900)) * 16_777_216.0 / self.capture.clock_hz as f64);
-        let pitch = if absolute { ONE } else { self.tuning.ratio_fixed(cents) };
-        let edit = Edit { pitch, cutoff, pulse, hold: s.hold_pitch, bypass: s.bus.on, ..Edit::NONE };
-        let pan = (0.5 + side * s.spread.clamp(0.0, 1.0)).clamp(0.0, 1.0);
-        let serial = self.started;
-        self.started += 1;
-        let slot = &mut self.slots[slot];
-        slot.begin(&self.capture, self.rate, start, edit, if absolute { 1 } else { s.voices }, voice_draw, target);
-        slot.active = true;
-        slot.serial = serial;
-        slot.age = 0;
-        slot.length = length;
-        slot.pan = pan;
-        // Full on both sides in the middle, one side falling away from it.
-        slot.gain = [level * (2.0 * (1.0 - pan)).min(1.0), level * (2.0 * pan).min(1.0)];
-        slot.rise = rise_of(s.attack, length);
-        slot.fall = fall_of(s.release, slot.rise, length);
-        slot.owner = owner;
-        slot.fade = None;
-        slot.shape = [[0.0; 2]; SHAPE];
-        slot.scope = [0.0; SCOPE];
+        // One chip, or two with the cents between them: the left one first.
+        let chips = [Some((first, if second.is_some() { -(twin / 2) } else { 0 }, second.map(|_| 0))), second.map(|slot| (slot, twin - twin / 2, Some(1)))];
+        let mut pan = 0.5;
+        for (slot, shift, half) in chips.into_iter().flatten() {
+            let cents = cents.saturating_add(shift);
+            // A note by its pitch: the frequency register the note is on this chip's
+            // clock, for the grain to take its voice to. 440 Hz is MIDI note 69.
+            let target = absolute.then(|| 440.0 * self.tuning.ratio(cents.saturating_sub(6_900)) * 16_777_216.0 / self.capture.clock_hz as f64);
+            let pitch = if absolute { ONE } else { self.tuning.ratio_fixed(cents) };
+            let edit = Edit { pitch, cutoff, pulse, hold: s.hold_pitch, bypass: s.bus.on, ..Edit::NONE };
+            let serial = self.started;
+            self.started += 1;
+            let slot = &mut self.slots[slot];
+            slot.begin(&self.capture, self.rate, start, edit, if absolute { 1 } else { s.voices }, voice_draw, target);
+            if half != Some(1) {
+                // Both chips of a pair leave the same voices out: one place for the two.
+                let side = match s.place {
+                    Place::Random => side,
+                    Place::Voice => voice_side(slot.muted),
+                    Place::Pitch => (key as f32 / 4_800.0).clamp(-0.5, 0.5),
+                };
+                pan = (0.5 + side * s.spread.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            }
+            // Full on both sides in the middle, one side falling away from it.
+            let both = [level * (2.0 * (1.0 - pan)).min(1.0), level * (2.0 * pan).min(1.0)];
+            slot.active = true;
+            slot.serial = serial;
+            slot.age = 0;
+            slot.length = length;
+            (slot.pan, slot.gain) = match half {
+                None => (pan, both),
+                Some(0) => (0.0, [both[0], 0.0]),
+                Some(_) => (1.0, [0.0, both[1]]),
+            };
+            slot.rise = rise_of(s.attack, length);
+            slot.fall = fall_of(s.release, slot.rise, length);
+            slot.owner = owner;
+            slot.fade = None;
+            slot.shape = [[0.0; 2]; SHAPE];
+            slot.scope = [0.0; SCOPE];
+        }
         next
     }
 
@@ -1234,7 +1286,10 @@ impl Engine {
         // Not a number is 1.
         let drive = if b.drive > 0.0 { b.drive.clamp(0.05, 16.0) as f64 } else { 1.0 };
         let back = 1.0 / (SCALE * drive);
-        for (filter, side) in self.bus.iter_mut().zip([left, right]) {
+        // Half the split down on the left, the rest up on the right.
+        let split = b.split_cents.clamp(-4_800, 4_800);
+        let cutoffs = if split == 0 { [fc; 2] } else { [-(split / 2), split - split / 2].map(|cents| self.capture.cutoff_shifted(fc, self.tuning.ratio(cents))) };
+        for ((filter, side), fc) in self.bus.iter_mut().zip([left, right]).zip(cutoffs) {
             for x in side.iter_mut() {
                 let input = (*x as f64 * drive).clamp(-BUS_LIMIT, BUS_LIMIT) * SCALE;
                 let mut y = 0.0;
@@ -1245,6 +1300,14 @@ impl Engine {
             }
         }
     }
+}
+
+/// Where the voices a grain plays put it, from -0.5 (the first voice alone) to 0.5 (the
+/// third): the middle of those not in `muted`, and of all three when none is left.
+fn voice_side(muted: u8) -> f32 {
+    let kept = (0..3).filter(|v| muted >> v & 1 == 0);
+    let (sum, n) = kept.fold((0.0, 0), |(sum, n), v| (sum + (v as f32 - 1.0) * 0.5, n + 1));
+    if n == 0 { 0.0 } else { sum / n as f32 }
 }
 
 /// The samples of a grain `length` long its window rises for, at this attack.

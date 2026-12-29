@@ -20,7 +20,7 @@ const CHIP_MARK = ['', ' ╌', ' ┈'];
 
 // Changed whenever player.js, sid-worklet.js or sid_web.wasm change together, so a browser
 // or a host that caches them never pairs a new script with an old worklet or wasm.
-const BUILD = '20261228f';
+const BUILD = '20261229d';
 const EXTRA_BYTES = 50;      // a second and third chip's registers per frame, from the wasm
 const PAL_CLOCK = 985248;
 let chipClock = PAL_CLOCK;   // chip cycles per second of the loaded tune's machine (the wasm reports it)
@@ -159,7 +159,7 @@ function onWorklet(m) {
       updateButtons();
       return;
     }
-    const [name, author, released, count, sel, host, hz, clockHz, chip, chipCount] = m.text.split('\n');
+    const [name, author, released, count, sel, host, hz, clockHz, chip, chipCount, about] = m.text.split('\n');
     songs = Number(count); song = Number(sel);
     chipClock = Number(clockHz) || PAL_CLOCK;
     el.title.textContent = name || fileName;
@@ -176,7 +176,9 @@ function onWorklet(m) {
     updateButtons();
     // A file for two or three chips: all are played, summed to one channel.
     setChips(Number(chipCount) || 1);
-    if (chips > 1) setStatus('This file is written for ' + chips + ' SID chips, played together. On the roll the second is dashed' + (chips > 2 ? ' and the third dotted.' : '.'));
+    const said = [about || ''];
+    if (chips > 1) said.push('This file is written for ' + chips + ' SID chips, played together. On the roll the second is dashed' + (chips > 2 ? ' and the third dotted.' : '.'));
+    if (said.some(Boolean)) setStatus(said.filter(Boolean).join(' '));
   } else if (m.type === 'frames') {
     // seconds is how much audio has been rendered; each frame carries its own time.
     // A worklet script from before `at` existed (a stale cached copy) sends none; without
@@ -432,7 +434,8 @@ function drawScope() {
 
 async function openFile(f) {
   if (!f) return;
-  if (f.size > 131072) { setStatus('That file is too large to be a .sid tune.'); return; }
+  // The wasm's input buffer (IN_CAP in crates/sid-web/src/lib.rs): room for a song as JSON.
+  if (f.size > 4194304) { setStatus('That file is too large to be a .sid tune or a song.'); return; }
   fileName = f.name;
   // Started here, inside the pick or the drop: after the file has been read the browser
   // no longer takes this for the user's own action.

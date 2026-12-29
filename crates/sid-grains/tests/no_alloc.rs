@@ -45,7 +45,7 @@ fn processing_allocates_nothing() {
         let mut engine = Engine::new(Capture::new(model, PAL_CLOCK_HZ, true, writes.clone(), total, 200), 48_000, 6, 11);
         // Every path: grains from cycle zero and from checkpoints, both edits, the end
         // of the capture, grains dropped, a seek, new settings and a loop on the way.
-        engine.set_settings(Settings { frozen: false, scan: 6 * ONE, length: 9_000, density: 60 * ONE, scatter: 40_000, pitch_cents: 500, detune_cents: 300, cutoff_cents: 700, spread: 1.0, attack: 0.1, jitter: 0.4, release: 0.2, burst: 0, strum: 900, damp: 300, seek_sound: true, voices: 2, pulse_offset: 300, pulse_scatter: 900, hold_pitch: true, bus: sid_grains::Bus { on: true, follow: false, cutoff: 1500, resonance: 12, mode: 0x10, drive: 2.0 }, bounds: None, level: 0.3 });
+        engine.set_settings(Settings { frozen: false, scan: 6 * ONE, length: 9_000, density: 60 * ONE, scatter: 40_000, pitch_cents: 500, detune_cents: 300, cutoff_cents: 700, spread: 1.0, place: sid_grains::Place::Voice, twin_cents: 12, attack: 0.1, jitter: 0.4, release: 0.2, burst: 0, strum: 900, damp: 300, seek_sound: true, voices: 2, pulse_offset: 300, pulse_scatter: 900, hold_pitch: true, bus: sid_grains::Bus { on: true, follow: false, cutoff: 1500, resonance: 12, mode: 0x10, drive: 2.0, split_cents: 400 }, bounds: None, level: 0.3 });
         let (mut left, mut right) = ([0.0f32; 128], [0.0f32; 128]);
         COUNT.with(|c| c.set(0));
         COUNTING.with(|c| c.set(true));

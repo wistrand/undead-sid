@@ -5,11 +5,14 @@
 //!        [--rate HZ] [--model 6581|8580] [--clock pal|ntsc] [--seed N] [--tail FRAMES]
 //!        [--voices 1|2|3] [--pulse N] [--pulse-scatter N] [--hold]
 //!        [--bus follow|lp|bp|hp|notch] [--bus-cutoff 0..2047] [--bus-res 0..15] [--drive X]
+//!        [--twin CENTS] [--place random|voice|pitch] [--split CENTS]
 //!
 //! The second and third lines are the settings beyond the prototype's: how many voices
 //! a grain plays, its pulse width moved (signed, in register steps) and scattered, a
 //! voice held through an arpeggio, and the shared filter: `follow` for the tune's own
-//! settings at the cursor, or a kind with the cutoff, resonance and drive given.
+//! settings at the cursor, or a kind with the cutoff, resonance and drive given. The
+//! fourth is the width: a grain as two chips so many cents apart, one for each side,
+//! what a grain's place follows, and the shared filter's right cutoff over its left.
 //!
 //! The presets are the prototype's, as starting points (agent_docs/plan-granular-sid.md,
 //! "Controls"): amber-haze, frozen-glass, bit-rain, low-orbit, single-grain. A start
@@ -17,7 +20,7 @@
 //! machine they were taken on.
 
 use sid_core::{trace, ChipModel, NTSC_CLOCK_HZ, PAL_CLOCK_HZ};
-use sid_grains::{Bus, Capture, Engine, Settings, ONE};
+use sid_grains::{Bus, Capture, Engine, Place, Settings, ONE};
 use std::io::Write;
 use std::time::Instant;
 
@@ -36,7 +39,7 @@ const PRESETS: [(&str, u64, bool, u64, u32, u64, i32, u32, i32); 5] = [
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: render_grains <trace.regstream> <out.wav> [--preset NAME] [--secs N] [--grains N] [--rate HZ] [--model 6581|8580] [--clock pal|ntsc] [--seed N] [--tail FRAMES] [--voices 1|2|3] [--pulse N] [--pulse-scatter N] [--hold] [--bus follow|lp|bp|hp|notch] [--bus-cutoff N] [--bus-res N] [--drive X]");
+        eprintln!("usage: render_grains <trace.regstream> <out.wav> [--preset NAME] [--secs N] [--grains N] [--rate HZ] [--model 6581|8580] [--clock pal|ntsc] [--seed N] [--tail FRAMES] [--voices 1|2|3] [--pulse N] [--pulse-scatter N] [--hold] [--bus follow|lp|bp|hp|notch] [--bus-cutoff N] [--bus-res N] [--drive X] [--twin CENTS] [--place random|voice|pitch] [--split CENTS]");
         std::process::exit(2);
     }
     let option = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str);
@@ -57,7 +60,7 @@ fn main() {
     };
     let rate = number("--rate", 48_000) as u32;
     let drive = option("--drive").map_or(1.0, |s| s.parse::<f32>().expect("--drive takes a number"));
-    let filter = |mode: u8| Bus { on: true, follow: false, cutoff: number("--bus-cutoff", 1024).min(2047) as u16, resonance: number("--bus-res", 8).min(15) as u8, mode, drive };
+    let filter = |mode: u8| Bus { on: true, follow: false, cutoff: number("--bus-cutoff", 1024).min(2047) as u16, resonance: number("--bus-res", 8).min(15) as u8, mode, drive, split_cents: 0 };
     let bus = match option("--bus") {
         None => Bus::default(),
         Some("follow") => Bus { on: true, follow: true, drive, ..Bus::default() },
@@ -66,6 +69,13 @@ fn main() {
         Some("hp") => filter(0x40),
         Some("notch") => filter(0x50),
         Some(other) => panic!("unknown --bus {other} (follow|lp|bp|hp|notch)"),
+    };
+    let bus = Bus { split_cents: option("--split").map_or(0, |s| s.parse::<i32>().expect("--split takes a whole number")), ..bus };
+    let place = match option("--place") {
+        None | Some("random") => Place::Random,
+        Some("voice") => Place::Voice,
+        Some("pitch") => Place::Pitch,
+        Some(other) => panic!("unknown --place {other} (random|voice|pitch)"),
     };
     let pulse_offset = option("--pulse").map_or(0, |s| s.parse::<i32>().expect("--pulse takes a whole number"));
     let ms = |t: u64| t * rate as u64 / 1000;
@@ -86,6 +96,8 @@ fn main() {
         detune_cents: detune,
         cutoff_cents: cutoff * 100,
         spread: 0.7,
+        place,
+        twin_cents: number("--twin", 0) as u32,
         attack: 0.5,
         jitter: 0.0,
         release: 1.0,

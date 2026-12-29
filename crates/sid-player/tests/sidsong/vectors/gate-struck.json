@@ -1,0 +1,21 @@
+{
+  "rule": "The gate: a note that ends in the call the next of its voice starts in gets its note-off and then the note-on, the gate cleared and set in that call; with a call between them the gate is down for it",
+  "calls": 20,
+  "song": {
+    "sidsong": 1,
+    "calls": 20,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}},
+      {"id": "saw", "name": "saw", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}]}
+    ]},
+    "notes": [
+      {"at": 0, "length": 5, "voice": 0, "note": 60, "patch": "lead"},
+      {"at": 5, "length": 5, "voice": 0, "note": 60, "patch": "lead"},
+      {"at": 10, "length": 4, "voice": 0, "note": 60, "patch": "lead"},
+      {"at": 15, "length": 5, "voice": 0, "note": 60, "patch": "lead"},
+      {"at": 0, "length": 6, "voice": 2, "note": 40, "patch": "saw"},
+      {"at": 6, "length": 6, "voice": 2, "note": 40, "patch": "saw"},
+      {"at": 12, "length": 6, "voice": 2, "note": 43, "patch": "saw"}
+    ]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "rule": "Playing a song, 3: a pitch or program tie on a voice that holds no note, none started or the last one let go, is played as a note without a tie",
+  "calls": 20,
+  "song": {
+    "sidsong": 1,
+    "calls": 20,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}},
+      {"id": "vib", "name": "vib", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 1000, "step": 100}, "pitch": {"kind": "table", "steps": [0, 30, 0, -30], "end": {"kind": "loop"}}}
+    ]},
+    "notes": [
+      {"at": 2, "length": 4, "voice": 0, "note": 60, "patch": "lead", "tie": "pitch"},
+      {"at": 0, "length": 3, "voice": 1, "note": 48, "patch": "vib"},
+      {"at": 6, "length": 4, "voice": 1, "note": 50, "patch": "lead", "tie": "program"},
+      {"at": 12, "length": 4, "voice": 1, "note": 52, "patch": "vib", "tie": "pitch"}
+    ]
+  }
+}

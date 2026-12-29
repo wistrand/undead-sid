@@ -1,0 +1,27 @@
+{
+  "rule": "A note: slide on a note tied by pitch or program takes the pitch from where the held note's own pitch stands to the note's in a line in cents over so many calls, the pitch program on top of it; a tie during a slide sets out from where it stands; a slide runs on after the note-off; on a note that is not tied, or tied to nothing, it means nothing",
+  "calls": 60,
+  "song": {
+    "sidsong": 1,
+    "calls": 60,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "saw", "name": "saw", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}]},
+      {"id": "vib", "name": "vib", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 1000, "step": 100}, "pitch": {"kind": "table", "steps": [0, 30, 0, -30], "end": {"kind": "loop"}}},
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 6, "voice": 0, "note": 60, "patch": "saw"},
+      {"at": 6, "length": 10, "voice": 0, "note": 62, "patch": "saw", "tie": "pitch", "slide": 8},
+      {"at": 16, "length": 4, "voice": 0, "note": 60, "patch": "saw", "tie": "pitch", "slide": 1},
+      {"at": 20, "length": 4, "voice": 0, "note": 72, "patch": "saw", "tie": "pitch", "slide": 12},
+      {"at": 24, "length": 3, "voice": 0, "note": 60, "patch": "saw", "tie": "pitch", "slide": 7},
+      {"at": 0, "length": 8, "voice": 1, "note": 57, "patch": "vib"},
+      {"at": 8, "length": 12, "voice": 1, "note": 64, "patch": "lead", "tie": "program", "slide": 5},
+      {"at": 20, "length": 10, "voice": 1, "note": 57, "patch": "vib", "tie": "pitch", "slide": 3},
+      {"at": 2, "length": 4, "voice": 2, "note": 48, "patch": "saw", "tie": "pitch", "slide": 9},
+      {"at": 10, "length": 4, "voice": 2, "note": 55, "patch": "saw", "slide": 9},
+      {"at": 16, "length": 4, "voice": 2, "note": 60, "patch": "lead", "tie": "strike", "slide": 9},
+      {"at": 40, "length": 6, "voice": 2, "note": 50, "patch": "saw", "tie": "program", "slide": 4}
+    ]
+  }
+}

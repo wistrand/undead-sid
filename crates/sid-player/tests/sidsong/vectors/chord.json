@@ -1,0 +1,17 @@
+{
+  "rule": "A note names the chord of its patch that it plays, and one that names none plays the first",
+  "calls": 14,
+  "song": {
+    "sidsong": 1,
+    "calls": 14,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "arp", "name": "arp", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "pitch": {"kind": "chords", "chords": [{"steps": [0, 400, 700], "end": {"kind": "loop"}}, {"steps": [0, 300, 700], "end": {"kind": "loop"}}]}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 7, "voice": 0, "note": 60, "patch": "arp"},
+      {"at": 0, "length": 7, "voice": 1, "note": 60, "patch": "arp", "chord": 1},
+      {"at": 7, "length": 7, "voice": 0, "note": 55, "patch": "arp", "chord": 1},
+      {"at": 7, "length": 7, "voice": 1, "note": 55, "patch": "arp", "chord": 5}
+    ]
+  }
+}

@@ -5,15 +5,15 @@
 
 // Changed whenever grains.js, grains-worklet.js or sid_grains.wasm change together, with
 // the ?v= in grains.html.
-const BUILD = '20261228f';
+const BUILD = '20261229d';
 const statsLine = document.createElement('span');
 // Chips made for the pool. "grains at once" picks how many of them are used.
 const POOL = 64;
 
 const $ = (id) => document.getElementById(id);
 const el = {};
-for (const id of ['player', 'file', 'title', 'by', 'tags', 'playBtn', 'prevBtn', 'nextBtn', 'song', 'model', 'chip', 'clock', 'seconds', 'source', 'note', 'vol', 'map', 'stats', 'frozen', 'auto', 'keys', 'skip', 'hold', 'abs', 'voices', 'filter', 'fmode', 'piano', 'status',
-  'scan', 'length', 'density', 'scatter', 'max', 'pitch', 'detune', 'cutoff', 'spread', 'level', 'attack', 'jitter', 'pw', 'pws', 'fcut', 'fres', 'drive']) el[id] = $(id);
+for (const id of ['player', 'file', 'title', 'by', 'tags', 'playBtn', 'prevBtn', 'nextBtn', 'song', 'model', 'chip', 'clock', 'seconds', 'source', 'note', 'vol', 'map', 'stats', 'frozen', 'auto', 'keys', 'skip', 'hold', 'abs', 'voices', 'place', 'filter', 'fmode', 'piano', 'status',
+  'scan', 'length', 'density', 'scatter', 'max', 'pitch', 'detune', 'cutoff', 'spread', 'level', 'attack', 'jitter', 'pw', 'pws', 'fcut', 'fres', 'drive', 'twin', 'split']) el[id] = $(id);
 
 const SLIDERS = {
   scan: (v) => v.toFixed(2) + 'x',
@@ -32,6 +32,8 @@ const SLIDERS = {
   fcut: (v) => String(v),
   fres: (v) => String(v),
   drive: (v) => v.toFixed(2) + 'x',
+  twin: (v) => v ? v + ' ct' : 'off',
+  split: (v) => v ? (v / 100).toFixed(1) + ' st' : 'off',
   attack: (v) => v + ' %, ' + Math.round(v / 100 * Number(el.length.value)) + ' ms',
 };
 
@@ -88,6 +90,9 @@ function settings() {
     busCutoff: v('fcut'),
     busResonance: v('fres'),
     drive: v('drive'),
+    place: Number(el.place.value),
+    twin: v('twin'),
+    split: v('split'),
     level: el.auto.checked ? v('level') / Math.sqrt(overlap) : v('level'),
   };
 }
@@ -95,7 +100,7 @@ function settings() {
 // The sliders, boxes and lists are kept in the browser between visits, as the file is.
 const SETTINGS = 'undead-sid.grains.settings';
 const BOXES = ['frozen', 'auto', 'skip', 'hold', 'abs'];
-const LISTS = ['voices', 'filter', 'fmode'];
+const LISTS = ['voices', 'place', 'filter', 'fmode'];
 function keepSettings() {
   const kept = {};
   for (const id in SLIDERS) kept[id] = el[id].value;
@@ -664,7 +669,7 @@ el.skip.addEventListener('change', send);
 el.hold.addEventListener('change', send);
 // Notes held are of the kind they were pressed as: let them go.
 el.abs.addEventListener('change', () => { releaseAll(); keepSettings(); });
-for (const id of ['voices', 'filter', 'fmode']) el[id].addEventListener('change', send);
+for (const id of ['voices', 'place', 'filter', 'fmode']) el[id].addEventListener('change', send);
 el.keys.addEventListener('change', keysMode);
 window.addEventListener('blur', releaseAll);
 

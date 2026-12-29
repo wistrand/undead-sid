@@ -281,7 +281,8 @@ Still to settle:
   cutoff. Inferred: the last note started, as the spec says for the fixed filter. Not
   measured.
 - How a song names a patch's id: in the MIDI file, and in the plugin's `mapping.json`.
-  The spec leaves it to the song format.
+  The spec leaves it to the song format. In the draft of one, a note's `patch` is the id
+  ([plan-song-format.md](plan-song-format.md), 2026-12-28).
 - A stacked patch: one note on all three voices of a chip, each voice its own patch
   (`sid_instrument::Patch::stack`, 2026-12-27, built for the plugin; the extractor
   finds none and is not asked to). The format has no word for it: a patch is one

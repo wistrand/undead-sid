@@ -1,0 +1,19 @@
+{
+  "rule": "Playing a song, 2: the low four bits of $D418 are the volume of the last move so far, 15 before the first, and the mode bits are left as they are",
+  "calls": 16,
+  "song": {
+    "sidsong": 1,
+    "calls": 16,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "own", "name": "own", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "filter": {"kind": "table", "modes": ["band"], "resonance": 3, "steps": [100, 200, 300], "end": {"kind": "hold"}}}
+    ]},
+    "notes": [
+      {"at": 4, "length": 4, "voice": 0, "note": 60, "patch": "own"}
+    ],
+    "volume": [
+      {"at": 2, "volume": 9},
+      {"at": 6, "volume": 0},
+      {"at": 7, "volume": 12}
+    ]
+  }
+}

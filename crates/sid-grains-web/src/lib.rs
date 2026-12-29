@@ -33,7 +33,8 @@
 //!   grains out of the capture's silence.
 //! - `gr_bus(on, follow, cutoff, resonance, mode, drive)`: the filter all grains share.
 //!   `gr_change(voices, pulse_offset, pulse_scatter, hold_pitch)`: what a grain changes in its chip.
-//!   Both stay over a `gr_set`.
+//!   `gr_wide(place, twin_cents, split_cents)`: how the grains are laid over the two sides.
+//!   All three stay over a `gr_set`.
 //! - `gr_seek(seconds)`, `gr_cursor() -> seconds`, `gr_max_grains(n)`.
 //! - `gr_gated(on)`: with `on`, grains start for held notes only. `gr_note_on(id,
 //!   cents, level)` holds a note, its grains `cents` from the pitch set and at `level`
@@ -65,7 +66,7 @@
 use core::ptr::addr_of_mut;
 use sid_core::analog::OutputPath;
 use sid_core::ChipModel;
-use sid_grains::{Bus, Capture, Engine, Settings, ONE, PEAK_RATE};
+use sid_grains::{Bus, Capture, Engine, Place, Settings, ONE, PEAK_RATE};
 use sid_player::capture::{instrument_root, instrument_writes, tune_writes, INSTRUMENT_VOLUME};
 use sid_player::song::Song;
 use sid_player::stream::TuneStream;
@@ -400,8 +401,24 @@ pub extern "C" fn gr_set(frozen: u32, scan: f64, length_ms: f64, density: f64, s
 #[no_mangle]
 pub extern "C" fn gr_bus(on: u32, follow: u32, cutoff: u32, resonance: u32, mode: u32, drive: f64) {
     let Some(st) = state().as_mut() else { return };
-    let bus = Bus { on: on != 0, follow: follow != 0, cutoff: cutoff.min(2047) as u16, resonance: resonance.min(15) as u8, mode: (mode & 0x70) as u8, drive: drive as f32 };
+    let bus = Bus { on: on != 0, follow: follow != 0, cutoff: cutoff.min(2047) as u16, resonance: resonance.min(15) as u8, mode: (mode & 0x70) as u8, drive: drive as f32, split_cents: st.engine.settings().bus.split_cents };
     st.engine.set_settings(Settings { bus, ..st.engine.settings() });
+}
+
+/// How the grains are laid over the two sides: what a grain's place follows (0 a draw,
+/// 1 the voices it plays, 2 its note), a grain as two chips `twin_cents` apart, one for
+/// each side (0: one chip), and the shared filter's right cutoff `split_cents` over
+/// its left.
+#[no_mangle]
+pub extern "C" fn gr_wide(place: u32, twin_cents: f64, split_cents: f64) {
+    let Some(st) = state().as_mut() else { return };
+    let s = st.engine.settings();
+    let place = match place {
+        1 => Place::Voice,
+        2 => Place::Pitch,
+        _ => Place::Random,
+    };
+    st.engine.set_settings(Settings { place, twin_cents: twin_cents.max(0.0) as u32, bus: Bus { split_cents: split_cents as i32, ..s.bus }, ..s });
 }
 
 /// What a grain changes in its chip: how many of the three voices it plays (1 or 2,

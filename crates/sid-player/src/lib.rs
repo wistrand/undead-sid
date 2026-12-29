@@ -30,7 +30,10 @@ pub mod play;
 pub mod psid;
 pub mod recon;
 pub mod rsid;
+pub mod sidsong;
 pub mod song;
+pub mod songplay;
+pub mod songsid;
 pub mod stream;
 pub mod view;
 

@@ -1,20 +1,27 @@
 //! The browser ABI: one tune at a time, pulled as samples.
 //!
-//! - `web_in_ptr()`: buffer the host copies the .sid file into (`IN_CAP` bytes).
+//! - `web_in_ptr()`: buffer the host copies the file into (`IN_CAP` bytes; `web_in_cap()`
+//!   says how many, and a module without that export has 131072).
 //! - `web_load(len, subsong, model, sample_rate, clock) -> ok`: load the file. `subsong` is
 //!   0-based, negative selects the tune's own start song. `model` 1 = 6581, 2 = the chip
 //!   the file's header names (8580 when it names none), anything else = 8580.
 //!   `clock` 1 = PAL machine, 2 = NTSC, anything else (a caller that leaves it out
 //!   passes 0) = what the file's header names.
-//!   On success the text buffer holds ten newline-separated fields: name, author,
+//!   On success the text buffer holds eleven newline-separated fields: name, author,
 //!   released, song count, selected song (0-based), host (psid|rsid), play rate in Hz,
 //!   chip clock in Hz (985248 on PAL, 1022727 on NTSC: what a frame's cycle count and a
 //!   frequency register are measured in), the chip in use (6581|8580; the first, when
 //!   there are more), and the number of SID chips the file is written for (1 to 3). All
 //!   of them are played, summed into the one channel; the frames and `web_osc3_env3`
 //!   show the first chip only. With `model` 2 each chip is the model the header names
-//!   for it, otherwise all are the model asked for. New fields are only ever added at
+//!   for it, otherwise all are the model asked for. An eleventh field is a line for the
+//!   person about what was loaded, empty for a tune. New fields are only ever added at
 //!   the end. On failure the buffer holds the error.
+//!
+//!   A file that is JSON is taken for a song (`.sidsong`, `docs/sidsong.md`): it is
+//!   written as a `.sid` file in memory (`sid_player::songsid::write`, which plays and
+//!   checks it) and that file is loaded. A song that cannot be such a file fails with
+//!   the reason. The eleventh field then says what was done and what the reader left out.
 //! - `web_render(n) -> produced`: run the tune's 6502 code far enough to cover `n` more
 //!   samples, render them through the chip and the C64 output path into `web_out_ptr()`.
 //!   Returns fewer than `n` (possibly 0) once the tune's code has stopped; the reason is
@@ -52,10 +59,13 @@
 
 use core::ptr::addr_of_mut;
 use sid_core::ChipModel;
+use sid_player::sidsong::SidSong;
+use sid_player::songsid;
 use sid_player::stream::{Frame, TuneStream};
 use sid_player::Video;
 
-const IN_CAP: usize = 1 << 17;
+/// Room for a song as JSON: a tune is at most 64 KB and a little.
+const IN_CAP: usize = 1 << 22;
 const OUT_CAP: usize = 8192;
 const TEXT_CAP: usize = 1024;
 const FRAME_BYTES: usize = 8 + 25 + 4;
@@ -131,6 +141,33 @@ pub extern "C" fn web_in_ptr() -> u32 {
 }
 
 #[no_mangle]
+pub extern "C" fn web_in_cap() -> u32 {
+    IN_CAP as u32
+}
+
+/// A song in the input, as the `.sid` file it is played as and a line about it. None
+/// if the input is not JSON, and it is then loaded as a tune: a `.sid` file begins with
+/// its magic, and a `.MUS` file that happens to begin with a brace is not JSON.
+fn song_file(input: &[u8]) -> Option<Result<(Vec<u8>, String), String>> {
+    let text = input.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(input);
+    if text.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+        return None;
+    }
+    let json = sid_player::json::parse(core::str::from_utf8(text).ok()?).ok()?;
+    let read = || {
+        let song = SidSong::from_json(&json).map_err(|e| format!("not a song this player reads: {e}"))?;
+        let written = songsid::write(&song).map_err(|e| format!("the song cannot be played as a .sid file: {e}"))?;
+        let mut about = format!("A song, played as a .sid file of {} bytes made from it.", written.bytes.len());
+        if let Some(first) = song.remarks.first() {
+            let first: String = first.chars().take(160).filter(|c| !c.is_control()).collect();
+            about.push_str(&format!(" Left out by the reader: {} ({}).", song.remarks.len(), first));
+        }
+        Ok((written.bytes, about))
+    };
+    Some(read())
+}
+
+#[no_mangle]
 pub extern "C" fn web_out_ptr() -> u32 {
     addr_of_mut!(OUT) as u32
 }
@@ -181,14 +218,22 @@ pub extern "C" fn web_load(len: u32, subsong: i32, model: u32, sample_rate: u32,
         2 => Some(Video::Ntsc),
         _ => None,
     };
-    match TuneStream::with_models(&in_buf()[..len], subsong, model, sample_rate, video) {
+    let (song, about) = match song_file(&in_buf()[..len]) {
+        Some(Ok((file, about))) => (Some(file), about),
+        Some(Err(why)) => {
+            set_text(&why);
+            return 0;
+        }
+        None => (None, String::new()),
+    };
+    match TuneStream::with_models(song.as_deref().unwrap_or(&in_buf()[..len]), subsong, model, sample_rate, video) {
         Ok(stream) => {
             let i = stream.info();
             let chip = match i.model {
                 ChipModel::Mos6581 => "6581",
                 ChipModel::Mos8580 => "8580",
             };
-            let info = format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}", i.name, i.author, i.released, i.songs, i.subsong, i.host, i.play_hz, i.video.clock_hz(), chip, i.sids);
+            let info = format!("{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}", i.name, i.author, i.released, i.songs, i.subsong, i.host, i.play_hz, i.video.clock_hz(), chip, i.sids, about);
             set_text(&info);
             *state() = Some(State { stream, frames: Vec::with_capacity(FRAME_CAP) });
             1

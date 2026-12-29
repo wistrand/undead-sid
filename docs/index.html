@@ -20,7 +20,7 @@
 <meta property="og:image:height" content="935">
 <meta property="og:image:alt" content="The player with a tune loaded: oscilloscope, piano roll of the three voices, and the filter state">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="style.css?v=20261228f">
+<link rel="stylesheet" href="style.css?v=20261229d">
 </head>
 <body>
 
@@ -61,8 +61,8 @@
 
     <div class="player" id="player">
       <div class="drop">
-        <input type="file" id="file" accept=".sid,.psid,.rsid">
-        <label for="file">Choose a .sid file</label> or <strong>drop one here</strong>
+        <input type="file" id="file" accept=".sid,.psid,.rsid,.sidsong,.json">
+        <label for="file" title="A .sid tune, or a song as a .sidsong file">Choose a .sid file</label> or <strong>drop one here</strong>
         <div class="demos">or play a demo:
           <span class="row"><button class="demo" data-tune="tunes/clean_room.sid">Clean Room</button>
           <button class="demo" data-tune="tunes/kite_circuit.sid">Kite Circuit</button>
@@ -273,6 +273,7 @@
       <li>The unstable undocumented opcodes (ANE, LXA, SHA, SHX, SHY, TAS) follow their published descriptions, which hold for the ways tunes use them. Where real chips differ from each other, the player picks one behaviour.</li>
       <li>Files written for two or three SID chips are played with all of them, summed to one channel at a level that is a choice, not a measurement. The filter line and the sample lane show the first chip only.</li>
       <li>Tunes written in BASIC are not supported.</li>
+      <li>A song as a .sidsong file (JSON, a draft format of this project) is played by turning it into a .sid file in the browser. A song too large for such a file, or one that goes round without ever repeating, is refused with the reason.</li>
       <li>NTSC tunes run on the NTSC clock and frame rate, but this has not been checked against a recording of an NTSC machine.</li>
     </ul>
   </div>
@@ -326,8 +327,8 @@ writeFileSync('out.f32', new Uint8Array(pcm.buffer));</code></pre>
         <thead><tr><th>Export</th><th>Purpose</th></tr></thead>
         <tbody>
           <tr><td><code>memory</code></td><td>the module's memory; all pointers below are offsets into it</td></tr>
-          <tr><td><code>web_in_ptr()</code></td><td>input buffer for the .sid file, 131,072 bytes</td></tr>
-          <tr><td><code>web_load(len, song, model, rate, clock)</code></td><td>load the file; returns 1 on success, 0 on failure</td></tr>
+          <tr><td><code>web_in_ptr()</code>, <code>web_in_cap()</code></td><td>input buffer for the file, and its size in bytes (4,194,304; 131,072 in a build without <code>web_in_cap</code>)</td></tr>
+          <tr><td><code>web_load(len, song, model, rate, clock)</code></td><td>load the file; returns 1 on success, 0 on failure. A .sidsong file (a song as JSON, a draft format) is loaded too: it is turned into a .sid file in memory and that is played</td></tr>
           <tr><td><code>web_render(n)</code></td><td>render <code>n</code> samples (at most 8,192); returns <code>n</code>, or 0 if the tune has stopped</td></tr>
           <tr><td><code>web_out_ptr()</code></td><td>the rendered samples, 32-bit float, mono</td></tr>
           <tr><td><code>web_text_ptr()</code>, <code>web_text_len()</code></td><td>UTF-8 text: tune details after a successful load, otherwise the error</td></tr>
@@ -341,7 +342,7 @@ writeFileSync('out.f32', new Uint8Array(pcm.buffer));</code></pre>
       </table>
     </div>
     <ul>
-      <li>After a successful <code>web_load</code> the text is ten lines: name, author, released, number of songs, selected song (0-based), host (<code>psid</code> or <code>rsid</code>), play rate in Hz, chip clock in Hz (985248 on PAL, 1022727 on NTSC), the first chip's model (<code>6581</code> or <code>8580</code>), and the number of SID chips the file is written for; all of them are played, summed to mono. Later versions may add lines at the end.</li>
+      <li>After a successful <code>web_load</code> the text is eleven lines: name, author, released, number of songs, selected song (0-based), host (<code>psid</code> or <code>rsid</code>), play rate in Hz, chip clock in Hz (985248 on PAL, 1022727 on NTSC), the first chip's model (<code>6581</code> or <code>8580</code>), the number of SID chips the file is written for (all of them are played, summed to mono), and a line for the person about what was loaded, empty for a tune. Later versions may add lines at the end.</li>
       <li>A load resets muting and speed. Set them again after each <code>web_load</code>.</li>
       <li>Sample rates from 8,000 to 192,000 Hz are accepted.</li>
       <li>Samples can exceed the range -1 to 1, because the chip's resonant filter can. Scale them down or clamp them before converting to integers.</li>
@@ -423,6 +424,6 @@ node scripts/serve.mjs                      # http://127.0.0.1:8000/</code></pre
   </div>
 </footer>
 
-<script src="player.js?v=20261228f" type="module"></script>
+<script src="player.js?v=20261229d" type="module"></script>
 </body>
 </html>

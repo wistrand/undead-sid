@@ -1,0 +1,19 @@
+{
+  "rule": "Playing a song, 3: a note with tie pitch moves the held note to its pitch; every program of the held note runs on, and a slide the table had ended in stops",
+  "calls": 24,
+  "song": {
+    "sidsong": 1,
+    "calls": 24,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "vib", "name": "vib", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 1000, "step": 100}, "pitch": {"kind": "table", "steps": [0, 30, 0, -30], "end": {"kind": "loop"}}},
+      {"id": "slide", "name": "slide", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [-200], "end": {"kind": "slide", "step": 40, "frames": 0}}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 6, "voice": 0, "note": 60, "patch": "vib"},
+      {"at": 6, "length": 6, "voice": 0, "note": 64, "patch": "vib", "tie": "pitch"},
+      {"at": 12, "length": 6, "voice": 0, "note": 62, "patch": "vib", "tie": "pitch"},
+      {"at": 0, "length": 8, "voice": 1, "note": 48, "patch": "slide"},
+      {"at": 8, "length": 8, "voice": 1, "note": 55, "patch": "slide", "tie": "pitch"}
+    ]
+  }
+}

@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A .sidsong file, version 1 (DRAFT)",
+  "description": "A song for one to three SID chips: notes, the bank they are played with, and the song's filter and volume. docs/sidsong.md is the authority.",
+  "type": "object",
+  "required": [
+    "sidsong",
+    "calls",
+    "bank",
+    "notes"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "sidsong": {
+      "const": 1
+    },
+    "calls": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16777215
+    },
+    "bank": {
+      "$ref": "sidpatch-1.schema.json"
+    },
+    "clock": {
+      "enum": [
+        "pal",
+        "ntsc"
+      ]
+    },
+    "rate": {
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 100000
+    },
+    "chips": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3
+    },
+    "beat": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "notice": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "author": {
+      "type": "string"
+    },
+    "released": {
+      "type": "string"
+    },
+    "tool": {
+      "type": "string"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/note"
+      }
+    },
+    "filter": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/filterMove"
+      }
+    },
+    "volume": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/volumeMove"
+      }
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "6581",
+          "8580"
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 3
+    },
+    "loop": {
+      "$ref": "#/$defs/at"
+    }
+  },
+  "$defs": {
+    "at": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 16777214
+    },
+    "chip": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2
+    },
+    "note": {
+      "type": "object",
+      "required": [
+        "at",
+        "length",
+        "voice"
+      ],
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/at"
+        },
+        "length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16777215
+        },
+        "voice": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "chip": {
+          "$ref": "#/$defs/chip"
+        },
+        "note": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 127
+        },
+        "cents": {
+          "type": "integer",
+          "minimum": -100,
+          "maximum": 100
+        },
+        "patch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "tie": {
+          "enum": [
+            "pitch",
+            "program",
+            "strike"
+          ]
+        },
+        "chord": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "slide": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "label": {
+          "type": "string"
+        }
+      }
+    },
+    "filterMove": {
+      "type": "object",
+      "required": [
+        "at",
+        "cutoff",
+        "resonance",
+        "modes"
+      ],
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/at"
+        },
+        "chip": {
+          "$ref": "#/$defs/chip"
+        },
+        "cutoff": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2047
+        },
+        "to": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2047
+        },
+        "over": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16777215
+        },
+        "resonance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15
+        },
+        "modes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "low",
+              "band",
+              "high"
+            ]
+          },
+          "uniqueItems": true
+        }
+      },
+      "dependentRequired": {
+        "to": [
+          "over"
+        ],
+        "over": [
+          "to"
+        ]
+      }
+    },
+    "volumeMove": {
+      "type": "object",
+      "required": [
+        "at",
+        "volume"
+      ],
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/at"
+        },
+        "chip": {
+          "$ref": "#/$defs/chip"
+        },
+        "volume": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15
+        }
+      }
+    }
+  }
+}

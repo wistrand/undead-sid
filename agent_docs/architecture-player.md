@@ -287,6 +287,15 @@ exports it as `web_*`, and its module doc is the reference for each export. Adde
   block 0.83 ms.
 - Always add `web_load` text fields at the end, and never change `FRAME_BYTES`: the
   site's script and worklet, and pages outside this repo, read both by position.
+- A song (2026-12-29): `web_load` takes input that begins with a brace for a `.sidsong`
+  file, writes it as a `.sid` file with `songsid::write` and loads that, so a song
+  plays through the PSID host like any tune and a refusal is the load's error. Input
+  that begins with a brace and is not JSON is loaded as a tune. The
+  input buffer grew for it (`IN_CAP`; `web_in_cap` says how large, and the page's own
+  size check in `openFile` must stay at or under it). The eleventh text field is a line
+  for the person: what was done, and what the reader left out. Measured in Node: a
+  song of 6000 calls (220 kB of JSON) loads in about 30 ms; the samples are those of
+  the file `song_sid` writes, bit for bit.
 
 ## Tunes for two or three SIDs
 

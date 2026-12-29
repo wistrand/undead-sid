@@ -1,0 +1,23 @@
+{
+  "rule": "Whose the filter is: before a note says, nothing of it is written; from a note whose patch only routes its voice, the cutoff, resonance and modes are the song's last move in every call, and the routing bits the notes'",
+  "calls": 24,
+  "song": {
+    "sidsong": 1,
+    "calls": 24,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "routed", "name": "routed", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "triangle"]}], "filter": {"kind": "routed"}},
+      {"id": "saw", "name": "saw", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}]}
+    ]},
+    "notes": [
+      {"at": 3, "length": 4, "voice": 0, "note": 60, "patch": "routed"},
+      {"at": 10, "length": 4, "voice": 1, "note": 64, "patch": "routed"},
+      {"at": 12, "length": 4, "voice": 0, "note": 60, "patch": "saw"}
+    ],
+    "filter": [
+      {"at": 0, "cutoff": 1000, "resonance": 15, "modes": ["low"]},
+      {"at": 5, "cutoff": 1100, "resonance": 15, "modes": ["low", "high"]},
+      {"at": 6, "cutoff": 1200, "resonance": 12, "modes": ["band"]},
+      {"at": 16, "cutoff": 7, "resonance": 0, "modes": []}
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "rule": "The song's filter: a move with to and over takes the cutoff from its own to that one in a line over so many calls, to the nearest value and a half upward, and holds it there; the next move ends it; a line goes on while the filter is the notes', and is taken up where it stands",
+  "calls": 64,
+  "song": {
+    "sidsong": 1,
+    "calls": 64,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "routed", "name": "routed", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "triangle"]}], "filter": {"kind": "routed"}},
+      {"id": "own", "name": "own", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "filter": {"kind": "table", "modes": ["band"], "resonance": 3, "steps": [100, 200, 300], "end": {"kind": "hold"}}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 30, "voice": 0, "note": 60, "patch": "routed"},
+      {"at": 40, "length": 4, "voice": 1, "note": 60, "patch": "own"},
+      {"at": 48, "length": 10, "voice": 0, "note": 62, "patch": "routed"}
+    ],
+    "filter": [
+      {"at": 0, "cutoff": 180, "to": 700, "over": 16, "resonance": 8, "modes": ["low"]},
+      {"at": 18, "cutoff": 105, "to": 100, "over": 12, "resonance": 8, "modes": ["low"]},
+      {"at": 24, "cutoff": 1000, "to": 0, "over": 3, "resonance": 2, "modes": ["band"]},
+      {"at": 30, "cutoff": 2047, "to": 2000, "over": 40, "resonance": 2, "modes": ["band"]},
+      {"at": 32, "cutoff": 600, "resonance": 2, "modes": ["band"]},
+      {"at": 38, "cutoff": 0, "to": 400, "over": 20, "resonance": 15, "modes": ["high"]}
+    ]
+  }
+}

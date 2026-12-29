@@ -1,0 +1,17 @@
+{
+  "rule": "Playing a song, 3: a note with tie strike is call 0 of its patch on a voice that holds a note, with no note-off before it: the gate stays up",
+  "calls": 20,
+  "song": {
+    "sidsong": 1,
+    "calls": 20,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}},
+      {"id": "drum", "name": "drum", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "noise"]}, {"control": ["gate", "pulse"], "frames": 3}, {"control": ["gate", "triangle"]}], "pulse": {"kind": "wrap", "start": 3900, "step": 60}, "cut": {"kind": "envelope", "after": 2, "attack": 0, "decay": 0, "sustain": 0, "release": 0}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 5, "voice": 0, "note": 60, "patch": "lead"},
+      {"at": 5, "length": 5, "voice": 0, "note": 64, "patch": "lead", "tie": "strike"},
+      {"at": 10, "length": 5, "voice": 0, "note": 62, "patch": "drum", "tie": "strike"}
+    ]
+  }
+}

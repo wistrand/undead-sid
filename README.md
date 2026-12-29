@@ -32,7 +32,8 @@ Keys: space pause, left/right song, `c` chip, `+`/`-` volume, `q` quit. Set `NO_
 
 ## In the browser
 
-`docs/` is a static site that plays `.sid` files with the same code compiled to WebAssembly,
+`docs/` is a static site that plays `.sid` files (and songs as `.sidsong` files, a draft
+format: [docs/sidsong.md](docs/sidsong.md)) with the same code compiled to WebAssembly,
 with a piano roll of every voice, voice muting, and speed from 0.3x to 8x.
 It is published at <https://chip.undead-sid.org/>. Three demo tunes written for
 this project are included; Clean Room (`compose.rs`), Kite Circuit (`kite_circuit.rs`)

@@ -4,7 +4,7 @@
 
 use sid_core::trace;
 use sid_core::{ChipModel, PAL_CLOCK_HZ};
-use sid_grains::{Bus, Capture, Engine, Settings, ONE};
+use sid_grains::{Bus, Capture, Engine, Place, Settings, ONE};
 use std::path::Path;
 
 const RATE: u32 = 48_000;
@@ -519,17 +519,21 @@ fn the_shared_filter_stays_whole() {
         for mode in [0x10u8, 0x20, 0x40, 0x50, 0x70] {
             for (cutoff, resonance) in [(0u16, 0u8), (0, 15), (2047, 0), (2047, 15), (900, 15)] {
                 for drive in [0.05f32, 1.0, 16.0, f32::NAN] {
-                    run(Bus { on: true, follow: false, cutoff, resonance, mode, drive }, 0);
+                    run(Bus { on: true, follow: false, cutoff, resonance, mode, drive, split_cents: 0 }, 0);
                 }
             }
         }
         // A low pass shut is quieter than one open; a 6581's lowest cutoff still lets the bass by.
-        let low = |cutoff: u16| energy(&run(Bus { on: true, follow: false, cutoff, resonance: 0, mode: 0x10, drive: 0.25 }, 0).0);
+        let low = |cutoff: u16| energy(&run(Bus { on: true, follow: false, cutoff, resonance: 0, mode: 0x10, drive: 0.25, split_cents: 0 }, 0).0);
         let (shut, open) = (low(0), low(2047));
         assert!(shut < open / 2.0, "{model:?}: {shut} against {open}");
         // Following the tune: its own filter settings at the cursor, or the mix as it is.
         let followed = run(Bus { on: true, ..Bus::default() }, 0);
         assert!(followed.0.iter().any(|&x| x.abs() > 0.01), "{model:?}");
+        // One cutoff for both sides, or the right side's over the left's.
+        let one = run(Bus { on: true, follow: false, cutoff: 150, resonance: 0, mode: 0x10, drive: 1.0, split_cents: 0 }, 0);
+        let two = run(Bus { on: true, follow: false, cutoff: 150, resonance: 0, mode: 0x10, drive: 1.0, split_cents: 2_400 }, 0);
+        assert!(energy(&two.0) < energy(&one.0) && energy(&two.1) > energy(&one.1), "{model:?}: {} {} {} {}", energy(&one.0), energy(&two.0), energy(&one.1), energy(&two.1));
         // One seed, one output, whatever the blocks.
         let again = run(Bus { on: true, ..Bus::default() }, 0);
         assert!(bits(&again.0) == bits(&followed.0) && bits(&again.1) == bits(&followed.1));
@@ -836,4 +840,59 @@ fn a_struck_and_damped_note_gives_one_output_whatever_the_block_size() {
         assert!(run(block) == whole, "blocks of {block}");
     }
     assert!(whole.2 == 9 && whole.3 == 0 && whole.0.iter().any(|&b| f32::from_bits(b).abs() > 0.01), "{} started, {} sound", whole.2, whole.3);
+}
+
+/// A grain as two chips: one for each side, the cents between them, on one sample of
+/// the tune; and with one chip free, a grain of one.
+#[test]
+fn a_twin_grain_is_a_chip_for_each_side() {
+    let mut engine = Engine::new(capture(), RATE, 32, 5);
+    engine.set_settings(Settings { frozen: true, length: 30_000, density: 20 * ONE, scatter: 2_000, twin_cents: 20, level: 0.3, ..Settings::default() });
+    engine.seek(60_000);
+    let (l, r) = render(&mut engine, 20_000, 128);
+    let grains: Vec<_> = engine.grains().collect();
+    assert!(grains.len() >= 8 && grains.len() % 2 == 0 && engine.started() == grains.len() as u64);
+    for pair in grains.chunks(2) {
+        let (a, b) = if pair[0].serial < pair[1].serial { (pair[0], pair[1]) } else { (pair[1], pair[0]) };
+        assert_eq!((a.start, a.pan, b.pan, b.serial), (b.start, 0.0, 1.0, a.serial + 1));
+        // 2^(-10/1200) and 2^(10/1200) in 16.16.
+        assert!((65_150..=65_170).contains(&a.pitch) && (65_905..=65_925).contains(&b.pitch), "{a:?} {b:?}");
+    }
+    // Two oscillators apart: the sides differ, and neither is empty.
+    assert!(l != r && l.iter().any(|x| x.abs() > 0.01) && r.iter().any(|x| x.abs() > 0.01));
+    // One chip: nothing to pair with.
+    let mut one = Engine::new(capture(), RATE, 1, 5);
+    one.set_settings(Settings { frozen: true, length: 30_000, density: 20 * ONE, twin_cents: 20, ..Settings::default() });
+    render(&mut one, 4_000, 128);
+    let alone: Vec<_> = one.grains().collect();
+    assert!(alone.len() == 1 && alone[0].pan == 0.5 && alone[0].pitch == ONE);
+}
+
+/// A grain placed by the voice it plays, and by its note.
+#[test]
+fn a_grain_sits_where_its_voice_or_its_note_puts_it() {
+    let mut engine = Engine::new(capture(), RATE, 32, 5);
+    engine.set_settings(Settings { frozen: true, length: 30_000, density: 40 * ONE, scatter: 2_000, voices: 1, spread: 1.0, place: Place::Voice, ..Settings::default() });
+    engine.seek(60_000);
+    render(&mut engine, 20_000, 128);
+    let grains: Vec<_> = engine.grains().collect();
+    assert!(grains.len() >= 8);
+    for g in &grains {
+        let want = match g.muted { 0b110 => 0.0, 0b101 => 0.5, 0b011 => 1.0, other => panic!("{other:#b}") };
+        assert_eq!(g.pan, want);
+    }
+    assert!(grains.iter().any(|g| g.pan != grains[0].pan), "{grains:?}");
+    // All three voices: the middle.
+    engine.set_settings(Settings { voices: 3, ..engine.settings() });
+    render(&mut engine, 40_000, 128);
+    assert!(engine.grains().all(|g| g.pan == 0.5));
+    // By the note: an octave down is a quarter of the way left, two up the right end.
+    let mut engine = Engine::new(capture(), RATE, 32, 5);
+    engine.set_settings(Settings { frozen: true, length: 30_000, density: 20 * ONE, spread: 1.0, place: Place::Pitch, ..Settings::default() });
+    engine.set_gated(true);
+    engine.note_on(1, -1200, 1.0);
+    engine.note_on(2, 2400, 1.0);
+    render(&mut engine, 10_000, 128);
+    let grains: Vec<_> = engine.grains().collect();
+    assert!(grains.iter().any(|g| g.pan == 0.25) && grains.iter().any(|g| g.pan == 1.0) && grains.iter().all(|g| g.pan == 0.25 || g.pan == 1.0), "{grains:?}");
 }

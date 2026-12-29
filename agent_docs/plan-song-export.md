@@ -258,6 +258,8 @@ Each step lands tested and leaves existing callers unchanged.
   playback is a goal. It changes the design of `sid-instrument`, where one patch and one
   program serve all three voices; see
   [architecture-instrument.md](architecture-instrument.md).
+- [x] 7. The song as a file of its own, `.sidsong` (2026-12-28, a draft): its own plan,
+  [plan-song-format.md](plan-song-format.md). `export_song --song` writes it.
 
 ## Baseline (2026-12-14)
 

@@ -1,0 +1,17 @@
+{
+  "rule": "A released note's programs run on until the next note of its voice: the pulse width, the pitch table and the waveform steps, long after the note-off",
+  "calls": 40,
+  "song": {
+    "sidsong": 1,
+    "calls": 40,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "vib", "name": "vib", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 1000, "step": 100}, "pitch": {"kind": "table", "steps": [0, 30, 0, -30], "end": {"kind": "loop"}}},
+      {"id": "drum", "name": "drum", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "noise"]}, {"control": ["gate", "pulse"], "frames": 3}, {"control": ["gate", "triangle"]}], "pulse": {"kind": "wrap", "start": 3900, "step": 60}, "cut": {"kind": "envelope", "after": 2, "attack": 0, "decay": 0, "sustain": 0, "release": 0}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 3, "voice": 0, "note": 60, "patch": "vib"},
+      {"at": 0, "length": 2, "voice": 1, "note": 50, "patch": "drum"},
+      {"at": 30, "length": 4, "voice": 0, "note": 62, "patch": "vib"}
+    ]
+  }
+}

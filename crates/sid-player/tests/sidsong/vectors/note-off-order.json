@@ -1,0 +1,17 @@
+{
+  "rule": "Playing a song, 1: the voice takes its later call before the note-off, so a cut after 2 comes two calls after the call of the note-off, and a step the waveform takes in that call has its gate cleared",
+  "calls": 16,
+  "song": {
+    "sidsong": 1,
+    "calls": 16,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "drum", "name": "drum", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "noise"]}, {"control": ["gate", "pulse"], "frames": 3}, {"control": ["gate", "triangle"]}], "pulse": {"kind": "wrap", "start": 3900, "step": 60}, "cut": {"kind": "envelope", "after": 2, "attack": 0, "decay": 0, "sustain": 0, "release": 0}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 1, "voice": 0, "note": 60, "patch": "drum"},
+      {"at": 0, "length": 2, "voice": 1, "note": 60, "patch": "drum"},
+      {"at": 0, "length": 5, "voice": 2, "note": 60, "patch": "drum"},
+      {"at": 8, "length": 3, "voice": 0, "note": 62, "patch": "drum"}
+    ]
+  }
+}

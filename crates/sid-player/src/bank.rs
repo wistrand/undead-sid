@@ -42,7 +42,7 @@ impl Clock {
         }
     }
 
-    fn named(name: &str) -> Option<Clock> {
+    pub(crate) fn named(name: &str) -> Option<Clock> {
         match name {
             "pal" => Some(Clock::Pal),
             "ntsc" => Some(Clock::Ntsc),
@@ -281,12 +281,12 @@ impl Default for Bank {
 }
 
 const CONTROL_BITS: [(&str, u8); 8] = [("gate", 0x01), ("sync", 0x02), ("ring", 0x04), ("test", 0x08), ("triangle", 0x10), ("saw", 0x20), ("pulse", 0x40), ("noise", 0x80)];
-const MODE_BITS: [(&str, u8); 3] = [("low", 0x10), ("band", 0x20), ("high", 0x40)];
-const RATE: (i64, i64) = (1000, 100_000);
+pub(crate) const MODE_BITS: [(&str, u8); 3] = [("low", 0x10), ("band", 0x20), ("high", 0x40)];
+pub(crate) const RATE: (i64, i64) = (1000, 100_000);
 const MAX_TABLE: usize = 1024;
 
 /// An object's member as an integer in a range. The error names the key.
-fn int(object: &Value, key: &str, low: i64, high: i64) -> Result<i64, String> {
+pub(crate) fn int(object: &Value, key: &str, low: i64, high: i64) -> Result<i64, String> {
     let value = object.get(key).ok_or(format!("{key} is missing"))?;
     match value.as_i64() {
         Some(n) if (low..=high).contains(&n) => Ok(n),
@@ -295,7 +295,7 @@ fn int(object: &Value, key: &str, low: i64, high: i64) -> Result<i64, String> {
 }
 
 /// As [int], for a member that may be absent.
-fn int_or(object: &Value, key: &str, low: i64, high: i64) -> Result<Option<i64>, String> {
+pub(crate) fn int_or(object: &Value, key: &str, low: i64, high: i64) -> Result<Option<i64>, String> {
     match object.get(key) {
         None => Ok(None),
         Some(_) => int(object, key, low, high).map(Some),
@@ -310,7 +310,7 @@ fn kind<'a>(object: &'a Value, what: &str) -> Result<&'a str, String> {
 }
 
 /// A list of names as the bits they stand for, each name once.
-fn bits(object: &Value, key: &str, names: &[(&str, u8)]) -> Result<u8, String> {
+pub(crate) fn bits(object: &Value, key: &str, names: &[(&str, u8)]) -> Result<u8, String> {
     let list = object.get(key).ok_or(format!("{key} is missing"))?.as_array().ok_or(format!("{key} must be a list"))?;
     let mut out = 0;
     for item in list {
@@ -323,7 +323,7 @@ fn bits(object: &Value, key: &str, names: &[(&str, u8)]) -> Result<u8, String> {
     Ok(out)
 }
 
-fn names(value: u8, names: &[(&str, u8)]) -> Value {
+pub(crate) fn names(value: u8, names: &[(&str, u8)]) -> Value {
     Value::Array(names.iter().filter(|(_, bit)| value & bit != 0).map(|(name, _)| Value::from(*name)).collect())
 }
 
@@ -335,11 +335,11 @@ fn adsr_members(values: Adsr) -> [(String, Value); 4] {
     [("attack", values.attack), ("decay", values.decay), ("sustain", values.sustain), ("release", values.release)].map(|(key, value)| (key.to_string(), Value::from(value as i64)))
 }
 
-fn object(members: Vec<(&str, Value)>) -> Value {
+pub(crate) fn object(members: Vec<(&str, Value)>) -> Value {
     Value::Object(members.into_iter().map(|(key, value)| (key.to_string(), value)).collect())
 }
 
-fn n(value: impl Into<i64>) -> Value {
+pub(crate) fn n(value: impl Into<i64>) -> Value {
     Value::from(value.into())
 }
 

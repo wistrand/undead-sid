@@ -47,6 +47,7 @@ class GrainProcessor extends AudioWorkletProcessor {
     this.x.gr_set(s.frozen ? 1 : 0, s.scan, s.length, s.density, s.scatter, s.pitch, s.detune, s.cutoff, s.spread, s.level, s.attack, s.jitter, s.seekSound ? 1 : 0);
     this.x.gr_bus(s.bus ? 1 : 0, s.follow ? 1 : 0, s.busCutoff | 0, s.busResonance | 0, s.busMode | 0, s.drive);
     this.x.gr_change(s.voices | 0, s.pulse, s.pulseScatter, s.hold ? 1 : 0);
+    this.x.gr_wide(s.place | 0, s.twin, s.split);
     this.x.gr_max_grains(this.max);
     this.x.gr_gated(this.gated ? 1 : 0);
   }

@@ -1,0 +1,19 @@
+{
+  "rule": "clock and rate: an NTSC song called twice a frame; a pitch is the register value of that clock, and every program steps once a call whatever the rate",
+  "calls": 16,
+  "song": {
+    "sidsong": 1,
+    "calls": 16,
+    "clock": "ntsc",
+    "rate": 8548,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "vib", "name": "vib", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 1000, "step": 100}, "pitch": {"kind": "table", "steps": [0, 30, 0, -30], "end": {"kind": "loop"}}},
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 6, "voice": 0, "note": 69, "patch": "vib"},
+      {"at": 6, "length": 6, "voice": 0, "note": 57, "patch": "lead"},
+      {"at": 2, "length": 8, "voice": 2, "note": 81, "patch": "lead"}
+    ]
+  }
+}

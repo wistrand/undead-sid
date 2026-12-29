@@ -1,0 +1,18 @@
+{
+  "rule": "The gate: a note started on a voice that still holds one gets no note-off first, and the earlier note's end, when it comes, does not end the later one",
+  "calls": 20,
+  "song": {
+    "sidsong": 1,
+    "calls": 20,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}},
+      {"id": "saw", "name": "saw", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}]}
+    ]},
+    "notes": [
+      {"at": 0, "length": 8, "voice": 0, "note": 60, "patch": "lead"},
+      {"at": 5, "length": 10, "voice": 0, "note": 64, "patch": "saw"},
+      {"at": 0, "length": 20, "voice": 1, "note": 48, "patch": "saw"},
+      {"at": 4, "length": 3, "voice": 1, "note": 50, "patch": "lead"}
+    ]
+  }
+}

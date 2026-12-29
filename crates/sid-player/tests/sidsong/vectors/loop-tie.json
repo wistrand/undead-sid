@@ -1,0 +1,20 @@
+{
+  "rule": "A song that goes round: the next note of a voice after its last is the first of the round, so a note that one is tied on from gets no note-off, round after round",
+  "calls": 40,
+  "song": {
+    "sidsong": 1,
+    "calls": 12,
+    "loop": 4,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "vib", "name": "vib", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 1000, "step": 100}, "pitch": {"kind": "table", "steps": [0, 30, 0, -30], "end": {"kind": "loop"}}},
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 4, "voice": 0, "note": 60, "patch": "vib"},
+      {"at": 4, "length": 4, "voice": 0, "note": 62, "patch": "vib", "tie": "pitch"},
+      {"at": 8, "length": 4, "voice": 0, "note": 65, "patch": "lead", "tie": "program"},
+      {"at": 0, "length": 4, "voice": 1, "note": 48, "patch": "lead"},
+      {"at": 6, "length": 6, "voice": 1, "note": 50, "patch": "lead"}
+    ]
+  }
+}

@@ -2,7 +2,7 @@
 //! bank (a thin wrapper over `sid_player::extract::extract_song` and `sid_player::midi`).
 //!
 //! Usage: export_song <tune.sid> <out-dir> [--secs N] [--subsong N] [--by-voice]
-//!                    [--chords-as-notes] [--samples] [--model 6581|8580] [--v0]
+//!                    [--chords-as-notes] [--samples] [--model 6581|8580] [--v0] [--song]
 //!
 //! The bank is version 1 of the format (docs/sidpatch.md). Each chord a sound
 //! arpeggiates is an instrument of its own: a MIDI file has nothing safe to say a
@@ -10,6 +10,9 @@
 //!
 //! --v0 writes the bank in version 0, the one-line text form, which cannot hold an
 //! envelope written under the gate or a cutoff that moves with the note.
+//!
+//! --song also writes <out-dir>/song.sidsong: the notes, the bank and the song's filter
+//! in one file, the draft format of docs/sidsong.md. Not with --v0.
 //!
 //! Writes <out-dir>/song.mid and <out-dir>/song.sidpatch. By default the file has one
 //! track per instrument, and track N plays line N of the bank (of a tune for one chip); --by-voice gives one
@@ -37,7 +40,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mut paths, mut secs, mut subsong, mut layout) = (Vec::new(), 180.0f64, 0u32, Layout::ByPatch);
     let (mut samples, mut chords, mut model) = (false, false, sid_core::ChipModel::Mos6581);
-    let mut version1 = true;
+    let (mut version1, mut whole) = (true, false);
     let mut i = 0;
     while i < args.len() {
         let value = |i: usize| args.get(i + 1).unwrap_or_else(|| fail(&format!("{} needs a value", args[i])));
@@ -56,6 +59,7 @@ fn main() {
             // What is done without it, since 2026-12-23.
             "--v1" => {}
             "--samples" => samples = true,
+            "--song" => whole = true,
             "--model" => {
                 model = match value(i).as_str() {
                     "6581" => sid_core::ChipModel::Mos6581,
@@ -70,7 +74,7 @@ fn main() {
         i += 1;
     }
     if paths.len() != 2 || !(secs > 0.0) {
-        eprintln!("usage: export_song <tune.sid> <out-dir> [--secs N] [--subsong N] [--by-voice] [--chords-as-notes] [--samples] [--model 6581|8580] [--v0]");
+        eprintln!("usage: export_song <tune.sid> <out-dir> [--secs N] [--subsong N] [--by-voice] [--chords-as-notes] [--samples] [--model 6581|8580] [--v0] [--song]");
         std::process::exit(2);
     }
     let bytes = sid_player::read_tune(&paths[0]).unwrap_or_else(|e| fail(&format!("{}: {e}", paths[0])));
@@ -92,7 +96,7 @@ fn main() {
     // alone, say) only the MIDI file is written.
     let bank = match version1 {
         true if song.patches.is_empty() => None,
-        true => Some(bank_v1(&song, &bytes, subsong, secs, chords)),
+        true => Some(bank_v1(&song, &bytes, subsong, secs, chords).to_json().unwrap_or_else(|e| fail(&e))),
         false => Some(bank_v0(&song, &paths[0], subsong, secs, chords)),
     };
     if bank.is_none() {
@@ -101,6 +105,17 @@ fn main() {
 
     let dir = Path::new(&paths[1]);
     std::fs::create_dir_all(dir).unwrap_or_else(|e| fail(&format!("{}: {e}", dir.display())));
+    if whole && version1 && !song.patches.is_empty() {
+        let bank = bank_v1(&song, &bytes, subsong, secs, chords);
+        let (notice, title, author, released) = (bank.notice.clone(), bank.title.clone(), bank.author.clone(), bank.released.clone());
+        let written = sid_player::sidsong::SidSong::from_song(&song, bank).unwrap_or_else(|e| fail(&e));
+        let written = sid_player::sidsong::SidSong { notice, title, author, released, tool: Some("undead-sid export_song".to_string()), ..written };
+        let path = dir.join("song.sidsong");
+        std::fs::write(&path, written.to_json().unwrap_or_else(|e| fail(&e))).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
+        println!("wrote {}", path.display());
+    } else if whole {
+        println!("no song.sidsong is written: it holds a version 1 bank of at least one instrument");
+    }
     for (name, data) in [("song.mid", Some(midi.bytes.as_slice())), ("song.sidpatch", bank.as_deref().map(str::as_bytes))] {
         let Some(data) = data else { continue };
         let path = dir.join(name);
@@ -173,7 +188,7 @@ fn bank_v0(song: &sid_player::song::Song, path: &str, subsong: u32, secs: f64, c
 
 /// The bank as version 1 of the format (docs/sidpatch.md): the song's programs, each
 /// with its place in the list as its id, which is also the number of its track.
-fn bank_v1(song: &sid_player::song::Song, bytes: &[u8], subsong: u32, secs: f64, chords: bool) -> String {
+fn bank_v1(song: &sid_player::song::Song, bytes: &[u8], subsong: u32, secs: f64, chords: bool) -> sid_player::bank::Bank {
     use sid_player::bank::{Bank, Clock, Slot};
     let header = sid_player::Tune::header_of(bytes).unwrap_or_else(|e| fail(&e));
     let clock = if song.clock_hz == sid_core::NTSC_CLOCK_HZ { Clock::Ntsc } else { Clock::Pal };
@@ -182,7 +197,7 @@ fn bank_v1(song: &sid_player::song::Song, bytes: &[u8], subsong: u32, secs: f64,
     if chords {
         notice.push_str(" Chords are written as notes: the instruments that played them have no arpeggio here.");
     }
-    let bank = Bank {
+    Bank {
         clock,
         // The format's range of rates; a player called more often than that keeps the default.
         rate: Some(song.frame_cycles).filter(|&rate| rate != clock.frame_cycles() && (1000..=100_000).contains(&rate)),
@@ -195,6 +210,5 @@ fn bank_v1(song: &sid_player::song::Song, bytes: &[u8], subsong: u32, secs: f64,
         tool: Some("undead-sid export_song".to_string()),
         patches: song.played().into_iter().zip(&song.patches).enumerate().map(|(place, (patch, old))| Slot { id: Some((place + 1).to_string()), name: old.name.chars().take(64).collect(), patch: Ok(patch) }).collect(),
         ..Bank::default()
-    };
-    bank.to_json().unwrap_or_else(|e| fail(&e))
+    }
 }

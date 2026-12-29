@@ -1,0 +1,20 @@
+{
+  "rule": "A note's pitch is 100 times note plus cents above MIDI note 0, and a pitch step in cents counts from there",
+  "calls": 12,
+  "song": {
+    "sidsong": 1,
+    "calls": 12,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "saw", "name": "saw", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}]},
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 3, "voice": 0, "note": 69, "patch": "saw"},
+      {"at": 3, "length": 3, "voice": 0, "note": 69, "patch": "saw", "cents": 50},
+      {"at": 6, "length": 3, "voice": 0, "note": 70, "patch": "saw", "cents": -50},
+      {"at": 9, "length": 3, "voice": 0, "note": 69, "patch": "saw", "cents": -100},
+      {"at": 0, "length": 6, "voice": 1, "note": 60, "patch": "lead", "cents": 13},
+      {"at": 6, "length": 6, "voice": 1, "note": 60, "patch": "lead", "cents": -13}
+    ]
+  }
+}

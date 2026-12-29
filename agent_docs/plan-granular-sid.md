@@ -501,6 +501,20 @@ Its top setting, 48 grains a second of 0.6 s each, is about 29 chips running at 
     knows the note it was started for (`Slot::owner`). A burst of one grain with
     a flat top is the captured note played back at a chip each; what grains add
     is two or three a few cents apart.
+  - For width (asked for 2026-12-28; before it a grain had one drawn place and
+    nothing else). Three settings, off by default, PROVISIONAL and not judged by
+    ear: `Settings::twin_cents` (a grain is two chips started on one sample of the
+    tune, one on the left side alone and one on the right, the cents between them:
+    two oscillators that drift, which only an engine of whole chips can do; each
+    counts as a grain for the limit, the count and the views, so a cloud of twins
+    has half the grains for the same cost, and with one chip free the grain is
+    one chip), `Settings::place` (what a grain's place follows inside the spread:
+    a draw as before, the voices it plays, or its note) and `Bus::split_cents`
+    (the shared filter's right cutoff over its left). The three draws of a grain
+    are made as before whatever the place, so a seed gives the starts it gave.
+    Considered and left out: a delay of one side of a grain (it combs when the
+    sides are summed) and a width control on the sum (a front end's). On the page:
+    "twin grains", "place" and "shared cutoff, apart"; `gr_wide` in the ABI.
   - The following shared filter read the tune's registers at the start of each
     chunk, and a chunk ended where the caller's block did, so its output could
     depend on the block size. Found from the code, 2026-12-27, when asked whether

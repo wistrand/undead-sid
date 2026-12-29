@@ -1,0 +1,23 @@
+{
+  "rule": "A song that goes round: after its last call it goes on at loop, nothing is put back, and a note held over the seam is let go when its length is up",
+  "calls": 40,
+  "song": {
+    "sidsong": 1,
+    "calls": 16,
+    "loop": 8,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}},
+      {"id": "vib", "name": "vib", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 1000, "step": 100}, "pitch": {"kind": "table", "steps": [0, 30, 0, -30], "end": {"kind": "loop"}}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 4, "voice": 0, "note": 60, "patch": "lead"},
+      {"at": 8, "length": 3, "voice": 0, "note": 67, "patch": "lead"},
+      {"at": 13, "length": 6, "voice": 1, "note": 55, "patch": "vib"},
+      {"at": 2, "length": 2, "voice": 2, "note": 40, "patch": "vib"}
+    ],
+    "volume": [
+      {"at": 0, "volume": 15},
+      {"at": 12, "volume": 7}
+    ]
+  }
+}

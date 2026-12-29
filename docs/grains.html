@@ -9,7 +9,7 @@
 <meta name="theme-color" content="#0e0d1a">
 <meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)">
 <meta name="color-scheme" content="dark light">
-<link rel="stylesheet" href="style.css?v=20261228f">
+<link rel="stylesheet" href="style.css?v=20261229d">
 <style>
   .lab .row { display: grid; grid-template-columns: 9.5em 1fr 7.5em; gap: 10px; align-items: center; margin: 5px 0; }
   .lab .row label { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); }
@@ -139,6 +139,7 @@
         <label class="check"><input type="checkbox" id="keys"> notes from keys (k)</label>
         <label class="check"><input type="checkbox" id="abs" checked> one voice on the note</label>
         <label class="check">voices <select id="voices"><option value="3">all three</option><option value="2">two of them</option><option value="1">one of them</option></select></label>
+        <label class="check">place <select id="place"><option value="0">by chance</option><option value="1">by voice</option><option value="2">by note</option></select></label>
         <label class="check">filter <select id="filter"><option value="manual" selected>shared, set here</option><option value="follow">shared, as the tune's</option><option value="own">each grain's own</option></select></label>
         <label class="check">kind <select id="fmode"><option value="16">low pass</option><option value="32">band pass</option><option value="64">high pass</option><option value="80">notch</option></select></label>
       </div>
@@ -162,8 +163,10 @@
           <div class="row"><label for="detune">detune</label><input type="range" id="detune" min="0" max="1200" step="1" value="24"><output for="detune"></output></div>
           <div class="row"><label for="cutoff">cutoff</label><input type="range" id="cutoff" min="-36" max="36" step="0.5" value="0"><output for="cutoff"></output></div>
           <div class="row"><label for="spread">stereo spread</label><input type="range" id="spread" min="0" max="1" step="0.01" value="0.7"><output for="spread"></output></div>
+          <div class="row"><label for="twin">twin grains</label><input type="range" id="twin" min="0" max="60" step="1" value="0"><output for="twin"></output></div>
           <div class="row"><label for="fcut">shared cutoff</label><input type="range" id="fcut" min="0" max="2047" step="1" value="1024"><output for="fcut"></output></div>
           <div class="row"><label for="fres">shared resonance</label><input type="range" id="fres" min="0" max="15" step="1" value="8"><output for="fres"></output></div>
+          <div class="row"><label for="split">shared cutoff, apart</label><input type="range" id="split" min="0" max="2400" step="50" value="0"><output for="split"></output></div>
           <div class="row"><label for="drive">shared drive</label><input type="range" id="drive" min="0.1" max="8" step="0.05" value="1"><output for="drive"></output></div>
           <div class="row"><label for="level">level</label><input type="range" id="level" min="0" max="1.5" step="0.01" value="0.8"><output for="level"></output></div>
         </div>
@@ -197,6 +200,12 @@
         resonance and kind are the tune's own where the cursor is (the cutoff slider then moves that one;
         where the tune uses no filter, nothing is filtered), or the three set here. "shared drive" is how hard
         the filter is driven, with the level put back after it; above 1 it is an effect and no chip.
+        "stereo spread" is how far from the middle a grain may sit, and "place" what puts it there: chance,
+        the voice it plays (with one or two voices in a grain: the first voice left, the third right), or its
+        note from the keys (low notes left, high right). "twin grains" makes each grain two chips, one on
+        each side, that many cents apart: they drift against each other, which is wider than any placing,
+        and each grain then takes two of the grains at once. "shared cutoff, apart" opens the shared filter
+        further on the right than on the left.
         "jitter" makes the gaps between grains uneven: at 0 they
         come as a steady pulse, which is heard as a pitch of its own. The cutoff is only heard where the
         tune routes a voice through the filter. Each grain is a chip of its own: watch
@@ -213,6 +222,6 @@
   </div>
 </footer>
 
-<script src="grains.js?v=20261228f"></script>
+<script src="grains.js?v=20261229d"></script>
 </body>
 </html>

@@ -1,0 +1,30 @@
+{
+  "rule": "Each chip is played on its own: its notes, its volume and its filter, and nothing of another chip's",
+  "calls": 20,
+  "song": {
+    "sidsong": 1,
+    "calls": 20,
+    "chips": 2,
+    "models": ["6581","8580"],
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}},
+      {"id": "routed", "name": "routed", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "triangle"]}], "filter": {"kind": "routed"}}
+    ]},
+    "notes": [
+      {"at": 0, "length": 5, "voice": 0, "note": 60, "patch": "lead"},
+      {"at": 2, "length": 5, "voice": 0, "note": 64, "patch": "routed", "chip": 1},
+      {"at": 5, "length": 5, "voice": 0, "note": 60, "patch": "lead"},
+      {"at": 9, "length": 5, "voice": 2, "note": 67, "patch": "lead", "chip": 1},
+      {"at": 12, "length": 5, "voice": 1, "note": 48, "patch": "routed"}
+    ],
+    "filter": [
+      {"at": 0, "cutoff": 500, "resonance": 5, "modes": ["low"]},
+      {"at": 1, "chip": 1, "cutoff": 1500, "resonance": 10, "modes": ["high"]},
+      {"at": 14, "cutoff": 600, "resonance": 5, "modes": ["low"]}
+    ],
+    "volume": [
+      {"at": 4, "chip": 1, "volume": 8},
+      {"at": 10, "volume": 11}
+    ]
+  }
+}
