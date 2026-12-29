@@ -59,7 +59,7 @@ SIDSONG_WRITE_VECTORS=1 cargo test -p sid-player --test sidsong_vectors     # th
 ./target/release/examples/song_sid song.sidsong out.sid [--chips-only]   # a song as a .sid file (a PSID with its own player, one to three chips), checked against the reference player before it is written; refuses with the reason a song that does not fit, or one with tracks for an instrument (--chips-only: the chips' part, the tracks named as left out). Of an extracted song: tune-derived, never into the repo
 cargo run --release -p sid-instrument --example render_chord -- [6581|8580] [out.wav]   # a scripted phrase through the instrument
 cargo test -p mos6502 --release                        # needs ./scripts/fetch-dormann.sh once
-./scripts/soasc-harness.sh [HVSC/path.sid ...]         # needs ffmpeg + ./scripts/fetch-soasc.sh; MODEL=6581, STICK=v1|v2, --fit
+./scripts/soasc-harness.sh [HVSC/path.sid ...]         # needs ffmpeg + ./scripts/fetch-soasc.sh; MODEL=6581, STICK=v1|v2, --fit; MODEL=6581 CROSS=MOS6581R3: the two real 6581 recordings against each other as the scale
 ./target/release/examples/runner_cost crates/sid-core/fixtures/filter.regstream [seconds]   # what N chips at once cost, a snapshot and a restore (plan-granular-sid.md)
 ./target/release/examples/render_grain crates/sid-core/fixtures/grain.regstream out.wav [--start-ms N] [--len-ms N] [--rate HZ] [--model 6581|8580] [--clock pal|ntsc] [--hiss] [--pitch RATIO]   # one grain from a checkpoint, transposed or not; exits 1 if it is not the whole render's stretch bit for bit
 ./target/release/examples/core_probe golden > before.txt   # then again after a change to the chip's hot path: the two must be the same text. core_probe bench: ns for each chip cycle (architecture-chip.md "The cycle's cost")
@@ -135,6 +135,12 @@ Technical rules.
   [agent_docs/findings-measurements.md](agent_docs/findings-measurements.md), with the stick version.
 - Mark unmeasured chip behavior `PROVISIONAL` in the source, as the existing sites do, and
   remove the marker when a measurement settles it.
+- The site's table ("Measured against real hardware" in `docs/index.html`) holds dated
+  harness numbers for ten tunes. Always score the ten again and update the table and its
+  date when a chip or player change moves them; write only what the measurement record
+  supports there.
+- Never put information in a commit message: every commit is titled `1`. What changed and
+  why goes in the source and in these docs, where an agent editing a file finds it.
 - Scripts are user-run. They download data or need ffmpeg/siddump; write or edit them, do
   not assume they have been run.
 - Rust only, plus plain JS for the site and `scripts/serve.mjs`: no npm packages, no build

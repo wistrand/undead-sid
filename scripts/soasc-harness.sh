@@ -16,7 +16,9 @@
 #   ./scripts/soasc-harness.sh --fit MUSICIANS/H/Hubbard_Rob/Delta.sid   # 8580 filter grid fit
 # Defaults to the trend-gate probe set when no tunes are given; env vars SECS and
 # SUBSONG select the window and subsong. MODEL=6581 scores the 6581 model against the
-# MOS6581R4 recording (cross = the 8580 one); default is 8580.
+# MOS6581R4 recording (cross = the 8580 one); default is 8580. CROSS names another
+# recording to be the cross instead: MODEL=6581 CROSS=MOS6581R3 gives, as "cross-rev",
+# how far the two real 6581 recordings are from each other on the tune.
 #
 # The measuring stick is v2 by default (2026-12-11, agent_docs/findings-measurements.md "Measuring
 # stick v2"): the cross-revision pair is scored over the SAME window as the model
@@ -105,6 +107,12 @@ for tune in "$@"; do
   decode "$ref6581" "$w6581"
   echo "== $stem (${SECS}s, subsong $SUBSONG, model $MODEL)"
   if [ "$MODEL" = 6581 ]; then ref="$w6581"; other="$w8580"; else ref="$w8580"; other="$w6581"; fi
+  if [ -n "${CROSS:-}" ]; then
+    refx=".soasc/MP3/$dir/${rec_stem}_$tnum.sid_$CROSS.mp3"
+    [ -f "$refx" ] || { echo "missing $refx" >&2; continue; }
+    other="$WORK/${rec_stem}_${tnum}_$CROSS.wav"
+    decode "$refx" "$other"
+  fi
   if [ "$FIT" = 1 ]; then
     ./target/release/examples/soasc_compare "$trace" "$ref" --secs "$SECS" --model "$MODEL" --fit
   else

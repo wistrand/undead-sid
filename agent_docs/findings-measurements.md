@@ -2039,3 +2039,52 @@ Open:
   offsets above are from the ratio's minimum, not from the step.
 - The polarity of the recordings is not known to be the chip pin's.
 - What waveform select 0 plays against the moved zero.
+
+## Two real 6581s on the site's ten tunes (2026-12-29)
+
+No chip change. An outside review of the site read its table as uneven 6581 accuracy, and
+the table's numbers were from 2026-12-12 to 2026-12-18. So the ten tunes were scored again
+(stick v3, 30 s, start song, traces made fresh by the player of this date), and a second
+scale was measured beside the cross-revision one: the MOS6581R3 recording against the
+MOS6581R4 one. `MODEL=6581 CROSS=MOS6581R3 ./scripts/soasc-harness.sh TUNE` gives it
+(`CROSS` is new this date; the tool still prints the number under its "cross-rev" label).
+It gets no `--addnoise`: both sides are recordings.
+
+Distance dB and, in brackets, the ratio to "R4 to 8580". "Filter on" is the share of the
+30 s with a voice routed and a filter mode set; "volume changes" counts changes of the
+low four bits of `$18`, so over a few hundred a second means samples.
+
+| Tune               | 6581 model    | 8580 model    | R4 to 8580 | R3 to R4 | 6581 model over R3 to R4 | Filter on | Volume changes/s |
+|--------------------|---------------|---------------|------------|----------|--------------------------|-----------|------------------|
+| Digi Freaks Digi   | 3.478 (0.427) | 3.219 (0.395) | 8.147      | 2.504    | 1.389                    | never     | 4054             |
+| CiaTno             | 3.020 (0.580) | 2.787 (0.535) | 5.211      | 4.840    | 0.624                    | 26 %      | 0                |
+| Savage             | 1.832 (0.620) | 2.177 (0.742) | 2.953      | 1.193    | 1.536                    | 100 %     | 2102             |
+| Combat School      | 4.523 (0.683) | 3.782 (0.571) | 6.622      | 3.241    | 1.396                    | never     | 1584             |
+| Dazzler            | 3.632 (0.893) | 2.919 (0.718) | 4.067      | 3.573    | 1.017                    | 100 %     | 0                |
+| Digi Demo 19       | 2.707 (0.947) | 2.304 (0.806) | 2.858      | 2.066    | 1.310                    | never     | 2317             |
+| 2000 A.D.          | 2.270 (1.016) | 2.076 (0.929) | 2.235      | 2.642    | 0.859                    | never     | 0                |
+| Mega Apocalypse    | 4.326 (1.129) | 4.355 (1.140) | 3.832      | 3.790    | 1.141                    | never     | 0                |
+| Stairway to Heaven | 4.014 (1.248) | 3.673 (1.146) | 3.216      | 3.200    | 1.254                    | never     | 0                |
+| William Wobbler    | 4.743 (1.394) | 4.131 (1.214) | 3.402      | 2.758    | 1.720                    | 100 %     | 0                |
+| mean               | 3.455         | 3.142         | 4.254      | 2.981    |                          |           |                  |
+
+- The site's table moved little: Combat School, Digi Demo 19 and Dazzler on the 8580 are
+  lower than the site showed (its numbers were from before the test-bit drain was
+  removed, 2026-12-19), the rest within 0.05 dB.
+- Two real 6581s are 1.2 to 4.8 dB apart on these tunes, 3.0 on average. The model is 1.8
+  to 4.7 dB from the R4, 3.5 on average. It is closer to the R4 than the R3 is on CiaTno
+  and 2000 A.D., and 0.06 dB behind on Dazzler.
+- On the three tunes with a ratio over 1.0 that use neither the filter nor samples
+  (2000 A.D., Mega Apocalypse, Stairway to Heaven), "R4 to 8580" is within 0.05 dB of
+  "R3 to R4" or under it. There the cross-revision scale is no longer than the spread
+  between two chips of one type, which is the weak-instrument case of "Measuring stick
+  v2", now with a number beside it.
+- William Wobbler stays unexplained: the model is 2.0 dB farther from the R4 than the R3
+  is, with the filter on throughout and the lowest envelope correlation of the ten (0.57).
+- Not known: whether the R3 and the R4 were recorded through the same machine. The
+  number is a distance between two recordings, capture chain included.
+
+The site's "Measured against real hardware" section was rewritten from this the same day:
+what the ratio is and how to read 1.0, the two extra columns, why no other emulator is in
+the table, that there is no held-out set, and that the coverage runs test the player and
+not the sound.

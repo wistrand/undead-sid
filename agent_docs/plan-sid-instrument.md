@@ -69,6 +69,8 @@ few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
 - Build order: the cutoff shift alone first, in `sid-core`, with the plugin as first user.
 - Always mark the controls and their ranges PROVISIONAL: one 6581 and one 8580 are
   measured, so a range is taste plus the single R3 data point, not a measured population.
+  How far the R3 and R4 recordings are apart as a whole, in the harness's distance: 1.2
+  to 4.8 dB on ten tunes (2026-12-29, `CROSS=MOS6581R3`).
 - Gap to close first: a snapshot drops a filter override. `Sid::load` resets the filter
   to the model's defaults, and `SidRunner::restore` re-applies the noise floor and the
   muting but not filter parameters.
@@ -92,7 +94,13 @@ few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
   waveform DAC is measured (steps 2 % short of doubling, 2026-12-28) and no tune's
   distance shows it, so it stays out. State of each part: "The 6581 model" in
   [architecture-chip.md](architecture-chip.md).
-- William Wobbler (ratio 1.40 on the 6581, envelope r 0.59) is not diagnosed.
+- William Wobbler (ratio 1.39 on the 6581, envelope r 0.57, 2026-12-29) is not diagnosed.
+  The model is 2.0 dB farther from the R4 recording than the R3 recording is, the most
+  of the site's ten tunes ("Two real 6581s on the site's ten tunes" in
+  [findings-measurements.md](findings-measurements.md)).
+- No held-out set: every tune with a recording in the manifest has been scored during
+  the fits, and the site says so. Open: a set of tunes fetched and scored once, never
+  fitted on, if a claim about unseen tunes is wanted.
 - Parallax (1.58 on the 6581, 1.35 on the 8580) is diagnosed, 2026-12-28: a DC level on
   each voice that its envelope scales, which the model's centred waveform DAC does not
   give. An offset tried by hand took it to 1.33 and 1.13. Left to do: fit the offset on

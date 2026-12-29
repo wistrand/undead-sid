@@ -32,14 +32,20 @@ chips across revisions. Mirror facts, verified 2026-07-13:
 - The mirror server is slow and intermittently 302s on HEAD requests; fetch scripts should
   retry and verify sizes/hashes, not trust single responses.
 
-Starter manifest: `scripts/soasc-manifest.tsv`, 31 verified tunes (29 usable now, 2 deferred:
-one NTSC, one PSID play=$0000 needing IRQ-install support). Fetch with the user-run
+Manifest: `scripts/soasc-manifest.tsv`, 65 rows on 2026-12-29: 59 `ok` and 6 `deferred`
+(the reason is in the row's notes; the harness refuses a deferred row). It began as 31
+PSID tunes and grew by the RSID originals, the coverage spot checks and the tunes added
+as measurement sources; each group's comment in the file says why. Fetch with the user-run
 `scripts/fetch-soasc.sh` (resumes, retries, validates magic bytes, records/verifies SHA-256
-into `.soasc/SHA256SUMS`; data lands in `.soasc/`, gitignored). All are PSID v2 per their headers;
-multispeed tags come from the header CIA-speed bits; the other category tags were confirmed
-by the register-program analysis in
+into `.soasc/SHA256SUMS`; data lands in `.soasc/`, gitignored). Multispeed tags come from
+the header CIA-speed bits; the category tags of the first 31 were confirmed by the
+register-program analysis in
 [research-sid-instruments.md](research-sid-instruments.md). Grow toward the "few hundred"
 target as the probe set needs it.
+
+There is no held-out set: every tune that has been scored is in the manifest and has
+been scored during the fits. The site says so ("Fitted and checked" in
+`docs/index.html`).
 
 - Manifest, not mirror: a curated few hundred PSID tunes, stratified by what they stress
   (pulse-heavy, noise-heavy, combined-waveform tunes, filter sweeps, multispeed). A script under
@@ -52,6 +58,12 @@ target as the probe set needs it.
   cross-revision distance (6581 recording vs 8580 recording), which is a computable scale for
   "sounds like this chip, not merely like a SID". The probe set runs as a TREND GATE: a chip
   change must not increase any tune's ratio.
+- A second scale (2026-12-29): `CROSS=MOS6581R3` with `MODEL=6581` makes the cross the
+  other 6581 recording, so the tool's "cross-rev" line is how far two real 6581s are
+  apart on the tune. Where that is as large as the cross-revision distance, the two chip
+  types hardly differ on the tune and a ratio near 1.0 says little
+  ([findings-measurements.md](findings-measurements.md), "Two real 6581s on the site's
+  ten tunes").
 - The recordings are lossy-compressed and include a capture chain; treat sub-band detail beyond
   the codec's reliability as unmeasurable rather than chasing it. Never raw waveform distance
   against a recording.
