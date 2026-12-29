@@ -150,3 +150,14 @@ Non-obvious traps in the SID crates and the harness, with the symptom that revea
   click, and the first drop on the player did nothing (2026-12-28). Start the context
   inside the event, before any `await`, wait a moment at most, load regardless and say
   that a click is needed (`waitForGesture` in `docs/player.js`).
+
+- **A count that fits natively can wrap in the browser.** `usize` is 32 bits in wasm32
+  and release builds do not check overflow, so repeats times notes wrapped to a small
+  number, passed its limit, and the site's wasm trapped on a 2 MB `.sidsong` file
+  (2026-12-29, `SidSong::play_notes`). No native test sees it. Multiply counts that a
+  file controls in `u64`, saturate, and try the case on the built wasm from Node.
+
+- **A search from each note for the next of its voice is quadratic where none is found.**
+  A song's plays can write out a million notes; notes that are not played have no next
+  note, and `SongPlayer::new` took four minutes on such a file (2026-12-29). One pass
+  from the end with the next note of each voice kept along the way.

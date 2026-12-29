@@ -4,7 +4,8 @@
 
 use crate::bank::{Clock, Filter, Patch};
 use crate::play::{self, Player};
-use crate::sidsong::{FilterMove, SidSong, Tie};
+use crate::sidsong::{FilterMove, Note, SidSong, Tie};
+use std::borrow::Cow;
 use sid_core::RegWrite;
 
 struct Chip {
@@ -26,6 +27,8 @@ pub struct State(Vec<(play::State, [Option<u64>; 3], bool, Option<(u16, Option<(
 
 pub struct SongPlayer<'a> {
     song: &'a SidSong,
+    /// The notes that are played: the song's own and what its plays write out.
+    notes: Cow<'a, [Note]>,
     chips: Vec<Chip>,
     /// Each slot of the bank as it is played, and the clock its values are for.
     patches: Vec<(Patch, Clock)>,
@@ -43,19 +46,31 @@ impl<'a> SongPlayer<'a> {
     pub fn new(song: &'a SidSong) -> SongPlayer<'a> {
         let patches: Vec<(Patch, Clock)> = song.bank.patches.iter().map(|slot| slot.played()).map(|patch| (song.bank.clock_of(&patch), patch)).map(|(clock, patch)| (patch, clock)).collect();
         let slot = |id: &str| song.bank.patches.iter().position(|slot| slot.id.as_deref() == Some(id));
-        let played: Vec<Option<usize>> = song.notes.iter().map(|note| note.patch.as_deref().and_then(slot).filter(|_| note.note.is_some() && note.voice <= 2 && note.chip < song.chips)).collect();
+        let notes = song.all_notes();
+        let played: Vec<Option<usize>> = notes.iter().map(|note| note.patch.as_deref().and_then(slot).filter(|_| note.note.is_some() && note.voice <= 2 && note.chip < song.chips)).collect();
         // The next played note of a note's voice: the one after it in the file, or for
         // the last in a song that goes round, the first of the round.
-        let tied_on = (0..song.notes.len())
-            .map(|i| {
-                let same = |j: &usize| played[*j].is_some() && (song.notes[*j].chip, song.notes[*j].voice) == (song.notes[i].chip, song.notes[i].voice);
-                let after = (i + 1..song.notes.len()).find(same);
-                let round = song.loop_at.and_then(|from| (0..song.notes.len()).filter(|&j| song.notes[j].at >= from).find(same));
-                after.or(round).is_some_and(|j| song.notes[j].tie != Tie::None)
-            })
-            .collect();
+        // One pass from the end, the next played note of each voice kept along the way: a
+        // song may have a million notes that plays wrote out, and a search from each
+        // note for the next took minutes where a voice had none that is played.
+        let place = |note: &Note| ((note.chip as usize) < 3 && note.voice <= 2).then(|| note.chip as usize * 3 + note.voice as usize);
+        let mut round = [None; 9];
+        if let Some(from) = song.loop_at {
+            for (j, note) in notes.iter().enumerate().rev().filter(|(j, note)| played[*j].is_some() && note.at >= from) {
+                round[place(note).expect("a played note is on a voice")] = Some(j);
+            }
+        }
+        let mut after = [None; 9];
+        let mut tied_on = vec![false; notes.len()];
+        for (i, note) in notes.iter().enumerate().rev() {
+            let Some(voice) = place(note) else { continue };
+            tied_on[i] = after[voice].or(round[voice]).is_some_and(|j: usize| notes[j].tie != Tie::None);
+            if played[i].is_some() {
+                after[voice] = Some(i);
+            }
+        }
         let chips = (0..song.chips).map(|_| Chip { player: Player::new(song.clock), holding: [None; 3], songs_filter: false, filter: None, volume: 15, began: [false; 3] }).collect();
-        SongPlayer { song, chips, patches, played, tied_on, call: 0, next: [0; 3] }
+        SongPlayer { song, notes, chips, patches, played, tied_on, call: 0, next: [0; 3] }
     }
 
     /// Calls made so far.
@@ -117,7 +132,7 @@ impl<'a> SongPlayer<'a> {
                 let at = from + (now - from) % round;
                 if at == from {
                     // A new round: what the file has from there on, once more.
-                    self.next = [song.notes.partition_point(|note| (note.at as u64) < from), song.filter.partition_point(|one| (one.at as u64) < from), song.volume.partition_point(|one| (one.at as u64) < from)];
+                    self.next = [self.notes.partition_point(|note| (note.at as u64) < from), song.filter.partition_point(|one| (one.at as u64) < from), song.volume.partition_point(|one| (one.at as u64) < from)];
                 }
                 at
             }
@@ -130,7 +145,7 @@ impl<'a> SongPlayer<'a> {
         let mut done = vec![[false; 3]; self.chips.len()];
         // 1. Note-offs. The voice takes its later call first, unless a note starts on it
         // in this call, so that the calls after the note-off count from the next one.
-        let now_on = |chip: usize, voice: usize| song.notes[self.next[0]..].iter().take_while(|note| note.at == at).zip(&self.played[self.next[0]..]).any(|(note, played)| played.is_some() && (note.chip as usize, note.voice as usize) == (chip, voice));
+        let now_on = |chip: usize, voice: usize| self.notes[self.next[0]..].iter().take_while(|note| note.at == at).zip(&self.played[self.next[0]..]).any(|(note, played)| played.is_some() && (note.chip as usize, note.voice as usize) == (chip, voice));
         for (at_chip, chip) in self.chips.iter_mut().enumerate() {
             for voice in 0..3 {
                 if chip.holding[voice].is_some_and(|(note, off)| off == now && !self.tied_on[note]) {
@@ -154,7 +169,7 @@ impl<'a> SongPlayer<'a> {
             chip.player.poke(0x18, modes | chip.volume);
         }
         // 3. Note-ons.
-        while let Some(note) = song.notes.get(self.next[0]).filter(|note| note.at == at) {
+        while let Some(note) = self.notes.get(self.next[0]).filter(|note| note.at == at) {
             let index = self.next[0];
             self.next[0] += 1;
             let (Some(slot), Some(midi)) = (self.played[index], note.note) else { continue };
@@ -251,6 +266,37 @@ mod tests {
         let song = SidSong::parse(&format!("{{\"sidsong\": 1, {BANK}, {rest}}}")).unwrap();
         assert!(song.remarks.is_empty(), "{:?}", song.remarks);
         song
+    }
+
+    /// The next note of each voice, found in one pass from the end, is the one a search
+    /// from each note finds: notes that are not played, ties, a song that goes round.
+    #[test]
+    fn a_note_is_tied_on_from_as_a_search_for_the_next_of_its_voice_says() {
+        for looped in [None, Some(40u32), Some(119)] {
+            let mut seed = 12_345u32;
+            let mut next = |below: u32| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 16) % below
+            };
+            let mut notes = Vec::new();
+            for at in 0..120 {
+                for _ in 0..next(3) {
+                    let (length, chip, voice, tie) = (1 + next(9), next(2) as u8, next(3) as u8, [Tie::None, Tie::None, Tie::Pitch, Tie::Program, Tie::Strike][next(5) as usize]);
+                    let (note, patch) = ((next(5) > 0).then_some(60), (next(4) > 0).then(|| "saw".to_string()));
+                    notes.push(Note { at, length, chip, voice, note, cents: 0, patch, tie, chord: 0, slide: 0, label: None });
+                }
+            }
+            let song = SidSong { chips: 2, calls: 120, loop_at: looped, notes, ..song("\"calls\": 1, \"notes\": []") };
+            let player = SongPlayer::new(&song);
+            for (i, note) in song.notes.iter().enumerate() {
+                let same = |j: &usize| player.played[*j].is_some() && (song.notes[*j].chip, song.notes[*j].voice) == (note.chip, note.voice);
+                let after = (i + 1..song.notes.len()).find(same);
+                let round = looped.and_then(|from| (0..song.notes.len()).filter(|&j| song.notes[j].at >= from).find(same));
+                assert_eq!(player.tied_on[i], after.or(round).is_some_and(|j| song.notes[j].tie != Tie::None), "note {i}, loop {looped:?}");
+            }
+            assert!(song.notes.len() > 80 && player.tied_on.iter().any(|&tied| tied) && player.tied_on.iter().any(|&tied| !tied));
+            assert!(player.played.iter().any(Option::is_none));
+        }
     }
 
     fn word(registers: &[u8; 25], at: usize) -> u16 {

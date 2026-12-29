@@ -1,0 +1,26 @@
+{
+  "rule": "Patterns: a tied note of a pattern joins the note its voice holds where the play puts it: a note of the song's own, the last note of the repeat before, or the note before it in the pattern; with nothing held it is a note-on",
+  "calls": 44,
+  "song": {
+    "sidsong": 1,
+    "calls": 44,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "saw", "name": "saw", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}]},
+      {"id": "vib", "name": "vib", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 1000, "step": 100}, "pitch": {"kind": "table", "steps": [0, 30, 0, -30], "end": {"kind": "loop"}}},
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}}
+    ]},
+    "patterns": [
+      {"id": "glide", "length": 16, "notes": [
+        {"at": 0, "length": 8, "note": 60, "tie": "pitch", "slide": 4},
+        {"at": 8, "length": 8, "note": 64, "patch": "lead", "tie": "program"}
+      ]}
+    ],
+    "notes": [
+      {"at": 0, "length": 10, "voice": 0, "note": 55, "patch": "vib"}
+    ],
+    "plays": [
+      {"at": 4, "pattern": "glide", "voice": 1, "patch": "saw"},
+      {"at": 10, "pattern": "glide", "voice": 0, "times": 2, "patch": "saw"}
+    ]
+  }
+}

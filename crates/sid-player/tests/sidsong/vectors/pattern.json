@@ -1,0 +1,27 @@
+{
+  "rule": "Patterns: a play is its pattern's notes written out, and they are played as notes are: each repeat a pattern's length after the one before, on the play's chip and voice, every note moved by the play's transpose, a note that names no patch with the play's; a note the play puts at or past the song's end is not in the song",
+  "calls": 36,
+  "song": {
+    "sidsong": 1,
+    "chips": 2,
+    "calls": 36,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "saw", "name": "saw", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}]},
+      {"id": "vib", "name": "vib", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 1000, "step": 100}, "pitch": {"kind": "table", "steps": [0, 30, 0, -30], "end": {"kind": "loop"}}},
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}}
+    ]},
+    "patterns": [
+      {"id": "riff", "length": 12, "notes": [
+        {"at": 0, "length": 4, "note": 48},
+        {"at": 4, "length": 4, "note": 51, "patch": "vib"},
+        {"at": 8, "length": 3, "note": 55, "cents": 20}
+      ]}
+    ],
+    "notes": [],
+    "plays": [
+      {"at": 0, "pattern": "riff", "voice": 0, "times": 3, "patch": "saw"},
+      {"at": 6, "pattern": "riff", "chip": 1, "voice": 1, "times": 2, "transpose": 12, "patch": "lead"},
+      {"at": 30, "pattern": "riff", "voice": 2, "times": 2, "transpose": -5, "patch": "saw"}
+    ]
+  }
+}

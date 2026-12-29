@@ -70,7 +70,7 @@ fn play(song: &SidSong, calls: i64) -> String {
 #[test]
 fn the_reference_player_leaves_the_registers_of_every_vector() {
     let vectors = vectors();
-    assert!(vectors.len() >= 20, "{} vectors", vectors.len());
+    assert!(vectors.len() >= 24, "{} vectors", vectors.len());
     for path in vectors {
         let name = path.file_stem().unwrap().to_string_lossy().to_string();
         let vector = json::parse(&std::fs::read_to_string(&path).unwrap()).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -89,7 +89,8 @@ fn the_reference_player_leaves_the_registers_of_every_vector() {
     }
 }
 
-/// A song read, written and read again plays the same registers, and so does the
+/// A song read, written and read again plays the same registers, a song with plays the
+/// same as with them written out, and so does the
 /// `.sid` file written of it: the writer holds the file to the reference player.
 #[test]
 fn every_vector_is_written_as_a_song_and_as_a_sid_file() {
@@ -100,7 +101,15 @@ fn every_vector_is_written_as_a_song_and_as_a_sid_file() {
         let calls = vector.get("calls").and_then(Value::as_i64).unwrap();
         let again = SidSong::parse(&song.to_json().unwrap_or_else(|e| panic!("{name}: {e}"))).unwrap();
         assert_eq!(play(&again, calls), play(&song, calls), "{name}: written and read again");
+        assert!(again.patterns == song.patterns && again.plays == song.plays, "{name}: the patterns and the plays, written and read again");
         let written = sid_player::songsid::write(&song).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(written.back.is_some(), song.loop_at.is_some(), "{name}");
+        // A song with plays is the song they write out: the same registers, the same file.
+        if !song.plays.is_empty() {
+            let flat = song.written_out();
+            assert!(flat.plays.is_empty() && flat.notes.len() > song.notes.len(), "{name}");
+            assert_eq!(play(&flat, calls), play(&song, calls), "{name}: written out");
+            assert!(sid_player::songsid::write(&flat).unwrap().bytes == written.bytes, "{name}: the file of the song written out");
+        }
     }
 }

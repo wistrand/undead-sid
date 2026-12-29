@@ -1,0 +1,24 @@
+{
+  "rule": "A song that goes round: what the plays write out from the loop's call on is there again in each round, of a repeat that began before that call the notes from it on",
+  "calls": 48,
+  "song": {
+    "sidsong": 1,
+    "calls": 24,
+    "loop": 12,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "saw", "name": "saw", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}]},
+      {"id": "vib", "name": "vib", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "pulse": {"kind": "sweep", "start": 1000, "step": 100}, "pitch": {"kind": "table", "steps": [0, 30, 0, -30], "end": {"kind": "loop"}}},
+      {"id": "lead", "name": "lead", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}], "pitch": {"kind": "table", "steps": [1200, 0], "end": {"kind": "hold"}}}
+    ]},
+    "patterns": [
+      {"id": "two", "length": 8, "notes": [
+        {"at": 0, "length": 3, "note": 48},
+        {"at": 5, "length": 2, "note": 52}
+      ]}
+    ],
+    "notes": [],
+    "plays": [
+      {"at": 1, "pattern": "two", "voice": 0, "times": 3, "patch": "lead"}
+    ]
+  }
+}

@@ -148,14 +148,14 @@ feed the output's converter, and a line that one waveform holds low pulls its
 neighbours down. The result is thinner and quieter than either, and is not the same on
 the two chips.
 
-| Control                      | What the model plays                                                                                  | Behind it                                                                                              |
-|------------------------------|-------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------|
-| $51 pulse + triangle         | nothing while the pulse is low; while it is high, a table for each chip                               | measured: one period of a held note read off a recording (Antics), a table fitted to it, for each chip |
-| $61 pulse + sawtooth         | the $51 table                                                                                         | fitted: closest of the choices on two tunes                                                            |
-| $31 triangle + sawtooth      | a table read with the sawtooth's value alone                                                          | measured on both chips (Exon Runner)                                                                   |
-| $71 all three                | 8580: the $31 table while the pulse is high. 6581: the $51 table                                      | fitted, weakly: no tune holds it alone                                                                 |
-| $C1 noise + pulse            | 8580: the noise register empties and the voice is silent. 6581: thinned noise while the pulse is high | 8580 measured as silence (Verdict Intro); that the register is what empties is provisional             |
-| noise + triangle or sawtooth | the bits both have high, thinned                                                                      | provisional: never checked on either chip                                                              |
+| Control                      | What the model plays                                                                                  | Behind it                                                                                                                                  |
+|------------------------------|-------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------|
+| $51 pulse + triangle         | nothing while the pulse is low; while it is high, a table for each chip                               | measured: one period of a held note read off a recording (Antics), a table fitted to it, for each chip                                     |
+| $61 pulse + sawtooth         | the $51 table                                                                                         | fitted: closest of the choices on two tunes                                                                                                |
+| $31 triangle + sawtooth      | a table read with the sawtooth's value alone                                                          | measured on both chips (Exon Runner)                                                                                                       |
+| $71 all three                | 8580: the $31 table while the pulse is high. 6581: the $51 table                                      | fitted, weakly: no tune holds it alone                                                                                                     |
+| $C1 noise + pulse            | 8580: the noise register empties and the voice is silent. 6581: thinned noise while the pulse is high | 8580: measured as silence (Great Compactor Sampler); that the register is what empties is provisional. 6581: open, two recordings disagree |
+| noise + triangle or sawtooth | the bits both have high, thinned                                                                      | provisional: never checked on either chip                                                                                                  |
 
 What $31 sounds like: on the 8580 nearly silent until the last eighth of the period,
 then a short rise to full height. On the 6581 a few narrow spikes: quiet and thin.
@@ -179,16 +179,16 @@ then a short rise to full height. On the 6581 a few narrow spikes: quiet and thi
 | 200000 | $D404    | $89   | the test bit           |
 | 200100 | $D404    | $81   | noise alone again      |
 
-Look for: on the 8580 the voice stops moving once the attack is over and stays at one level, also as noise alone from cycle 100000; after the test bit at 200000 the noise is back. On the 6581 there is noise all the way.
+Look for: on the 8580 the voice stops moving once the attack is over and stays at one level, also as noise alone from cycle 100000; after the test bit at 200000 the noise is back. On the 6581 the model has noise all the way; what the chip does there is open.
 
 ### No waveform
 
 With no waveform bit set the converter's input is left with what it last had, and that
-drains away. In the model the voice slides to the bottom of its range in about a
-millisecond and stays there: a level, not a sound.
+drains away. In the model the voice slides to the bottom of its range in one to three
+milliseconds, by where it stood, and stays there: a level, not a sound.
 
 - Why: published that it floats and drains.
-- Model: provisional. A millisecond is roughly the 8580's time; the 6581's is seconds,
+- Model: provisional. A few milliseconds is roughly the 8580's time; the 6581's is seconds,
   so on a real 6581 the last value hangs on far longer than here.
 
 **Example `no-waveform`** (either chip)
@@ -202,7 +202,7 @@ millisecond and stays there: a level, not a sound.
 | 0     | $D404    | $21   | sawtooth, gate on          |
 | 50000 | $D404    | $01   | no waveform, gate still on |
 
-Look for: from cycle 50000 the sawtooth stops and the voice sinks to its lowest level within about 1100 cycles.
+Look for: from cycle 50000 the sawtooth stops and the voice sinks to its lowest level within about 1100 cycles (the sawtooth stood low when it stopped).
 
 ### The test bit
 
@@ -246,8 +246,9 @@ waveform, gate off, or voice 3 switched off).
   and metal. It acts on the triangle only; with another waveform the bit does nothing.
 
 - Why: published.
-- Model: yes, bit for bit. Two syncs in the same cycle, one triggering the other, are
-  taken in one fixed order (a corner not checked).
+- Model: yes, bit for bit. Of two syncs in the same cycle, one triggering the other,
+  each is taken from the oscillators as they stood before either was set back (a
+  corner not checked).
 - Chips: the same on both.
 
 **Example `sync`** (either chip)
@@ -303,8 +304,8 @@ equals the number for the rate in use, and the counter then starts again from 0.
 | 7    | 313           | 80 ms            | 15   | 31251         | 8 s              |
 
 The attack is a straight line. Decay and release use the same table but slow down as
-the level falls: below 93 a step takes twice as long, below 54 four times, below 26
-eight, below 14 sixteen, below 6 thirty. That makes the fall roughly exponential, and
+the level falls: from 93 down a step takes twice as long, from 54 four times, from 26
+eight, from 14 sixteen, from 6 thirty. That makes the fall roughly exponential, and
 about three times as long as the attack at the same rate.
 
 - Why: published (datasheet times; the counters from the die analyses).
@@ -498,7 +499,7 @@ Look for: nothing is heard. $D41B reads 62 after 1000 cycles and 113 after 10000
 - **Treble**: the board dulls the top a little, from about 15 kHz (from the circuit
   diagram, not fitted). The players and the instrument apply it; the bare chip model
   (`SidRunner`) does not.
-- **Hiss**: a real chip is never silent. The 6581 recordings idle at about 58 dB
+- **Hiss**: a real chip is never silent. The 6581 recordings idle at about 61 dB
   below full scale, the 8580 lower (measured on the 6581, inferred on the 8580). In
   the model it is off unless asked for.
 

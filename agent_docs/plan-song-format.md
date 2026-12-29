@@ -19,6 +19,7 @@ and replayed registers cost about 400 bytes a second.
 | the spec (draft)             | `docs/sidsong.md`, `docs/sidsong-1.schema.json` |
 | model, reader, writer        | `crates/sid-player/src/sidsong.rs` (`SidSong`) |
 | from and to a `Song`         | `SidSong::from_song`, `SidSong::to_song`      |
+| patterns written out         | `SidSong::all_notes`, `SidSong::written_out`  |
 | a tune written as a song     | `export_song --song` (`song.sidsong`)          |
 | the reference player         | `crates/sid-player/src/songplay.rs` (`SongPlayer`, `registers`, `writes`) |
 | what a patch does in a call  | `crates/sid-player/src/play.rs` (`Player`)    |
@@ -37,6 +38,10 @@ and replayed registers cost about 400 bytes a second.
   fit is refused with the reason in words.
 - Always check a written `.sid` file by running it: the registers after every call must
   be the song's.
+- Never give a pattern a rule of its own in a player. A play is its notes written out
+  (`SidSong::all_notes`), and `SongPlayer`, the `.sid` writer and `to_song` take only
+  those. Anything that reads `SidSong::notes` for the whole song is wrong for a song
+  with plays.
 
 ## Decided in the draft
 
@@ -86,6 +91,36 @@ and replayed registers cost about 400 bytes a second.
 - `from_song` writes a run of moves in successive calls with one step as a line
   (`lines` in `sidsong.rs`). Only what a tune's player does, an add each call, is
   found; a line that was rounded is not looked for.
+
+- Patterns (2026-12-29, proposed by the plugin repository with a count: a song a model
+  wrote, 924 notes in 192 bars of one voice each, had 44 different bars, and 25 if a
+  bar may be played at another pitch; its own layer already let a model write patterns
+  and threw them away before it made a song). `patterns` are runs of notes for one
+  voice, `plays` put them into the song. Decided:
+  - A play is a way of writing notes. The song's notes are its `notes` and then what
+    each play writes out, in the order of `at`; nothing in "Playing a song" knows a
+    pattern. So a song with plays and the song written out are one song, the 6502
+    player needs nothing new, and ties over the border of a play need no rule.
+  - The play says the voice, the chip, the transposition in semitones, and the patch
+    and label of the notes that name none. So one phrase is a lead and its echo, and a
+    drum pattern still names a patch for each note.
+  - Times are calls, as everywhere else. Rows of so many calls would be a second unit
+    for the one thing; `beat` stays a label.
+  - No filter or volume moves in a pattern, and no pattern in a pattern: nobody has a
+    case, and a filter line over many bars is one move already.
+  - A note a play puts past the song's end is not in the song, without a report: a last
+    repeat cut by the end is how one writes "until the end".
+  - `PLAYED_MAX` bounds what the plays write out, so a small file cannot ask for
+    memory without end (`times` times the notes of a pattern).
+  - `from_song` writes no patterns. See "Open".
+  - Found the same day, looking for bugs: the count against `PLAYED_MAX` was a `usize`
+    product and wrapped in wasm32 (a pattern of 65538 notes played 65535 times counts
+    as 65534), so the site's wasm trapped on such a file; and `SongPlayer::new` looked
+    for the next note of a voice from every note, four minutes for a million notes
+    that are not played. Both fixed and held by tests
+    ([gotchas.md](gotchas.md)). The worst file the limit lets through, a million notes
+    in 200000 calls, is now read and played or refused in about 1.3 s in the browser's
+    wasm, with 80 to 100 MB of memory.
 
 ## Measured (2026-12-28)
 
@@ -184,6 +219,25 @@ and replayed registers cost about 400 bytes a second.
   extraction comes, not the writer. The site's wasm plays the written file (checked
   from Node). Nothing judged by ear.
 
+- What a model's song costs as a file (2026-12-29). The song of the plugin
+  repository's count (924 notes, two chips, 3838 calls, 76.6 s, eighteen patches)
+  written by `song_sid`: 18531 bytes, of them 1922 for the tracks and 16128 for the
+  blocks, 929 blocks played and 109 different. The plugin's own file of replayed
+  registers was about 45 kB for it (its report). A shorter one (168 notes, one chip,
+  870 calls): 5660 bytes. So these songs fit as they are, and a file that knew patterns
+  could save part of the tracks' 1922 bytes and none of the blocks'.
+- How tunes repeat (2026-12-29). 54 HVSC tunes and the three original ones, 120 s each,
+  exported with `--song`: 70956 notes. A note is taken with its length, pitch, patch,
+  tie, chord and tuning and the calls to the next note of its voice; a run is four
+  notes or more that come at least twice anywhere in the song without overlap, the
+  longest runs taken first (a scratch count, not kept). 59352 notes (84 %) lie in 988
+  runs placed 2139 times; a song written so would hold 36823 notes (52 %) and 2139
+  plays. With a run allowed at another pitch: 60910 notes (86 %), so transposition
+  adds little in tunes. For one tune the middle is 56 % of its notes left, a quarter of
+  the tunes 44 % or less. Most of what is found is the tune's loop come round a second
+  time within the 120 s, in two placings each: the count says how much repeats, not
+  that the runs are the composer's patterns. The model-written song above by the same
+  count: 828 of 924 notes in 19 runs placed 40 times (by bars it is 44 of 192).
 - Filter moves of extracted songs (2026-12-29): 71 tunes, 120 s each, 138107 moves, of
   which 125031 (91 %) are in runs of three or more successive calls with the same step.
   Written as lines the 71 songs have 29233 moves, 16174 of them lines. Commando: 6008
@@ -205,7 +259,11 @@ and replayed registers cost about 400 bytes a second.
   `.sid` file replays each call's writes in their order, so it has the gate edge.
   Test vectors (2026-12-29): twenty songs written by hand, each for a rule of
   "Playing a song", with the registers of every chip after each call and the gates
-  cleared and set. Read against their rules once, by hand.
+  cleared and set. Read against their rules once, by hand. Four more for patterns the
+  same day (twenty-four): a play on three voices of two chips, ties over a play's
+  border, the order within a call, a play over the loop's seam. The test also holds
+  each of them to the song written out: the same registers and the same `.sid` file,
+  byte for byte.
 - [x] 3. A PSID writer (2026-12-29): `songsid::write`, tool `song_sid`. See "The file".
 - [x] 4. The writes of a written file with their real cycles, for sound: nothing new. A
   written file is a tune like any other, and `sid2wav`, `psid_trace`,
@@ -282,7 +340,11 @@ Not done, and where bytes are left:
   this much each call for so many calls" (with a remainder, for a line that was
   rounded) would take a few bytes for a line of any length. The same would serve a
   pulse width that sweeps and a frequency that slides. Not built.
-- A song that repeats whole passages repeats its lists.
+- A song that repeats whole passages repeats its lists. The writer works from the
+  registers and would look for repeats in its lists of blocks, whether the song has
+  patterns or not: a pattern played on another voice or at another pitch is other
+  blocks. The lists are 1.3 to 4.8 kB of the files in the table and 1.9 of 18.5 kB in
+  the model-written song, so this is the smaller saving.
 
 ## Open
 
@@ -291,6 +353,10 @@ Not done, and where bytes are left:
 - A glide by a fixed register step a call, as tunes and Sidplayer's portamento have
   it, is not something a note can say: `slide` is a length. Extracted songs keep such
   glides in their patches.
+- Patterns for an extracted song. `from_song` writes none. The count under "Measured"
+  says the notes repeat; a finder would have to choose runs a person would call the
+  tune's patterns (bar lengths, a phrase and not half of two), and a tune's own
+  patterns are not in its registers. Not built, and not asked for by a user of it yet.
 - Whether `export_song` should write the `.sid` file too. Today it is two steps:
   `export_song --song`, then `song_sid`.
 - Whether `recon::replay` moves onto `SongPlayer`, so that one thing plays a song. It

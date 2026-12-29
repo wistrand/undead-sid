@@ -1,0 +1,34 @@
+{
+  "rule": "Patterns: the notes of one call are the song's own in the file's order and then the plays', in the order of plays; the last note started in a call says whose the filter is",
+  "calls": 24,
+  "song": {
+    "sidsong": 1,
+    "calls": 24,
+    "bank": {"sidpatch": 1, "patches": [
+      {"id": "routed", "name": "routed", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "triangle"]}], "filter": {"kind": "routed"}},
+      {"id": "own", "name": "own", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "pulse"]}], "filter": {"kind": "table", "modes": ["band"], "resonance": 3, "steps": [100, 200, 300], "end": {"kind": "hold"}}}
+    ]},
+    "patterns": [
+      {"id": "routed", "length": 8, "notes": [
+        {"at": 0, "length": 3, "note": 60, "patch": "routed"}
+      ]},
+      {"id": "own", "length": 8, "notes": [
+        {"at": 0, "length": 3, "note": 62, "patch": "own"}
+      ]}
+    ],
+    "notes": [
+      {"at": 2, "length": 3, "voice": 0, "note": 48, "patch": "own"},
+      {"at": 10, "length": 3, "voice": 0, "note": 48, "patch": "routed"}
+    ],
+    "plays": [
+      {"at": 2, "pattern": "routed", "voice": 1},
+      {"at": 10, "pattern": "routed", "voice": 1},
+      {"at": 10, "pattern": "own", "voice": 2},
+      {"at": 18, "pattern": "own", "voice": 2},
+      {"at": 18, "pattern": "routed", "voice": 1}
+    ],
+    "filter": [
+      {"at": 0, "cutoff": 1000, "resonance": 15, "modes": ["low"]}
+    ]
+  }
+}

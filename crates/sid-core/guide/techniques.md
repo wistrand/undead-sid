@@ -49,7 +49,7 @@ level, from the start of its period, so every note begins alike. See "The test b
 | 196560 | $D404    | $40   | frame 10: gate off      |
 | 216216 | $D404    | $41   | frame 11: gate on again |
 
-Look for: the second note does not start at frame 11. The level, 126 and falling, goes on falling for 31841 cycles (32 ms, a frame and a half) before the attack begins.
+Look for: the second note does not start at frame 11. The level stands still at 126 for 31841 cycles (32 ms, a frame and a half) before the attack begins.
 
 **Example `hard-restart`** (either chip)
 
@@ -181,7 +181,7 @@ release.
 | 58968 | $D401    | $05   | frame 3: $0500           |
 | 78624 | $D401    | $03   | frame 4: $0300           |
 
-Look for: a frame of noise at full level, then a pulse tone that drops from 180 Hz to 45 Hz in three frames while the level dies away.
+Look for: a frame of noise near full level, then a pulse tone that drops from 180 Hz to 45 Hz in three frames while the level dies away.
 
 ## Filter sweeps, and one filter for three voices
 
@@ -191,8 +191,8 @@ choose with $D417 which voices take part, and the rest pass by clean. A drum tha
 the cutoff for itself changes the bass that shares the filter.
 
 On a 6581 the same register values land somewhere else on each chip ("The filter" in
-`chip`), so a sweep written on one machine sounds different on the next. On the 8580
-it is the same on all.
+`chip`), so a sweep written on one machine sounds different on the next. The 8580
+varies little from chip to chip (published; one 8580 was measured here).
 
 - Seen in this project's tunes: 91 % of the cutoff's changes in 71 tunes are in runs
   of equal steps, frame after frame: a sweep is nearly always a straight line in the

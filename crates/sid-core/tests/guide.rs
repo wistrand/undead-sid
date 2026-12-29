@@ -232,6 +232,8 @@ fn hard_restart() {
         let late = play(model, &example("late-note"), 14 * FRAME);
         assert_eq!(late.level[at - 1][0], 126);
         assert_eq!(late.first_level(at, |level| level > late.level[at - 1][0]) - at, 31_841);
+        // It stands still through the wait: the gate has ended the release.
+        assert!(late.level[at..at + 31_841].iter().all(|level| level[0] == 126));
         let restarted = play(model, &example("hard-restart"), 14 * FRAME);
         assert_eq!(restarted.level[at - 1][0], 0);
         assert_eq!(restarted.first_level(at, |level| level > 0) - at, 6);

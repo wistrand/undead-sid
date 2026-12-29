@@ -63,26 +63,28 @@ the first call being 0. Nothing in a song happens between two calls.
 
 ### Top level
 
-| Key        | Type            | Required | Meaning                                                                                            |
-|------------|-----------------|----------|----------------------------------------------------------------------------------------------------|
-| `sidsong`  | integer, 1      | yes      | the format version                                                                                 |
-| `calls`    | integer         | yes      | how long the song is, 1 to 16777215 calls                                                          |
-| `bank`     | object          | yes      | the instruments: a whole `.sidpatch` version 1 document                                            |
-| `notes`    | array of notes  | yes      | may be empty                                                                                       |
-| `clock`    | string          | no       | `pal` or `ntsc`: the clock of the chips the song is played on; default `pal`                       |
-| `rate`     | integer         | no       | cycles of the clock between two calls, 1000 to 100000; default one video frame                     |
-| `chips`    | integer         | no       | 1 to 3; default 1                                                                                  |
-| `models`   | array of string | no       | `6581` or `8580` for each chip, the first chip first: the chips the song was made for; a hint      |
-| `loop`     | integer         | no       | the call the song goes on at after its last, below `calls`; absent: the song ends                  |
-| `filter`   | array of moves  | no       | the filter where it is the song's ("The song's filter")                                            |
-| `volume`   | array of moves  | no       | the volume of each chip; without one for a chip it is 15 from the start                            |
-| `beat`     | integer         | no       | calls a beat, 1 to 65535: for whoever shows or edits the song                                      |
-| `notice`   | string          | no       | who holds the rights to what the song was made from; writers of tune-derived songs always write it |
-| `title`    | string          | no       | of the song                                                                                        |
-| `author`   | string          | no       | likewise                                                                                           |
-| `released` | string          | no       | likewise                                                                                           |
-| `tool`     | string          | no       | the program that wrote the file, and its version                                                   |
-| `$schema`  | string          | no       | for editors; readers ignore it                                                                     |
+| Key        | Type              | Required | Meaning                                                                                            |
+|------------|-------------------|----------|----------------------------------------------------------------------------------------------------|
+| `sidsong`  | integer, 1        | yes      | the format version                                                                                 |
+| `calls`    | integer           | yes      | how long the song is, 1 to 16777215 calls                                                          |
+| `bank`     | object            | yes      | the instruments: a whole `.sidpatch` version 1 document                                            |
+| `notes`    | array of notes    | yes      | the notes outside any pattern; may be empty                                                        |
+| `patterns` | array of patterns | no       | runs of notes written once ("Patterns")                                                            |
+| `plays`    | array of plays    | no       | where the patterns are played                                                                      |
+| `clock`    | string            | no       | `pal` or `ntsc`: the clock of the chips the song is played on; default `pal`                       |
+| `rate`     | integer           | no       | cycles of the clock between two calls, 1000 to 100000; default one video frame                     |
+| `chips`    | integer           | no       | 1 to 3; default 1                                                                                  |
+| `models`   | array of string   | no       | `6581` or `8580` for each chip, the first chip first: the chips the song was made for; a hint      |
+| `loop`     | integer           | no       | the call the song goes on at after its last, below `calls`; absent: the song ends                  |
+| `filter`   | array of moves    | no       | the filter where it is the song's ("The song's filter")                                            |
+| `volume`   | array of moves    | no       | the volume of each chip; without one for a chip it is 15 from the start                            |
+| `beat`     | integer           | no       | calls a beat, 1 to 65535: for whoever shows or edits the song                                      |
+| `notice`   | string            | no       | who holds the rights to what the song was made from; writers of tune-derived songs always write it |
+| `title`    | string            | no       | of the song                                                                                        |
+| `author`   | string            | no       | likewise                                                                                           |
+| `released` | string            | no       | likewise                                                                                           |
+| `tool`     | string            | no       | the program that wrote the file, and its version                                                   |
+| `$schema`  | string            | no       | for editors; readers ignore it                                                                     |
 
 `models` changes nothing a song plays. A cutoff value is another frequency on a 6581 than
 on an 8580, and a song for two chips may want one of each, so a player may use it to pick
@@ -127,8 +129,100 @@ A note without `note` or without `patch` is not played. It is in the file becaus
 made from a tune keeps what it could not name, and a reader treats it as absent in
 everything "Playing a song" says.
 
-`notes` are in the order of `at`. Notes of one call are played in the order of the file.
-A note may end after the song does; nothing is played past `calls`.
+`notes` are in the order of `at`. Notes of one call are played in the order of the file,
+and after them those that plays put in that call ("Patterns"). A note may end after the
+song does; nothing is played past `calls`.
+
+### Patterns
+
+A song that repeats can say so. A **pattern** is a run of notes for one voice, written
+once. A **play** puts it into the song: from a call on, on a voice of a chip, so many
+times in a row, higher or lower. One pattern can be the lead on one voice and its echo
+on another, or the bass and the bass a fourth up. Both lists may be absent.
+
+A pattern:
+
+| Key      | Type           | Required | Meaning                                                                                            |
+|----------|----------------|----------|----------------------------------------------------------------------------------------------------|
+| `id`     | string         | yes      | what its plays name it by; not empty, and no two patterns of a song have the same                  |
+| `length` | integer        | yes      | calls from the start of one repeat to the start of the next, 1 to 16777215                         |
+| `notes`  | array of notes | yes      | as "A note" has them, without `voice` and `chip`; `at` is from the pattern's start, below `length` |
+
+A play:
+
+| Key         | Type    | Required | Meaning                                                             |
+|-------------|---------|----------|---------------------------------------------------------------------|
+| `at`        | integer | yes      | the call its first repeat starts in; below `calls`                  |
+| `pattern`   | string  | yes      | the `id` of a pattern of the song                                   |
+| `voice`     | integer | yes      | 0 to 2: the voice its notes are on                                  |
+| `chip`      | integer | no       | below `chips`; default 0                                            |
+| `times`     | integer | no       | how many times in a row, 1 to 65535; default 1                      |
+| `transpose` | integer | no       | semitones added to the `note` of every note, -127 to 127; default 0 |
+| `patch`     | string  | no       | the patch of the pattern's notes that name none                     |
+| `label`     | string  | no       | likewise their label; for people                                    |
+
+A play is a way of writing notes and nothing else. Repeat r of a play, r from 0 and
+below `times`, starts in call `at` + r × `length`, the length being its pattern's. It
+has every note of the pattern, in the pattern's order, as a note of the song: `at` that
+many calls on, `voice` and `chip` the play's, `note` higher by `transpose`, `patch` and
+`label` its own or, where it has none, the play's, and `length`, `cents`, `tie`, `chord`
+and `slide` as the pattern has them. A note that this puts at or past `calls` is not in
+the song; the rest of its play is.
+
+The notes of a song are its `notes` and after them what each play writes out, the plays
+in the order of `plays`. All of them are in the order of `at`, those of one call
+staying in the order just given. Everything this page says of a note is said of these.
+So a tied note at the start of a pattern joins whatever its voice holds where the play
+puts it, a note of a play is taken over by a later note of the song's own on its voice
+as any note is, and a song with plays and the same song with those notes in `notes` are
+one song.
+
+```json
+{
+  "sidsong": 1,
+  "calls": 144,
+  "bank": {
+    "sidpatch": 1,
+    "patches": [
+      {"id": "bass", "name": "bass", "envelope": {"kind": "fixed", "attack": 0, "decay": 9, "sustain": 8, "release": 6}, "wave": [{"control": ["gate", "saw"]}]}
+    ]
+  },
+  "patterns": [
+    {"id": "bass a", "length": 48, "notes": [
+      {"at": 0, "length": 12, "note": 33},
+      {"at": 24, "length": 12, "note": 45, "label": "octave"}
+    ]}
+  ],
+  "notes": [],
+  "plays": [
+    {"at": 0, "pattern": "bass a", "voice": 2, "times": 2, "patch": "bass"},
+    {"at": 96, "pattern": "bass a", "voice": 2, "transpose": 5, "patch": "bass", "label": "bass"}
+  ]
+}
+```
+
+Written out, the notes of this song are:
+
+```json
+[
+  {"at": 0, "length": 12, "voice": 2, "note": 33, "patch": "bass"},
+  {"at": 24, "length": 12, "voice": 2, "note": 45, "patch": "bass", "label": "octave"},
+  {"at": 48, "length": 12, "voice": 2, "note": 33, "patch": "bass"},
+  {"at": 72, "length": 12, "voice": 2, "note": 45, "patch": "bass", "label": "octave"},
+  {"at": 96, "length": 12, "voice": 2, "note": 38, "patch": "bass", "label": "bass"},
+  {"at": 120, "length": 12, "voice": 2, "note": 50, "patch": "bass", "label": "octave"}
+]
+```
+
+A pattern holds notes and nothing else: no filter or volume moves, and no plays. A
+note of a pattern that names no patch, in a play that names none, is a note without a
+patch and is not played.
+
+The plays of a song write out 1048576 notes at most. A play counts as the notes of its
+pattern for each of its repeats that starts before `calls`, and the plays are counted in
+the order of the file; one that a reader leaves out is not counted.
+
+`plays` are in the order of `at`, and so are the notes of a pattern.
 
 ### The song's filter, and the volume
 
@@ -153,14 +247,23 @@ Both lists are in the order of `at`.
 ## What a reader does
 
 - A file that is not JSON, has no `sidsong` of 1, no `calls`, no `notes`, or whose
-  `clock`, `rate`, `chips` or `calls` is not what the table allows: not read.
+  `clock`, `rate`, `chips` or `calls` is not what the table allows, or whose `patterns`,
+  `plays`, `filter` or `volume` is not a list: not read.
 - A `bank` that "What a reader does" in [sidpatch.md](sidpatch.md) does not read: the
   song is not read. A patch of it that is a placeholder there is one here.
 - A note or a move with a member missing, of the wrong type or out of its range, a note
   that names a patch the bank has not, a filter move with `to` and no `over` or the
   other way round: left out, and reported.
-- Notes or moves that are not in the order of `at`: put in that order, those of one call
-  staying in the file's.
+- A pattern without an `id`, with the `id` of one before it, without a list of `notes`,
+  or with a `length` out of its range: left out, and reported. A note of a pattern that would be left out as a
+  note of the song: left out of the pattern, and reported. `voice` or `chip` on a note
+  of a pattern: ignored, and reported.
+- A play with a member missing, of the wrong type or out of its range, one that names a
+  pattern the song has not (or no longer has) or a patch the bank has not, one whose
+  `transpose` takes a note of its pattern outside 0 to 127, one that takes the plays past
+  the notes they may write out: left out, and reported.
+- Notes, plays or moves that are not in the order of `at`, in the song or in a pattern:
+  put in that order, those of one call staying in the file's.
 - A `loop` that is not a call of the song: the song is played once, and it is reported.
 - `models` that does not name `6581` or `8580` for every chip: ignored, and reported.
 - A key this page does not name: ignored.
@@ -172,6 +275,10 @@ A writer writes none of what a reader would leave out or reorder.
 This part is normative. The reference player is `SongPlayer` in
 `crates/sid-player/src/songplay.rs`; what a patch does in a call is "Playing a patch" in
 [sidpatch.md](sidpatch.md), and its reference `Player` in `src/play.rs`.
+
+The notes are the song's `notes` and what its plays write out, in the order "Patterns"
+gives; a player needs to know nothing else of a pattern. "The order of the file" below is
+that order.
 
 Each chip is played on its own. In call N, for one chip, in this order:
 
@@ -244,7 +351,8 @@ a call is the player's.
 With `loop` = L, the call after the last is not the end. The calls L to `calls` - 1 are a
 round of `calls` - L calls, and the song goes on as if the file held that round again and
 again: every note and every move with `at` of L or more is there once more in each later
-round, that many calls on, in the file's order.
+round, that many calls on, in the file's order. A note that a play writes out is such a
+note: of a play that straddles L, the notes from L on are in every round.
 
 Nothing is put back at the seam. A note held over it is held until its own note-off, so
 many calls after its start, or until a note of the next round takes its voice or ties on
@@ -276,8 +384,8 @@ them is written by hand for the purpose; songs extracted from tunes are never us
 
 Each is a song, a count of calls, and what the reference player leaves: the 25 registers
 of every chip after each call, and the voices whose gate was cleared and set in it. Each
-names the rule of this page it checks. Two go round, one is for two chips, one is an
-NTSC song called twice a frame.
+names the rule of this page it checks. Three go round, two are for two chips, one is an
+NTSC song called twice a frame, four have patterns.
 
 ## A song as a `.sid` file
 
@@ -311,6 +419,13 @@ is refused is not played, and the page says why.
   there, so a wide interval takes longer. A song made from a tune keeps such a glide
   in its patches' pitch programs, as before. Whether a note should be able to say it
   (`slide` as a step and not a length) is not decided.
+- **Patterns of a song made from a tune.** A writer that makes a song from a tune
+  writes every note into `notes` and no pattern. Tunes repeat (of 57 tunes measured on
+  2026-12-29, 120 s each, 84 % of the notes lie in runs of four or more that come at
+  least twice), but which runs are the composer's patterns is not in the registers, and
+  no finder is built.
+- **Moves in a pattern.** A pattern has no filter or volume moves. A sweep that comes
+  with every repeat of a phrase is written once for each repeat.
 - **The bit that silences voice 3 and the external input** have no place here.
 - **A song for more than three chips**, and several songs in one file.
 - **The extension and the name.**
