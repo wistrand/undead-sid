@@ -528,7 +528,7 @@ mod tests {
 
     #[test]
     fn wav_roundtrip() {
-        let x: Vec<f32> = (0..2000).map(|i| ((i as f32 * 0.01).sin() * 0.7)).collect();
+        let x: Vec<f32> = (0..2000).map(|i| (i as f32 * 0.01).sin() * 0.7).collect();
         let path = std::env::temp_dir().join("specmetric-roundtrip.wav");
         let path = path.to_str().unwrap();
         write_wav_mono(path, 16_000, &x);

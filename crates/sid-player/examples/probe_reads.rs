@@ -15,7 +15,6 @@ struct ProbeBus {
     written: Vec<bool>,
     loaded: Vec<bool>,
     reads: BTreeMap<u16, u64>, // page -> count of suspicious reads
-    now: u64,
 }
 
 impl Bus for ProbeBus {
@@ -40,7 +39,7 @@ fn main() {
     let secs: f64 = args.get(2).map(|s| s.parse().unwrap()).unwrap_or(10.0);
     let subsong: u32 = args.get(3).map(|s| s.parse().unwrap()).unwrap_or(0);
     let h = Psid::parse(&bytes).expect("psid");
-    let mut bus = ProbeBus { ram: vec![0; 65536], written: vec![false; 65536], loaded: vec![false; 65536], reads: BTreeMap::new(), now: 0 };
+    let mut bus = ProbeBus { ram: vec![0; 65536], written: vec![false; 65536], loaded: vec![false; 65536], reads: BTreeMap::new() };
     let data = &bytes[h.data_offset..];
     let start = h.load_address as usize;
     let n = data.len().min(65536 - start);
