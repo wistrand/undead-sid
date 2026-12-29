@@ -38,6 +38,7 @@ pub mod analog;
 pub mod chip;
 pub mod envelope;
 pub mod filter;
+pub mod guide;
 pub mod oscillator;
 pub mod readback;
 mod resample_tables;

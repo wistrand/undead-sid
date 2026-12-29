@@ -35,6 +35,7 @@ envelope behavior).
 | traces                 | `trace.rs`                       | the `.regstream` text format                                             |
 | snapshot               | `snap.rs`, `SidRunner::snapshot` | chip state + absolute cycle, versioned (`SNAP_VERSION`)                  |
 | wasm ABI               | `wasm_abi.rs`                    | the `ev_*` exports, wasm32 only                                          |
+| the guide              | `guide.rs`, `../guide/*.md`      | the chip and its techniques told to an outside reader, with examples     |
 
 `SidRunner` is the single implementation of cycle-to-sample bookkeeping. The native
 renderers, the wasm kernel and the instrument all go through it. A restored snapshot is
@@ -57,6 +58,20 @@ For displays and for muting a voice, none of it on the chip, in the snapshot or 
 - `FilterParams::response`: the filter's gain at a frequency, to draw its curve. It leaves
   out `input_a2` and `fc_mod`, so it holds for a quiet signal. Never call it in the sample
   path: it uses libm.
+
+The guide (`sid_core::guide::CHIP` and `TECHNIQUES`, the two files in
+`crates/sid-core/guide/`) says what the chip does, what the model does of it and what
+each statement rests on, in plain words, for a program that explains the chip to a
+person: the MCP server of the plugin repository serves the two texts as they are. It
+repeats facts of "Chip model: settled facts" and "The 6581 model" below, so:
+
+- Always change the guide when a row of those tables changes, a PROVISIONAL is settled
+  or a number in it moves.
+- Never put a number about the model in the guide without a line in
+  `crates/sid-core/tests/guide.rs` that holds it: the test reads every example off the
+  page and plays it. A statement about a recording names the tune and is not tested.
+- Never write into it what an emulator does, or a fact from general knowledge as if it
+  were measured here: it says "not looked at in this project" where that is so.
 
 ## The cycle's cost
 
