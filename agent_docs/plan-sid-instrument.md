@@ -103,10 +103,22 @@ few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
   fitted on, if a claim about unseen tunes is wanted.
 - Parallax (1.58 on the 6581, 1.35 on the 8580) is diagnosed, 2026-12-28: a DC level on
   each voice that its envelope scales, which the model's centred waveform DAC does not
-  give. An offset tried by hand took it to 1.33 and 1.13. Left to do: fit the offset on
-  both chips, on the 6581 together with `VOICE_DC_SHARE_6581`, and look at what is left.
+  give. An offset tried by hand took it to 1.33 and 1.13. The 6581's is in since
+  2026-12-30 (`VOICE_ZERO_6581`, fitted on other tunes: Parallax 1.58 to 1.32 on that day's
+  build). Left to do: the 8580's, and what is left on Parallax after it.
   "Parallax: a waveform DAC that is not centred" in
   [findings-measurements.md](findings-measurements.md).
+- Left from the joint fit of 2026-12-30 (ring modulation's sense on both chips, the
+  6581's volume steps and voice zero; done, "The joint fit" in
+  [findings-measurements.md](findings-measurements.md)):
+  what voices held at the top of the DAC add on a 6581 (recordings of one setup give
+  1.07 to 1.76 of the idle level, the model 2.4); Delta Run, which loses its alignment
+  on the 6581 and rises by 0.7 dB on the 8580 while its drum's waveform comes closer;
+  Bionic Commando's rise on the 8580 (suspect: the sign of the band-pass and high-pass
+  taps against the direct path); what besides the ring is the wrong way up in Up the
+  Ante Guys and Bionic Commando; the 8580's voice zero; the level kept when a
+  ring-modulated triangle is switched off (PROVISIONAL, two tunes); why the later
+  releases' 8580 recordings play idle sample tunes twelve times as loud as the model.
 - Why RoboCop 3's one-frame noise burst after a test-bit frame is silent on the chip:
   open since the drain that explained it was removed.
 - Multi-SID playback (2026-12-21) sums the chips to one channel at `chip_mix_gain`,

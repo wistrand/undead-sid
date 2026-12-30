@@ -51,7 +51,8 @@ For displays and for muting a voice, none of it on the chip, in the snapshot or 
 `ev_*` ABI:
 
 - `Sid::voice_output` and `Sid::filter_output`: what a voice and the filter gave in the
-  last clocked cycle, before the volume.
+  last clocked cycle, before the volume. The voice's waveform is taken about mid code
+  on both chips: the pedestal the 6581's mix adds (`VOICE_ZERO_6581`) is left out.
 - `Sid::set_muted`, `SidRunner::set_muted`: voices left out of the mix. A muted voice runs
   on, so sync, ring modulation, OSC3 and ENV3 do not change. `SidRunner::restore` applies
   it again.
@@ -148,6 +149,9 @@ leaves out, and the rule that keeps each shortcut exact:
 | Filter                 | inside real-chip variance, per revision| die-derived circuit topology + fits from SOASC     | response curves + SOASC spectral metric              |
 | C64 output path        | modeled (board op-amp + RC)            | schematics                                         | included in the SOASC comparison chain               |
 
+The oscillators' one fact not from the literature: the sense of the ring bit, read off
+recordings of both chips ("Chip model: settled facts").
+
 Sequencing decision: 8580 first (more linear filter, better documented, less unit variance),
 then 6581 as fitted parameter-set personalities. Shipping distinct chip personalities as
 selectable variants is a feature (the chip lottery, as a patch), not scope creep.
@@ -168,7 +172,10 @@ recorded so nobody re-litigates them. PROVISIONAL marks what is still a stand-in
 | `$31`; 8580 `$71` too   | the chip's table read with the sawtooth alone (`saw_tri`)   | `$31` folded off Exon_Runner on both chips, to 0.022 each, 2026-12-28       |
 | `$51`, `$61`            | a fitted table per chip (`pulse_tri_table`)                 | `$51` folded off Antics; Kentilla 1.005 -> 0.440 (8580), 2026-12-28         |
 | Noise + pulse           | 8580: a low pulse empties the noise register (PROVISIONAL)  | Verdict_Intro 1.225 -> 0.324 (8580), 2026-12-28; worse on the 6581          |
-| Waveform select 0       | DAC input decays, ~1 ms integer exponential                 | tau swept 1-33 ms: no metric effect; value is taste, not fit                |
+| Waveform select 0       | the DAC keeps its level, without end (PROVISIONAL; below)   | Switchblade and thirteen more tunes, 2026-12-30                             |
+| Ring modulation         | the triangle is turned over while the source's top bit is 0 | waveform correlation on 23 tunes, both chips, 2026-12-30; see below         |
+| 6581 volume register    | sixteen measured steps (`VOLUME_STEPS_6581`), not a line    | each value's level on 13 R4 recordings, to 0.013; the 8580's are even       |
+| 6581 voice zero         | DAC code 1536 (`VOICE_ZERO_6581`); 8580 mid (PROVISIONAL)   | held voices under samples, Parallax, Dazzler: three ways, 2026-12-30        |
 | 8580 filter cutoff      | linear, base 30 Hz + 6.0 Hz/step                            | transfer measurement on RoboCop 3: null at ~420 Hz for fc=64                |
 | 8580 notch depth        | `notch_leak` 0.04 (BP-phased residue, eps*Q = -20 dB)       | measured null ~20 dB deep; an ideal SVF null is 25+ dB too deep             |
 | 8580 resonance          | Q 0.707 to 2.4 linear in res                                | measured null width matches Q 2.4 exactly (-10.7 dB at +-6 percent)         |
@@ -213,7 +220,32 @@ scored against FLAC recordings, put the time at a second or longer on both chips
 this heavily, so the rule is not a corner. Open: how long a real chip keeps the level;
 nothing measured bounds it from above. A hold with an end is new per-voice state, which
 changes the snapshot format ([findings-measurements.md](findings-measurements.md),
-"Switchblade" and "No waveform under an open envelope: thirteen more tunes").
+"Switchblade" and "No waveform under an open envelope: thirteen more tunes"). The level
+kept is the one the DAC last had, with one exception: see the ring-modulated triangle
+below.
+
+Ring modulation turns the triangle over while the source's top bit is 0
+(`Oscillator::triangle_from`, 2026-12-30). Published descriptions, none from the die, say
+while it is 1; the model had that until then. The two differ only in the sign of the
+voice, which a spectral distance sees only where voices are locked in phase, so it was
+read off the waveform: the model's against the recording's in the time domain, on 23
+tunes. Every tune rises or stays; Dazzler's correlation goes from 0.42 to 0.63 on the
+6581 recording and 0.29 to 0.57 on the 8580's. Mirroring every waveform but the pulse
+instead collapses Parallax and Kentilla, so it is the ring alone. Never turn it back on
+a distance alone: Delta Run, Noisy Pillars 2015, Bionic Commando (8580) and CiaTno
+score worse with it and their waveforms do not. PROVISIONAL beside it: a write that
+takes waveform and ring bit from such a voice leaves the plain triangle's level on the
+DAC (`Oscillator::set_ctrl`), fitted to two tunes.
+
+The 6581's voice zero and volume steps (`VOICE_ZERO_6581`, `VOLUME_STEPS_6581` in
+`chip.rs`, 2026-12-30): a voice's level is taken from DAC code 1536, so every note
+carries its envelope as a pedestal and a voice held under an open envelope moves the
+level the volume register scales; and the register's sixteen values are not evenly
+spaced. Both measured on volume-register sample tunes found with the `held_scan`
+example. Open: what three voices at the top of the DAC give (the model: 2.4 times the
+idle level; recordings of one setup: 1.07 to 1.76), and the 8580's zero
+([findings-measurements.md](findings-measurements.md), "Held voices under
+volume-register samples" and "The joint fit").
 
 Vindicated under suspicion: hard-sync semantics, the player's write timing (a unison lead
 pair matches the recording nearly cycle-for-cycle), bass-pulse harmonic ratios, and the

@@ -247,8 +247,13 @@ waveform, gate off, or voice 3 switched off).
 - **Ring modulation** ($04): the triangle is turned round by the other voice's top
   bit as well as its own. That gives sums and differences of the two pitches: bells
   and metal. It acts on the triangle only; with another waveform the bit does nothing.
+  The triangle is turned over while the other voice's top bit is 0. Alone that is only
+  the sign of the voice; with sync from the same voice it decides that each restart
+  begins at the bottom of the triangle.
 
-- Why: published.
+- Why: published, except the sense of the ring bit: descriptions say the triangle is
+  turned over while the other bit is 1, and recordings of both chips show the opposite
+  (measured on 23 tunes).
 - Model: yes, bit for bit. Of two syncs in the same cycle, one triggering the other,
   each is taken from the oscillators as they stood before either was set back (a
   corner not checked).
@@ -449,8 +454,19 @@ voice sounds: a click, or, changed thousands of times a second, a sound of its o
   Beyond Castle Wolfenstein, whose speech is made that way; provisional in its
   amount).
 
+- **6581 only**: the sixteen values are not evenly spaced. Volume 8 passes 0.62 of what
+  15 does, where an even scale gives 0.53; the steps shrink toward 15 (measured on 13
+  recordings of one chip; a second chip shows the same shape). The 8580's are even.
+- **6581 only**: a voice's level is counted from a point three eighths of the way up
+  its waveform, not from the middle. So an open envelope moves that steady level by
+  itself: each note carries its envelope as a low thump, and a voice held at one level
+  under an open envelope changes how loud volume-register samples are. Three voices
+  held at the bottom leave a sixth of the level, one leaves 0.7 (measured). The 8580's
+  point is taken as the middle (not measured).
+
 - Model: yes, at the measured levels. Whether the level's sign is the chip's own or
-  the recording equipment's is not known.
+  the recording equipment's is not known. What voices held at the top add is not
+  settled: recordings of one setup differ.
 
 **Example `volume-steps`** (6581, then 8580)
 

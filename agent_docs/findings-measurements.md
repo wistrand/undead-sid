@@ -2514,3 +2514,469 @@ A probe in a copy of the source (not in the repository): the level falls by one 
 - So the endless hold stays, PROVISIONAL. What would bound it: the waveform read off a
   FLAC at the end of a stretch of several seconds (Follow That Storm has one of 7.7 s,
   and its score does not move at all: the voice may not be heard there).
+
+## Slice Me Nice: three voices at `$FF` under volume-register samples (2026-12-30)
+
+No chip change: a level fault on the 6581 model, measured and left open.
+`MUSICIANS/R/Reiter/Slice_Me_Nice.sid` (RSID, release 053, FLAC for four chips; in
+`scripts/soasc-flac-manifest.tsv`). The first 20 s.
+
+What the tune writes: at init `$FF` to the control register and to sustain/release of
+all three voices (every waveform, test bit, gate; attack and decay 0, frequency 0, `$17`
+0), then nothing but `$18`, 6,099 times a second, values 0 to 15. The voices are there to
+put a level on the mixer for the volume register to scale: the way to make such samples
+loud on an 8580.
+
+| Level, dBFS                          | 6581                               | 8580  |
+|--------------------------------------|------------------------------------|-------|
+| model, the tune as it is             | -37.3                              | -17.8 |
+| model, the six voice writes left out | -18.2                              | -39.3 |
+| recording (FLAC, 2 to 22 s)          | -15.4 (R2), -15.7 (R3), -15.6 (R4) | -15.4 |
+
+- On real chips the tune is as loud on three 6581s as on the 8580, within 0.3 dB. The
+  model plays it 19.5 dB quieter on the 6581 than on the 8580.
+- The harness's model-to-recording gain: +1.0 dB on the 8580 and +21.5 dB on the 6581
+  (Commando: -2.4 and -1.2). So the 8580 model is 2 to 4 dB quiet here and the 6581
+  model about 22 dB.
+- The distance does not see it: 1.390 dB (ratio 1.120) and 1.501 dB (1.209), stick v3,
+  FLAC. It is taken after the gain is matched. A level fault of a whole tune shows only
+  in the gain line.
+- Where the model's 6581 level goes: `Sid::voice_level` gives a voice with the DAC at 0
+  and the envelope at 255 a third of full scale downward, three voices -1.0, against
+  `VOLUME_DC_6581`, +0.9. What is left for the volume register to scale is -0.1.
+- Fitted in windows of 0.19 s (the sample clocks drift apart over longer ones), sample
+  correlation 0.99: the recording is +1.31 (R4), +1.29 (R3), +1.35 (R2) times the 6581
+  model with the voices left idle, and the 8580 recording +1.27 times the 8580 model
+  as it is. In model units the real 6581 has about 1.2 where the model has 0.1 (1.4 if
+  Commando's gain is the scale).
+- INFERRED from the four fits having one sign: if the four captures have one polarity,
+  the 6581's level has the sign of its mixer DC and the 8580's the opposite one.
+- Not known: which of two things is wrong. Either a 6581 does not put 0 on the waveform
+  DAC with all four waveforms and the test bit set (with the centred model, a DAC value
+  of 2600 to 3000 would fit), or a voice's DC against its envelope is not the model's.
+  The second is the open item of "Parallax: a waveform DAC that is not centred"; with
+  that section's zero at 1640 and the DAC at 0 the level would still be 0.1.
+- The recordings begin with the tune already playing, so the step when the envelopes
+  open cannot be read off them.
+- What would settle it: a tune that does the same with the pulse alone under the test
+  bit (control `$49`), where the DAC value is certain, on a 6581 recording.
+
+## Held voices under volume-register samples: the 6581's voice level (2026-12-30)
+
+No chip change. Corrected by the next section, "The joint fit", on two points: the top
+of the DAC is not one level (recordings of the same setup differ, so there is no ceiling
+to model), and the gains below were fitted with a straight volume register, which the
+6581's is not. The bottom and the zero stand.
+
+Asked by Slice Me Nice (the section before): what does a voice held at
+one DAC value with its envelope up add to the level the volume register scales? Measured
+on tunes that do nothing else, against FLAC recordings of the MOS6581R4 (MP3 for the
+tunes of release 049).
+
+### The scan
+
+`held_scan` (an example of `sid-player`), all of HVSC 85, first 30 s: 2,189 files change
+the volume nibble 800 times a second or more. 535 of them hold a voice at one control
+value with the envelope at 200 or more for 80 % of the time. The groups used, tunes that
+write nothing to the voices after their setup, `$17` 0, no filter mode bit:
+
+| Voices                                             | DAC      | Files | Taken |
+|----------------------------------------------------|----------|-------|-------|
+| none (control 0, envelope 0)                       | idle     | 325   | 2     |
+| three: pulse, width 0, sustain 15 (`$41`)          | top      | 118   | 4     |
+| three: pulse under the test bit (`$49`)            | top      | 36    | 1     |
+| one: pulse under the test bit, the others idle     | top      | 4     | 4     |
+| one: pulse, width `$FFF`, frequency 0, others idle | bottom   | 161   | 5     |
+| three: the same                                    | bottom   | 13    | 1     |
+| three: `$FF` (Slice Me Nice's)                     | not sure | 8     | 4     |
+| three: `$F9`; three: `$09`                         | not sure | 3; 1  | 2; 1  |
+
+### What the recordings give
+
+The gain of the recording over the model rendered with the voices left idle (level
+`VOLUME_DC_6581`), fitted in windows of 0.19 s (sample correlation 0.98 to 1.00 unless
+noted), and that gain over the plain tunes': the level with idle as 1.
+
+| Voices                       | Tune                             | Release | Gain  | Level, idle = 1 | Model |
+|------------------------------|----------------------------------|---------|-------|-----------------|-------|
+| idle                         | Nebulus                          | 057     | 1.087 | 1.00            | 1.00  |
+| idle                         | Pus in My Nose                   | 068     | 1.088 | 1.00            | 1.00  |
+| three at the top             | Compotune                        | 069     | 1.648 | 1.52            | 2.11  |
+| three at the top             | Kool Gang                        | 077     | 1.671 | 1.54            | 2.11  |
+| three at the top             | Total Confusion                  | 072     | 1.649 | 1.52            | 2.11  |
+| three at the top             | Beach Party 1988 tune 3          | 059     | 1.626 | 1.50            | 2.11  |
+| three at the top, sustain 14 | Cannon Fodder Digi               | 049     | 1.854 | 1.70            | 2.04  |
+| one at the top               | Amiga Works II part 5            | 049     | 1.725 | 1.59            | 1.37  |
+| one at the top               | Amiga Works part 1               | 049     | 1.340 | 1.23            | 1.37  |
+| one at the top               | Amiga Works part 2               | 049     | 1.724 | 1.59            | 1.37  |
+| one at the top               | Amiga Works part 3               | 049     | 1.698 | 1.56            | 1.37  |
+| one at the bottom            | Voodoopeople                     | 049     | 0.727 | 0.67            | 0.63  |
+| one at the bottom            | Kto bije bruda                   | 049     | 0.719 | 0.66            | 0.63  |
+| one at the bottom            | Access Denied Remix (r 0.95)     | 049     | 1.027 | 0.94            | 0.63  |
+| one at the bottom            | Unbeatable                       | 055     | 0.759 | 0.70            | 0.63  |
+| one at the bottom            | Mod by Phobos                    | 059     | 0.791 | 0.73            | 0.63  |
+| three at the bottom          | Go (Helios)                      | 053     | 0.184 | 0.17            | -0.11 |
+| three at $FF                 | Oxygene (Fire as quiet, no fit)  | 053     | 0.240 | 0.22            | -0.11 |
+| three at $FF                 | Cubic                            | 053     | 1.357 | 1.25            | -0.11 |
+| three at $FF                 | Slice Me Nice                    | 053     | 1.310 | 1.20            | -0.11 |
+| three at $F9                 | Emphatic 4 intro                 | 051     | 1.961 | 1.80            | -0.11 |
+| three at $09                 | Morski Fraktal (5 of 29 windows) | 058     | 0.353 | 0.32            | -0.11 |
+
+- The sign is settled: the level rises with the DAC value, as in the model. Music fitted
+  the same way has a positive gain too (Commando +1.09, Parallax +0.54 on the R4
+  recording), so voices and the volume register's DC have the model's relative sign.
+- The bottom is linear in the number of voices and agrees with a zero below mid code:
+  one voice takes 0.27 to 0.34 of the idle level away, three take 0.83. That puts the
+  zero of `Sid::voice_level` at 1440 to 1650. "Parallax" found 1480 to 1640 from a
+  thump at each note. Two measurements that share nothing.
+- The top is not linear: one voice adds about as much as three (0.2 to 0.6 against
+  0.5), and three add half of what the model has.
+- `$FF` is not one value on a 6581: four tunes of one author with the same writes, two
+  at the bottom's level and two near the top's. `$F9` is above the top. Not a probe.
+- The model's own render clips in a 16-bit WAV when the level is 1.9: the fits above use
+  the idle render, and the fits of changed models a render scaled to 0.4.
+
+### Tried: the zero moved, and a ceiling on the sum
+
+A copy of the source with two settings for the 6581 (not in the repository): the zero of
+the voice level, and a ceiling on the sum of voices, filter output and DC before the
+volume. The gain of each probe tune against its recording, where 1.09 is right. Three at
+the top: the last is Cannon Fodder Digi, on release 049. Three at the bottom: Go, then
+Oxygene. One at the bottom: the first two are on release 049, as are the three with one
+at the top.
+
+| Setting                 | Idle      | Three at the top         | Three at the bottom | One at the bottom   | One at the top |
+|-------------------------|-----------|--------------------------|---------------------|---------------------|----------------|
+| as it is                | 1.09 1.09 | 0.78 0.79 0.78 0.77 0.91 | -1.66 -2.17         | 1.16 1.14 1.21 1.26 | 1.26 1.26 1.24 |
+| zero 1640               | 1.09 1.09 | 0.71 0.72 0.71 0.70 0.83 | 1.67 2.18           | 1.03 1.02 1.08 1.12 | 1.19 1.19 1.18 |
+| zero 1480, ceiling 1.36 | 1.09 1.09 | 1.09 1.11 1.09 1.08 1.23 | 0.93 1.22           | 0.99 0.98 1.04 1.08 | 1.17 1.17 1.15 |
+| zero 1640, ceiling 1.36 | 1.09 1.09 | 1.09 1.11 1.09 1.08 1.23 | 1.67 2.18           | 1.03 1.02 1.08 1.12 | 1.19 1.19 1.18 |
+| zero 1640, ceiling 1.45 | 1.09 1.09 | 1.02 1.04 1.02 1.01 1.15 | 1.67 2.18           | 1.03 1.02 1.08 1.12 | 1.19 1.19 1.18 |
+
+With the zero at about 1530 and a ceiling of 1.36 every group is within 10 % of its
+recording. Then the same settings on music, 6581 model, stick v3, 30 s, dB (the site's
+ten, the seven probe tunes, Parallax):
+
+Columns: A as it is; B zero 1440; C zero 1536; D zero 1640; E, F, G zero 1536 with a
+ceiling of 1.36, 1.7, 2.0.
+
+| Tune               | A     | B     | C     | D     | E     | F     | G     |
+|--------------------|-------|-------|-------|-------|-------|-------|-------|
+| Digi Freaks Digi   | 3.478 | 3.488 | 3.485 | 3.482 | 3.485 | 3.485 | 3.485 |
+| CiaTno             | 3.008 | 3.017 | 3.014 | 3.012 | 3.040 | 3.014 | 3.014 |
+| Savage             | 1.832 | 1.832 | 1.832 | 1.832 | 1.832 | 1.832 | 1.832 |
+| Combat School      | 4.523 | 4.457 | 4.463 | 4.473 | 4.716 | 4.475 | 4.466 |
+| Dazzler            | 3.632 | 3.936 | 3.896 | 3.852 | 4.198 | 3.893 | 3.896 |
+| Digi Demo 19       | 2.707 | 2.853 | 2.828 | 2.801 | 3.117 | 2.856 | 2.830 |
+| 2000 A D           | 2.270 | 2.261 | 2.257 | 2.258 | 2.751 | 2.258 | 2.257 |
+| Mega Apocalypse    | 4.332 | 4.331 | 4.326 | 4.322 | 4.397 | 4.373 | 4.328 |
+| Stairway to Heaven | 4.012 | 4.014 | 4.011 | 4.009 | 5.124 | 4.257 | 4.045 |
+| William Wobbler    | 4.744 | 4.744 | 4.739 | 4.737 | 4.970 | 4.135 | 4.460 |
+| Delta              | 5.420 | 5.333 | 5.346 | 5.360 | 9.107 | 5.337 | 5.346 |
+| Hawkeye            | 2.594 | 2.594 | 2.590 | 2.587 | 2.927 | 2.603 | 2.590 |
+| Commando           | 2.693 | 2.623 | 2.626 | 2.637 | 3.693 | 2.715 | 2.626 |
+| Kentilla           | 1.987 | 1.968 | 1.960 | 1.955 | 2.382 | 1.999 | 1.959 |
+| Bionic Commando    | 3.572 | 3.557 | 3.551 | 3.547 | 3.548 | 3.551 | 3.551 |
+| Cybernoid II       | 2.549 | 2.567 | 2.569 | 2.555 | 2.610 | 2.565 | 2.569 |
+| RoboCop 3          | 3.570 | 3.605 | 3.590 | 3.582 | 3.585 | 3.589 | 3.590 |
+| Parallax           | 4.162 | 3.450 | 3.462 | 3.494 | 3.473 | 3.462 | 3.462 |
+| mean               | 3.394 | 3.368 | 3.364 | 3.361 | 3.831 | 3.355 | 3.350 |
+
+- The ceiling at 1.36 is wrong for music: 15 of 18 tunes rise, Delta from 5.4 to 9.1
+  dB. A real 6581 does not clip its mix 0.46 above the idle level. At 1.7 and 2.0 the
+  set is as good as without one: William Wobbler falls by 0.6 and 0.3 dB, Stairway to
+  Heaven rises by 0.25 at 1.7.
+- The zero alone: the mean falls by 0.03 dB, Parallax by 0.70. At 1536 eight tunes fall
+  and six rise (Dazzler by 0.26 dB, Digi Demo 19 by 0.12, four by 0.02 or less); at
+  1640 ten fall and four rise. Why Dazzler and Digi Demo 19 rise is not looked into.
+- Not kept: the zero breaks the trend gate on Dazzler, and what holds the top down is
+  not understood.
+
+### What does not add up
+
+- One voice at the top gives what three give, yet music does not clip there.
+- The same on the CSG8580R5 recordings, in both directions: against the 8580 model the
+  recording is 1.0 to 1.6 times as large with three voices held, 3.0 to 5.6 times with
+  one, and 12 times with none (Pus in My Nose is as loud on the R5 recording as on the
+  R4 one, -10.6 and -10.3 dBFS; the base run's 8580 steps were 20 dB under the 6581's).
+- The MOS6581R3 recordings of release 049 differ from the R4 ones by more than a gain:
+  one voice at the bottom 1.11 to 1.68 times the idle render (R4: 0.72 to 1.03), one at
+  the top 1.90 to 2.17 (R4: 1.34 to 1.73), three at the top 1.55 (R4: 1.85).
+- The capture clips: 21 of 37 files looked at peak at digital full scale, most at a
+  click. It is not a level set for each file: Go peaks at 0.16 on the R4 recording and
+  at 1.00 on the R5 one, Oxygene at 0.13 and 0.66.
+- INFERRED: part of the top's shape is the capture chain or the machine, not the chip.
+  Until that is separated, a level read across files is good to within a few dB where
+  the signal is small, and not at the top.
+
+Open: the zero on the 6581 fitted with `VOICE_DC_SHARE_6581` so that Dazzler does not
+rise; the top; the 8580 recordings of the later releases.
+
+## The joint fit: ring modulation's sense, the 6581's volume steps and voice zero (2026-12-30)
+
+Chip change, both chips. Stick v3, 30 s, MP3 for release 049 and FLAC for the later
+releases. It follows "Held voices under volume-register samples" above, which left a
+moved voice zero raising Dazzler by 0.26 dB, and corrects two readings made there.
+
+### What changed in the model
+
+- Ring modulation: the triangle is turned over while the source's top bit is 0, not
+  while it is 1 (`Oscillator::triangle_from`). Both chips.
+- A write that takes the waveform and the ring bit from a ring-modulated triangle leaves
+  the plain triangle's level on the DAC (`Oscillator::set_ctrl`, PROVISIONAL). Both chips.
+- 6581: the volume register's sixteen steps are the measured ones (`VOLUME_STEPS_6581`).
+- 6581: a voice's level is taken from DAC code 1536, not mid code (`VOICE_ZERO_6581`).
+- `Sid::voice_output`, for displays, still takes the waveform about mid code.
+
+### The fit that was asked for came out empty
+
+`VOICE_DC_SHARE_6581` swept from 0.33 down to 0.1 at zeros of 2048, 1640 and 1536, 19
+tunes: Dazzler and Digi Demo 19 do not move by 0.001 dB (the share moves a DC through a
+low-pass, where it is the same DC), CiaTno by 0.01. The rise had two other causes, below.
+
+### The volume register is not a straight line on the 6581
+
+The level of each of the sixteen values, fitted on each recording against the model's
+response to that value alone (sixteen renders a tune, least squares in the windows where
+the recording follows the model at 0.97 or better), 15 as 1:
+
+| Volume            | 0     | 1     | 2     | 3     | 4     | 5     | 6     | 7     | 8     | 9     | 10    | 11    | 12    | 13    | 14    | 15    |
+|-------------------|-------|-------|-------|-------|-------|-------|-------|-------|-------|-------|-------|-------|-------|-------|-------|-------|
+| R4, 13 recordings | 0.000 | 0.081 | 0.161 | 0.237 | 0.316 | 0.389 | 0.461 | 0.529 | 0.620 | 0.682 | 0.743 | 0.800 | 0.856 | 0.907 | 0.955 | 1.000 |
+| spread (sd)       | 0.000 | 0.004 | 0.004 | 0.005 | 0.004 | 0.004 | 0.005 | 0.007 | 0.009 | 0.011 | 0.013 | 0.013 | 0.013 | 0.011 | 0.006 | 0.000 |
+| R3, Voodoopeople  | 0.000 | 0.076 | 0.151 | 0.224 | 0.299 | 0.369 | 0.438 | 0.505 | 0.600 | 0.662 | 0.723 | 0.781 | 0.840 | 0.895 | 0.948 | 1.000 |
+| 8580 R5, one tune | 0.000 | 0.069 | 0.137 | 0.208 | 0.273 | 0.342 | 0.410 | 0.476 | 0.541 | 0.606 | 0.672 | 0.738 | 0.805 | 0.870 | 0.936 | 1.000 |
+| a straight line   | 0.000 | 0.067 | 0.133 | 0.200 | 0.267 | 0.333 | 0.400 | 0.467 | 0.533 | 0.600 | 0.667 | 0.733 | 0.800 | 0.867 | 0.933 | 1.000 |
+
+- The shape is the same from the quietest recording (three voices held at the bottom, a
+  sixth of the level) to the loudest: it belongs to the register and not to the level.
+- The step from 7 to 8 is the largest and the steps shrink toward 15.
+- The 8580's steps are even on the same tunes.
+- On music (19 tunes, 6581): mean 3.364 to 3.345 dB, four fall (Savage 1.832 to 1.685,
+  Digi Demo 19 by 0.11, Turbo Outrun by 0.10, Digi Freaks by 0.03), Stairway to Heaven
+  rises by 0.013. With the zero moved as well, Digi Demo 19 no longer rises: its rise in
+  the section above was the straight volume line.
+
+### Levels again, at volume 15
+
+The same fit gives the level at 15 with the register's curve taken out, here over the
+idle tunes' (0.983). "Model now" is the model after this change.
+
+| Voices              | Tune                    | Release | Windows | Level | Model now |
+|---------------------|-------------------------|---------|---------|-------|-----------|
+| idle                | Nebulus                 | 057     | 11      | 1.00  | 1.00      |
+| idle                | Pus in My Nose          | 068     | 138     | 1.00  | 1.00      |
+| three at the bottom | Go                      | 053     | 30      | 0.17  | 0.17      |
+| one at the bottom   | Kto bije bruda          | 049     | 140     | 0.63  | 0.72      |
+| one at the bottom   | Voodoopeople            | 049     | 139     | 0.63  | 0.72      |
+| one at the bottom   | Unbeatable              | 055     | 45      | 0.70  | 0.72      |
+| one at the bottom   | Mod by Phobos           | 059     | 35      | 0.70  | 0.72      |
+| one at the top      | Amiga Works part 2      | 049     | 57      | 1.46  | 1.46      |
+| one at the top      | Amiga Works part 3      | 049     | 29      | 1.48  | 1.46      |
+| one at the top      | Amiga Works II part 5   | 049     | 81      | 1.49  | 1.46      |
+| three at the top    | Rave da Scene part 1    | 049     | 12      | 1.07  | 2.39      |
+| three at the top    | Winning Tune            | 049     | 140     | 1.08  | 2.39      |
+| three at the top    | Amiga Mix               | 049     | 72      | 1.15  | 2.30      |
+| three at the top    | Creator                 | 049     | 86      | 1.19  | 2.30      |
+| three at the top    | Nerve                   | 049     | 140     | 1.22  | 2.30      |
+| three at the top    | Infect                  | 049     | 136     | 1.46  | 2.39      |
+| three at the top    | Huntings                | 049     | 140     | 1.61  | 2.30      |
+| three at the top    | Cannon Fodder Digi      | 049     | 27      | 1.64  | 2.30      |
+| three at the top    | Drums 44                | 049     | 96      | 1.76  | 2.30      |
+| three at the top    | Beach Party 1988 tune 3 | 059     | 137     | 1.43  | 2.39      |
+| three at the top    | Compotune               | 069     | 36      | 1.43  | 2.39      |
+| three at the top    | Total Confusion         | 072     | 28      | 1.41  | 2.39      |
+| three at the top    | Kool Gang               | 077     | 55      | 1.39  | 2.39      |
+| three at $FF        | Oxygene                 | 053     | 39      | 0.21  | 0.17      |
+
+- The bottom holds: one voice takes 0.30 to 0.37 away, three take 0.83. Zero at about
+  1540, as in the section above.
+- Corrected: the top is not one level. Eight base-run tunes with the same writes (three
+  voices, pulse at width 0, gate on) give 1.07 to 1.76; Huntings, Amiga Mix and Nerve
+  have the same player and the same setup, cycle for cycle, and give 1.61, 1.15 and 1.22.
+  The section above saw four later-release tunes agree at 1.4 and read it as a ceiling.
+  There is none to model: whatever sets the level at the top is not in the writes. The
+  comment tags of the files and their dates on the mirror do not separate the two groups.
+- Not explained: what differs between those recordings (the chip's state before the tune,
+  or the session). Three voices at the top are 2.39 in the model and nowhere on a
+  recording.
+- The MOS6581R3 recordings of two tunes with the same setup (one voice at the bottom)
+  differ by 37 % (0.91 and 1.25 at volume 15), where the R4 ones agree to 0.2 %.
+- The CSG8580R5 recordings of the later releases play the idle tunes at -0.98 on this
+  scale, the model's 8580 at -0.08. Not looked into.
+
+### Why Dazzler rose: its third voice
+
+Dazzler's rise came from voice 3 alone (zero moved for voice 2 alone: no change), a
+triangle with ring and sync (`$17`/`$16`), gated every 100 ms, voice 2's pulse its
+source. The zero of that voice alone, swept:
+
+| Zero           | 1000  | 1300  | 1536  | 1800  | 2048  | 2300  | 2600  | 3000  |
+|----------------|-------|-------|-------|-------|-------|-------|-------|-------|
+| ring as it was | 4.004 | 3.921 | 3.867 | 3.771 | 3.632 | 3.529 | 3.463 | 3.547 |
+| ring turned    | 3.183 | 3.090 | 3.066 | 3.140 | 3.217 | 3.348 | 3.470 | 3.517 |
+
+With the ring as it was the voice wants 2600, which is 4094 less 1500: the mirror image.
+Turned the other way it wants 1536, the third measurement of the zero that shares
+nothing with the other two, and the tune is 0.4 dB closer or more at every zero up to
+2048.
+
+### The sense of the ring bit, read off the waveform
+
+The distance does not see a voice's sign, except where two voices are locked in phase.
+So the model's waveform was compared with the recording's directly: both band-limited to
+100 to 4000 Hz, aligned once, then the correlation in windows of 0.37 s with 30 ms of
+play, averaged over 30 s. MOS6581R4 recordings, 23 tunes; the eleven not listed do not
+move by more than 0.004 with the ring and 0.03 with the mirror.
+
+| Tune               | As it was | Ring turned | All but the pulse mirrored |
+|--------------------|-----------|-------------|----------------------------|
+| Mega Apocalypse    | 0.594     | 0.621       | 0.553                      |
+| Parallax           | 0.953     | 0.953       | 0.642                      |
+| Digi Demo 19       | 0.739     | 0.782       | 0.782                      |
+| Commando           | 0.649     | 0.699       | 0.699                      |
+| Hawkeye            | 0.673     | 0.681       | 0.681                      |
+| Dazzler            | 0.421     | 0.630       | 0.629                      |
+| Kentilla           | 0.919     | 0.919       | 0.315                      |
+| Liberty Lemmings   | 0.380     | 0.651       | 0.527                      |
+| Bionic Commando    | 0.508     | 0.523       | 0.571                      |
+| Delta Run          | 0.238     | 0.382       | 0.384                      |
+| Noisy Pillars 2015 | 0.383     | 0.407       | 0.357                      |
+| Up the Ante Guys   | 0.241     | 0.239       | 0.476                      |
+
+- Turning the ring raises or leaves every tune. None falls by more than 0.002.
+- Mirroring everything but the pulse is ruled out: Parallax and Kentilla collapse. So
+  the sawtooth, the triangle and the pulse stand the right way to each other, and the
+  ring-modulated triangle alone was upside down.
+- Open: Up the Ante Guys and Bionic Commando gain from the mirror and not from the ring.
+  Something else in those two is the wrong way up. Not looked into.
+- The CSG8580R5 recordings, full band, seven tunes: Dazzler
+  0.29 to 0.57 (better in 263 windows of 312, worse in 27), Digi Demo 19 better in 74 and
+  worse in none, Commando 38 and 1, Mega Apocalypse 59 and 24, Hawkeye and CiaTno level,
+  Bionic Commando worse in 178 and better in 65.
+- The drum voice of three tunes averaged over its notes (139, 160 and 90 of them), the
+  model's average against the recording's, before and after this change:
+
+| Tune and chip            | 30 to 400 Hz | 400 to 4000 Hz |
+|--------------------------|--------------|----------------|
+| Dazzler, 6581            | 0.28 to 0.47 | 0.09 to 0.37   |
+| Dazzler, 8580            | 0.40 to 0.66 | 0.14 to 0.36   |
+| Delta Run, 6581          | 0.58 to 0.35 | 0.16 to 0.34   |
+| Delta Run, 8580          | 0.56 to 0.64 | 0.14 to 0.39   |
+| Noisy Pillars 2015, 6581 | 0.59 to 0.60 | 0.55 to 0.70   |
+| Noisy Pillars 2015, 8580 | 0.72 to 0.73 | 0.60 to 0.59   |
+
+- Published descriptions of the chip (block level; no statement from the die was found)
+  say the triangle is turned over while the source's top bit is set. The recordings of
+  both chips say the opposite. INFERRED: the logic taps the inverse of that bit.
+- Tried and dropped: hard sync on the falling edge of the source's top bit instead.
+  Delta falls by 0.43 dB, Dazzler by 0.10, and Digi Demo 19, Commando and RoboCop 3 rise
+  by 0.14 to 0.15 each.
+
+### The level kept when a ring-modulated triangle is switched off
+
+Noisy Pillars 2015 and Delta Run switch voice 3 from `$17`/`$16` to `$08` under an open
+envelope, 90 and 160 times in 30 s, with the source already under its test bit. With the
+ring turned, the level the DAC keeps there is the turned-over one, and both tunes get
+worse: 2.452 to 2.983 and 2.557 to 4.738 dB on the 8580 recordings, the second with its
+alignment lost. Keeping the plain triangle's level instead: 2.825 and 3.270. The same
+from another rule, a source under its test bit turning nothing over: 2.833 and 3.282.
+The first is kept, since it costs nothing in the cycle. PROVISIONAL: two tunes, and
+neither rule brings them back to where they were.
+
+### Before and after
+
+The gate set:
+
+| Tune            | 6581 before | 6581 after | 8580 before | 8580 after |
+|-----------------|-------------|------------|-------------|------------|
+| Delta           | 5.420       | 5.346      | 2.247       | 2.247      |
+| Hawkeye         | 2.594       | 2.579      | 2.373       | 2.371      |
+| Commando        | 2.693       | 2.581      | 2.538       | 2.507      |
+| Kentilla        | 1.987       | 1.960      | 1.325       | 1.325      |
+| Bionic Commando | 3.572       | 3.543      | 2.889       | 3.058      |
+| Cybernoid II    | 2.549       | 2.579      | 2.293       | 2.296      |
+| RoboCop 3       | 3.570       | 3.585      | 3.904       | 3.898      |
+| mean            | 3.198       | 3.168      | 2.510       | 2.529      |
+
+Nineteen tunes: the site's ten, the seven above, Parallax and Turbo Outrun.
+
+| Tune               | 6581 before | 6581 after | 8580 before | 8580 after |
+|--------------------|-------------|------------|-------------|------------|
+| Digi Freaks Digi   | 3.478       | 3.454      | 3.219       | 3.219      |
+| CiaTno             | 3.008       | 3.054      | 2.777       | 2.887      |
+| Savage             | 1.832       | 1.686      | 2.177       | 2.177      |
+| Combat School      | 4.523       | 4.465      | 3.782       | 3.782      |
+| Dazzler            | 3.632       | 3.103      | 2.919       | 2.705      |
+| Digi Demo 19       | 2.707       | 2.530      | 2.304       | 2.111      |
+| 2000 A.D.          | 2.270       | 2.257      | 2.076       | 2.076      |
+| Mega Apocalypse    | 4.332       | 4.318      | 4.383       | 4.344      |
+| Stairway to Heaven | 4.012       | 4.026      | 3.674       | 3.674      |
+| William Wobbler    | 4.744       | 4.739      | 4.134       | 4.134      |
+| Delta              | 5.420       | 5.346      | 2.247       | 2.247      |
+| Hawkeye            | 2.594       | 2.579      | 2.373       | 2.371      |
+| Commando           | 2.693       | 2.581      | 2.538       | 2.507      |
+| Kentilla           | 1.987       | 1.960      | 1.325       | 1.325      |
+| Bionic Commando    | 3.572       | 3.543      | 2.889       | 3.058      |
+| Cybernoid II       | 2.549       | 2.579      | 2.293       | 2.296      |
+| RoboCop 3          | 3.570       | 3.585      | 3.904       | 3.898      |
+| Parallax           | 4.162       | 3.462      | 3.566       | 3.566      |
+| Turbo Outrun       | 2.835       | 2.719      | 3.601       | 3.601      |
+| mean               | 3.364       | 3.262      | 2.957       | 2.946      |
+
+Sixteen tunes of the FLAC set (FLAC recordings):
+
+| Tune                      | 6581 before | 6581 after | 8580 before | 8580 after |
+|---------------------------|-------------|------------|-------------|------------|
+| Switchblade               | 2.441       | 2.380      | 2.208       | 2.208      |
+| Cauldron II Remix         | 5.053       | 4.979      | 3.592       | 3.541      |
+| Suntan Flower             | 2.397       | 2.423      | 2.212       | 2.212      |
+| Noisy Pillars 2015        | 2.711       | 2.796      | 2.452       | 2.825      |
+| TND Intro 2020            | 6.609       | 6.662      | 2.032       | 2.032      |
+| Funny Song                | 6.361       | 6.316      | 4.925       | 4.925      |
+| You Dont Get to Rush This | 4.541       | 4.549      | 3.753       | 3.753      |
+| Dramatic Pixels           | 3.821       | 4.394      | 3.711       | 3.711      |
+| Medieval Party            | 3.758       | 3.753      | 3.442       | 3.442      |
+| Garrys Glittering Saliva  | 4.391       | 4.276      | 4.029       | 3.843      |
+| Up the Ante Guys          | 3.717       | 3.557      | 3.770       | 3.511      |
+| Follow That Storm         | 9.322       | 9.310      | 5.607       | 5.607      |
+| Liberty Lemmings          | 3.352       | 2.759      | 3.251       | 2.666      |
+| Delta Run                 | 3.313       | 7.504      | 2.557       | 3.270      |
+| Inspector Ironbeard       | 2.288       | 1.923      | 1.550       | 1.308      |
+| DOG                       | 5.980       | 5.929      | 3.269       | 3.084      |
+| mean                      | 4.378       | 4.594      | 3.272       | 3.246      |
+
+- Falls: Parallax by 0.70, Liberty Lemmings by 0.59 on both chips, Dazzler by 0.53 and
+  0.21, Inspector Ironbeard by 0.37 and 0.24, Up the Ante Guys by 0.16 and 0.26, Digi
+  Demo 19 by 0.18 and 0.19, Savage by 0.15.
+- Rises, the gate not kept on these (the change is kept with them, decided 2026-12-30;
+  Delta Run is the next to diagnose): Delta Run (below), Noisy Pillars 2015 by 0.09 and
+  0.37, Bionic Commando by 0.17 on the 8580 (it falls by 0.03 on the 6581), CiaTno by
+  0.05 and 0.11, TND Intro 2020 by 0.05, Cybernoid II by 0.03, Suntan Flower by 0.03,
+  RoboCop 3 and Stairway to Heaven by 0.01.
+- Delta Run on the 6581 is not a measurement after the change: the harness loses the
+  alignment (lag +14.8 s, envelope r under the threshold; before: lag -0.05 s, r 0.52).
+  On the 8580 the lag holds and the distance rises by 0.71 dB, r 0.70 to 0.62, while
+  the waveform of its drum voice comes closer in both bands. On the 6581 that waveform
+  comes closer above 400 Hz and moves away below. Not explained. The tune's drum is the
+  same kind of voice as Dazzler's.
+- Dramatic Pixels on the 6581: the lag moves from -0.80 s to +0.64 s (a tune that
+  repeats; r 0.83 to 0.85), so 3.821 and 4.394 are not the same stretch. It has no ring
+  modulation: the zero and the volume steps moved it.
+- INFERRED: Bionic Commando's ring-modulated voice sounds against two voices through
+  the band-pass and high-pass taps, and the two chips disagree about its sign (the 6581
+  recording's waveform correlation rises with the turn, the 8580's falls). The sign of
+  those taps against the direct path on the 8580 is the suspect. Not looked into.
+
+### Checks
+
+- `cargo test --release --workspace`: 433 pass (four new: the volume steps, a held voice
+  and the level it moves, the display output without the pedestal, the plain triangle
+  kept at switch-off).
+- `core_probe golden`: 56 of 80 lines differ. The 24 that are the same are 8580 renders
+  of fixtures with no ring modulation.
+- `core_probe bench`: every row within 0.25 ns of the build before, most within 0.1.
+- The zero for the direct voices alone or the routed ones alone was tried too: the
+  routed ones alone raise six tunes by 0.01 to 0.04 dB, the two together come out the
+  same on the mean as the direct ones alone (3.262 and 3.261). One zero is kept.
+- Zeros of 1440, 1536 and 1640 with the rest: 3.264, 3.262, 3.264.

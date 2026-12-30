@@ -51,6 +51,7 @@ cargo build --release --workspace --examples           # the example tools; does
 ./target/release/examples/song_check tune.sid [--secs N] [--subsong N] [--wav DIR] [--plain] [--chords-on-notes]   # how close the exported notes and patches come to the tune, in registers (under the gate and after it) and in sound
 ./target/release/examples/patch_survey tune.sid ... [--secs N]   # counts a tune: cutoff curves, envelopes written under the gate, chord variants (the survey in findings-measurements.md)
 ./target/release/examples/nowave_scan [--secs N] tune.sid ...   # one line a file: how often a voice is left with no waveform selected while its envelope is up, and for how long (findings-measurements.md, "No waveform under an open envelope")
+./target/release/examples/held_scan tune.sid ...   # one line for each file that plays samples through the volume register: what each voice is held at meanwhile (findings-measurements.md, "Held voices under volume-register samples")
 ./target/release/examples/compose [out.sid]            # Clean Room demo tune; likewise kite_circuit and neon_drift (copy output to docs/tunes/)
 ./target/release/examples/render_trace t.regstream out.wav 48000 50 --c64 --model 8580
 cargo test -p sid-core                                 # likewise -p sid-player, -p sid-instrument, -p sid-grains, -p specmetric

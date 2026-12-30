@@ -80,7 +80,9 @@ that the mirror holds as FLAC as well as MP3, three of them for four chips and t
 the 8580 alone: for measuring what the coding adds. And thirteen tunes of releases 052 to
 075 (category `no-waveform`), found with the `nowave_scan` example: tunes that leave a
 voice with no waveform selected while its envelope is up, fetched for CSG8580R5 and
-MOS6581R4.
+MOS6581R4. And one tune of release 053, Slice Me Nice, for four chips, with nineteen
+more of releases 051 to 077 (category `held-voices`): sample tunes that hold their voices
+at one level, the sources of a level measurement on the 6581.
 `scripts/fetch-soasc.sh --flac` fetches them into `.soasc/FLAC/`, with the MP3 of each.
 None of the site's ten tunes has a FLAC, so the stick stays on MP3.
 
@@ -105,6 +107,26 @@ None of the site's ten tunes has a FLAC, so the stick stays on MP3.
   chip before and after it. They are a test of that one rule, not a held-out set.
 - A tune that repeats can align at another lag after a chip change (Funny Song did), and
   then its two distances are not comparable: read the `align:` line before comparing.
+- The harness's distance is taken after the gain is matched, so a tune played 20 dB too
+  quiet scores as if nothing were wrong (Slice Me Nice: ratio 1.21). The level is in the
+  `model-to-recording gain` line alone. Read it when a tune is said to sound too loud
+  or too quiet.
+- The capture clips at digital full scale: most files peak at exactly 1.0, at a click.
+  It is a fixed gain, not a level set for each file (one tune peaks at 0.16 on one
+  chip's recording and 1.0 on another's). Never read a level off a peak.
+- `render_trace` writes a 16-bit WAV and clamps it. A model level above full scale
+  (volume-register samples over held voices) comes out clipped and reads as a smaller
+  gain: render it scaled down before comparing levels.
+- The distance does not see the sign of a voice, except where two voices are locked in
+  phase (a voice synced to another that also sounds). A sign is read off the waveform:
+  model and recording band-limited to 100 to 4000 Hz, aligned once, correlated in
+  windows of 0.4 s with 30 ms of play; or the voice's notes averaged, the model's
+  average against the recording's. That settled the sense of the ring bit, where four
+  tunes' distances said the opposite of their waveforms ("The joint fit" in
+  [findings-measurements.md](findings-measurements.md)). Scratch scripts, not kept.
+- Recordings of the base run that carry the same chip's name are not one condition:
+  eight tunes with the same writes come out at levels from 1.07 to 1.76 of another
+  setup's. Never fit a level across files without a second file of the same setup.
 - A release after 049 holds only the files new or changed in that HVSC update. To find a
   tune's release, ask the mirror for `<release>/SID/<path>` in the releases dated from
   its year on (the dates are in HVSC's `DOCUMENTS/Update<n>.hvs`).

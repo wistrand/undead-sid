@@ -200,6 +200,17 @@ impl Oscillator {
     }
 
     pub(crate) fn set_ctrl(&mut self, v: u8) {
+        // A write that takes both the waveform and the ring bit away from a
+        // ring-modulated triangle: the level the DAC keeps ([Oscillator::update_output_from],
+        // "No waveform selected") is the triangle's as it stands without the ring, not
+        // the turned-over one. PROVISIONAL, INFERRED from two tunes that switch such a
+        // voice to `$08` under an open envelope (Noisy Pillars 2015, Delta Run): with the
+        // turned-over level kept, their distances rose by 0.5 and 2.2 dB on the 8580
+        // recordings; with this one by 0.4 and 0.7 (findings-measurements.md, "The joint
+        // fit"). Read as the ring bit letting go before the selection does.
+        if v >> 4 == 0 && v & CTRL_RING == 0 && self.ctrl >> 4 == CTRL_TRI >> 4 && self.ctrl & CTRL_RING != 0 {
+            self.wave_out = self.triangle_from(BIT23);
+        }
         self.ctrl = v;
     }
 
@@ -448,20 +459,29 @@ impl Oscillator {
     }
 
     /// Triangle: accumulator bits 22..12 shifted up one (LSB grounded, so 11-bit
-    /// resolution, peak 0xFFE), folded by the MSB. Ring mod XORs the source MSB into
-    /// the fold control.
+    /// resolution, peak 0xFFE), folded by the MSB. Ring mod XORs the inverse of the source
+    /// MSB into the fold control ([Oscillator::triangle_from]).
     fn triangle(&self, ring_msb: bool) -> u16 {
         self.triangle_from(if ring_msb { BIT23 } else { 0 })
     }
 
     /// [Oscillator::triangle], given the ring-mod source's accumulator. The fold control
-    /// is bit 23 of the accumulator, XORed with the source's when the ring bit is set
-    /// (that bit, shifted to bit 23, is the mask); spread over the word it inverts the
-    /// accumulator or leaves it.
+    /// is bit 23 of the accumulator, XORed with the inverse of the source's when the ring
+    /// bit is set (that bit, shifted to bit 23, is the mask); spread over the word it
+    /// inverts the accumulator or leaves it.
+    ///
+    /// The inverse: a ring-modulated triangle is turned over while its source's MSB is
+    /// LOW. MEASURED 2026-12-30 on recordings of both chips, where the published
+    /// descriptions (block level, none from the die) say the opposite or do not say. A
+    /// voice that is both synced to and ring-modulated by its source restarts at the
+    /// bottom of the triangle, not at the top: on Dazzler the model's waveform correlates
+    /// with the MOS6581R4 recording at 0.64 this way and 0.32 the other, 0.57 against
+    /// 0.29 on the CSG8580R5 one. Alone, without sync, the two differ only in the sign of
+    /// the voice (findings-measurements.md, "The joint fit").
     #[inline(always)]
     fn triangle_from(&self, ring_acc: u32) -> u16 {
         const _: () = assert!((CTRL_RING as u32) << 21 == BIT23);
-        let fold = self.acc ^ (ring_acc & ((self.ctrl & CTRL_RING) as u32) << 21);
+        let fold = self.acc ^ (!ring_acc & ((self.ctrl & CTRL_RING) as u32) << 21);
         let flip = (((fold << 8) as i32) >> 31) as u32;
         (((self.acc ^ flip) >> 11) & 0xFFE) as u16
     }
@@ -646,16 +666,38 @@ mod tests {
     }
 
     #[test]
-    fn ring_mod_inverts_fold_when_source_msb_high() {
+    fn ring_mod_inverts_fold_when_source_msb_low() {
         let mut o = Oscillator::new();
         o.set_ctrl(CTRL_TRI | CTRL_RING);
         o.acc = 0x400_000; // rising half
-        o.update_output(false);
+        o.update_output(true);
         let plain = o.output();
-        o.update_output(true); // source MSB high -> fold inverted
+        o.update_output(false); // source MSB low -> fold inverted
         let rung = o.output();
         assert_eq!(plain, 0x800);
         assert_eq!(rung, 0xFFE - 0x800);
+    }
+
+    #[test]
+    fn a_ring_triangle_switched_off_keeps_the_plain_triangle() {
+        let mut o = Oscillator::new();
+        o.set_ctrl(CTRL_TRI | CTRL_RING);
+        o.acc = 0x200_000;
+        o.update_output(false); // source MSB low: turned over
+        assert_eq!(o.output(), 0xFFE - 0x400);
+        o.set_ctrl(CTRL_TEST);
+        o.update_output(false);
+        assert_eq!(o.output(), 0x400);
+        // The ring bit left on, or another waveform before: what the DAC had.
+        for (before, after, kept) in [(CTRL_TRI | CTRL_RING, CTRL_RING, 0xFFE - 0x400), (CTRL_TRI, 0, 0x400), (CTRL_SAW | CTRL_RING, 0, 0x200)] {
+            let mut o = Oscillator::new();
+            o.set_ctrl(before);
+            o.acc = 0x200_000;
+            o.update_output(false);
+            o.set_ctrl(after);
+            o.update_output(false);
+            assert_eq!(o.output(), kept, "{before:#04x} to {after:#04x}");
+        }
     }
 
     #[test]
@@ -724,7 +766,7 @@ mod tests {
     fn one_waveform_alone_reads_as_the_rule_for_any_selection_does() {
         // The triangle as its doc comment has it, spelled out apart from the code.
         let folded = |o: &Oscillator, ring_msb: bool| {
-            let msb = (o.acc & BIT23 != 0) ^ (o.ctrl & CTRL_RING != 0 && ring_msb);
+            let msb = (o.acc & BIT23 != 0) ^ (o.ctrl & CTRL_RING != 0 && !ring_msb);
             let v = if msb { !o.acc & ACC_MASK } else { o.acc };
             (((v >> 12) & 0x7FF) << 1) as u16
         };

@@ -229,6 +229,10 @@ it plays.
   quieter on an 8580.
 - Seen in this project's tunes: Arkanoid at about 9100 values a second, Great Giana
   Sisters at 6300, Turbo Outrun at 6000.
+- 6581: what the voices are held at meanwhile changes the loudness. Many sample
+  players park the voices on a pulse at frequency 0 with the gate on: at width $FFF the
+  pulse stays low and takes level away (one voice leaves 0.7, three a sixth), at width 0
+  or under the test bit it stays high and adds. See "The volume register".
 - Model: yes, at the measured levels, and compared with recordings of those tunes.
 
 The example is `volume-steps` in `chip`.

@@ -9,6 +9,15 @@
 #   envelope is up (agent_docs/findings-measurements.md, "No waveform under an open
 #   envelope: thirteen more tunes"). Of these only the .sid file and the FLAC and MP3 of
 #   CSG8580R5 and MOS6581R4 were checked against the mirror, by fetching them.
+# - release 053, one tune (category volume): volume-register samples over three voices
+#   set to $FF, a level the 6581 model gets wrong by about 20 dB
+#   (agent_docs/findings-measurements.md, "Slice Me Nice"). Its four FLACs and the MP3
+#   of CSG8580R5 were fetched.
+# - releases 051 to 077, 19 tunes (category held-voices): sample tunes that hold their
+#   voices at one level, or leave them idle, found with the held_scan example
+#   (agent_docs/findings-measurements.md, "Held voices under volume-register samples").
+#   Fetched for CSG8580R5 and MOS6581R4. Three of them use a filter mode and were not
+#   measured (Immigrant Song, Journey into Space, That Cant be in 50k).
 #
 # Checked against the mirror 2026-12-30: each row's .sid file, its FLAC for the chips in
 # the last column, and its MP3 for those chips and for MOS6581R3, MOS6581R4 and
@@ -42,3 +51,23 @@
 067	MUSICIANS/B/Bayliss_Richard/Delta_Run.sid	1	=	no-waveform	ok	written for the 8580; nowave_scan, 30 s: 638 entries, longest stretch 21 ms; 8580 model 4.488 dB with the level falling, 2.557 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
 075	MUSICIANS/L/Linus/Inspector_Ironbeard_and_the_Snowblind_Case.sid	1	=	no-waveform	ok	written for the 8580; nowave_scan, 30 s: 1449 entries, longest stretch 30 ms; 8580 model 5.609 dB with the level falling, 1.550 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
 066	MUSICIANS/M/Mermaid/DOG.sid	1	=	no-waveform	ok	written for the 6581; nowave_scan, 30 s: 229 entries, longest stretch 878 ms; 8580 model 3.336 dB with the level falling, 3.269 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+053	MUSICIANS/R/Reiter/Slice_Me_Nice.sid	1	=	volume	ok	RSID; $18 written 6,099 times a second over three voices at control $FF, sustain 15; as loud on the 6581s as on the 8580 in the recordings, 20 dB quieter on the 6581 model (2026-12-30)	CSG8580R5,MOS6581R2,MOS6581R3,MOS6581R4
+053	MUSICIANS/R/Reiter/Fire.sid	1	=	held-voices	ok	volume-register samples, three voices at $FF; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+053	MUSICIANS/R/Reiter/Oxygene.sid	1	=	held-voices	ok	volume-register samples, three voices at $FF; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+053	MUSICIANS/R/Reiter/Cubic.sid	1	=	held-voices	ok	volume-register samples, three voices at $FF; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+053	MUSICIANS/H/Helios_Rule3/Go.sid	1	=	held-voices	ok	volume-register samples, three voices pulse at width $FFF, frequency 0; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+051	MUSICIANS/Z/ZZR/Emphatic_4_intro.sid	1	=	held-voices	ok	volume-register samples, three voices at $F9; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+057	DEMOS/M-R/Nebulus.sid	1	=	held-voices	ok	volume-register samples, voices idle; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+059	DEMOS/A-F/Beach_Party_1988_tune_3.sid	1	=	held-voices	ok	volume-register samples, three voices pulse under the test bit; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+059	MUSICIANS/D/Dooshek/Techno_Mix_1.sid	1	=	held-voices	ok	volume-register samples, three voices at $F9; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+058	MUSICIANS/K/Kosa/Morski_Fraktal.sid	1	=	held-voices	ok	volume-register samples, three voices at $09; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+062	DEMOS/G-L/KLF_Mix.sid	1	=	held-voices	ok	volume-register samples, voices idle; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+066	MUSICIANS/K/Khugiani_Naveed/Journey_into_Space.sid	1	=	held-voices	ok	volume-register samples, three voices pulse under the test bit; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+069	DEMOS/A-F/Compotune.sid	1	=	held-voices	ok	volume-register samples, three voices pulse at width 0; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+068	DEMOS/M-R/Pus_in_My_Nose.sid	1	=	held-voices	ok	volume-register samples, voices idle; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+070	MUSICIANS/J/Jammer/Immigrant_Song.sid	1	=	held-voices	ok	volume-register samples, three voices pulse under the test bit; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+072	DEMOS/S-Z/Total_Confusion.sid	1	=	held-voices	ok	volume-register samples, three voices pulse at width 0; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+077	DEMOS/G-L/Kool_Gang.sid	1	=	held-voices	ok	volume-register samples, three voices pulse at width 0; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+075	MUSICIANS/K/Khugiani_Naveed/That_Cant_be_in_50k.sid	1	=	held-voices	ok	volume-register samples, three voices pulse under the test bit; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+055	DEMOS/S-Z/Unbeatable.sid	1	=	held-voices	ok	volume-register samples, one voice pulse at width $FFF, frequency 0; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4
+059	DEMOS/UNKNOWN/Mod_by_Phobos.sid	1	=	held-voices	ok	volume-register samples, one voice pulse at width $FFF, frequency 0; a level measurement (2026-12-30)	CSG8580R5,MOS6581R4

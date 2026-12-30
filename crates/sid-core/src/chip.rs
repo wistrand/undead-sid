@@ -65,8 +65,36 @@ const VOLUME_DC_8580: f64 = -0.08;
 /// reference to scale against, though the speech is audible there too.
 const VOICE_DC_SHARE_6581: f64 = 1.0 / 3.0;
 
-/// The three-voice full-scale sum, in the mixer's integer units.
+/// The three-voice full-scale sum, in the mixer's integer units: three voices swinging
+/// half the waveform DAC's range each way at full envelope. A voice held at the top of
+/// the DAC on the 6581 is further than that from its zero ([VOICE_ZERO_6581]).
 const FULL_SCALE: f64 = 3.0 * 2048.0 * 255.0;
+
+/// The waveform DAC code at which a voice's envelope has nothing to scale: the zero of
+/// [Sid::voice_level]. Mid code on the 8580. On the 6581 it lies below, so every note
+/// carries its envelope as a pedestal (a thump at each gate) and a voice held at one
+/// level under an open envelope moves the DC the volume register scales. MEASURED
+/// 2026-12-30 on MOS6581R4 recordings, three ways that share nothing: the level of
+/// volume-register samples under three voices held at the bottom of the DAC (0.17 of
+/// the level with the voices idle, which puts the zero at about 1540), the thump at
+/// each note of Parallax (1480 to 1640), and the distance of Dazzler against the zero
+/// of its ring-modulated voice alone (lowest at 1536 of the values tried). What the top
+/// of the DAC adds is not settled: recordings of the same setup differ
+/// (findings-measurements.md, "The joint fit"). The 8580's is not measured:
+/// PROVISIONAL at mid code.
+const VOICE_ZERO_6581: i64 = 1536;
+const VOICE_ZERO_8580: i64 = 0x800;
+
+/// What each value of the volume register passes on the 6581, 15 as 1. Not a straight
+/// line: the steps shrink toward the top and the step from 7 to 8 is the largest.
+/// MEASURED 2026-12-30: the level of each of the sixteen values fitted on thirteen
+/// MOS6581R4 recordings of tunes that play samples through the register, with the
+/// voices idle or held at five different levels. The curves agree to 0.013 or better at
+/// every value, from recordings a sixth as loud as the loudest, so it is the register
+/// and not the level. The MOS6581R3 recordings give the same shape. The 8580's steps
+/// are even on the same tunes (findings-measurements.md, "The joint fit").
+const VOLUME_STEPS_6581: [f64; 16] =
+    [0.0, 0.081, 0.161, 0.237, 0.316, 0.389, 0.461, 0.529, 0.620, 0.682, 0.743, 0.800, 0.856, 0.907, 0.955, 1.0];
 
 /// Optional broadband noise floor ("hiss"), OFF by default: the per-cycle peak of a
 /// uniform white source added to the output after the volume stage. MEASURED from the
@@ -109,6 +137,7 @@ pub struct Sid {
     muted: u8,     // voices left out of the mix, bit per voice (not serialized, like filter overrides)
     vol_dc: f64,   // mixer DC the volume register scales (model constant; see VOLUME_DC_*)
     voice_dc: f64, // what one filter-routed voice takes out of it (see VOICE_DC_SHARE_6581; 0 on the 8580)
+    voice_zero: i64, // the waveform DAC code a voice's level is taken from (see VOICE_ZERO_6581; from the model, not serialized)
     ac: f64,       // output coupling capacitor state (the DC the high-pass has absorbed)
     ac_w: f64,     // its coefficient per cycle, from the clock (construction-time, not serialized)
     hiss: f64,     // noise-floor peak per cycle; 0 = off (not serialized, like filter overrides)
@@ -136,6 +165,22 @@ fn voice_dc(model: ChipModel, vol_dc: f64) -> f64 {
     match model {
         ChipModel::Mos6581 => vol_dc * VOICE_DC_SHARE_6581,
         ChipModel::Mos8580 => 0.0,
+    }
+}
+
+fn voice_zero(model: ChipModel) -> i64 {
+    match model {
+        ChipModel::Mos6581 => VOICE_ZERO_6581,
+        ChipModel::Mos8580 => VOICE_ZERO_8580,
+    }
+}
+
+/// The gain of the volume stage at `$18`'s low nibble.
+fn volume_gain(model: ChipModel, mode_vol: u8) -> f64 {
+    let v = (mode_vol & 0x0F) as usize;
+    match model {
+        ChipModel::Mos6581 => VOLUME_STEPS_6581[v],
+        ChipModel::Mos8580 => v as f64 / 15.0,
     }
 }
 
@@ -174,6 +219,7 @@ impl Sid {
             muted: 0,
             vol_dc: volume_dc(model),
             voice_dc: voice_dc(model, volume_dc(model)),
+            voice_zero: voice_zero(model),
             ac: 0.0,
             ac_w: ac_w(clock_hz.max(1)),
             hiss: 0.0,
@@ -198,7 +244,7 @@ impl Sid {
     /// Work out what the mix needs of `$17`, `$18`, the muted voices and the DC levels.
     /// Call after any of them changes.
     fn derive_mix(&mut self) {
-        self.vol = (self.mode_vol & 0x0F) as f64 / 15.0;
+        self.vol = volume_gain(self.model, self.mode_vol);
         // The DC share of the routed voices (6581) moves with them: out of the direct
         // path, into the filter. Routing bits alone decide it: a muted or 3OFF voice
         // keeps its offset.
@@ -315,12 +361,15 @@ impl Sid {
 
     /// What voice `voice` (0..=2) gave in the last clocked cycle, waveform times envelope,
     /// in [-1, 1]; 0 for any other index. Before the filter, the volume and
-    /// [Self::set_muted]. Not a chip register: for displays.
+    /// [Self::set_muted]. Not a chip register: for displays. The waveform is taken about
+    /// the middle of the DAC's range on both chips, not about the zero the 6581's mix
+    /// uses ([VOICE_ZERO_6581]): the envelope's pedestal is left out here.
     pub fn voice_output(&self, voice: usize) -> f32 {
         if voice > 2 {
             return 0.0;
         }
-        (self.voice_level(voice) as f64 / (2048.0 * 255.0)) as f32
+        let level = (self.osc[voice].output() as i64 - 0x800) * self.env[voice].value() as i64;
+        (level as f64 / (2048.0 * 255.0)) as f32
     }
 
     /// The filter's part of the mix in the last clocked cycle, before the volume, on the
@@ -352,7 +401,7 @@ impl Sid {
 
     #[inline(always)]
     fn voice_level(&self, voice: usize) -> i64 {
-        (self.osc[voice].output() as i64 - 0x800) * self.env[voice].value() as i64
+        (self.osc[voice].output() as i64 - self.voice_zero) * self.env[voice].value() as i64
     }
 
     /// Advance one chip cycle.
@@ -424,7 +473,7 @@ impl Sid {
     /// no step in the output. Meant for a fresh chip.
     pub fn start_settled(&mut self, mode_vol: u8) {
         self.mode_vol = mode_vol;
-        self.ac = self.vol_dc * (mode_vol & 0x0F) as f64 / 15.0;
+        self.ac = self.vol_dc * volume_gain(self.model, mode_vol);
         self.derive_mix();
     }
 
@@ -518,6 +567,7 @@ impl Sid {
         self.ac = r.f64().filter(|v| v.is_finite())?;
         self.vol_dc = volume_dc(self.model);
         self.voice_dc = voice_dc(self.model, self.vol_dc);
+        self.voice_zero = voice_zero(self.model);
         // A zero state would stall xorshift: treat it as a corrupt snapshot.
         self.hiss_rng = r.u32().filter(|v| *v != 0)?;
         self.derive_mix();
@@ -564,7 +614,7 @@ mod tests {
             assert_eq!((sid.envelope(voice), sid.envelope_rate_counter(voice)), (0, 0));
         }
     }
-    use crate::oscillator::{CTRL_GATE, CTRL_SAW, CTRL_SYNC};
+    use crate::oscillator::{CTRL_GATE, CTRL_PULSE, CTRL_SAW, CTRL_SYNC};
 
     /// Peak-to-peak output of a 4-bit square written to the volume register with every
     /// voice silent (a 1 kHz "digi"), after the volume-on step has settled.
@@ -783,6 +833,77 @@ mod tests {
         let third = run(0x05);
         assert!(full.abs() > 0.0, "probe point must be nonzero");
         assert!((third - full * 5.0 / 15.0).abs() < 1e-6, "vol 5 must be 5/15 of vol 15 ({third} vs {full})");
+    }
+
+    #[test]
+    fn the_6581_volume_steps_are_uneven() {
+        // The step the output takes when the volume comes on, nothing playing: the
+        // register's own gain on the mixer DC.
+        let step = |model, vol: u8| {
+            let mut sid = Sid::new(model);
+            sid.write(0x18, vol);
+            sid.clock();
+            sid.output() as f64
+        };
+        for vol in 1..=15u8 {
+            let even = step(ChipModel::Mos8580, vol) / step(ChipModel::Mos8580, 15);
+            assert!((even - vol as f64 / 15.0).abs() < 1e-6, "8580 volume {vol}: {even}");
+            let got = step(ChipModel::Mos6581, vol) / step(ChipModel::Mos6581, 15);
+            assert!((got - VOLUME_STEPS_6581[vol as usize]).abs() < 1e-6, "6581 volume {vol}: {got}");
+            assert!(VOLUME_STEPS_6581[vol as usize] > VOLUME_STEPS_6581[vol as usize - 1]);
+        }
+        // Above a straight line everywhere between the ends, and the largest step is 7 to 8.
+        let steps: Vec<f64> = (1..16).map(|v| VOLUME_STEPS_6581[v] - VOLUME_STEPS_6581[v - 1]).collect();
+        assert!((1..15).all(|v| VOLUME_STEPS_6581[v] > v as f64 / 15.0));
+        assert!(steps.iter().all(|s| *s <= steps[7]));
+    }
+
+    #[test]
+    fn a_held_voice_moves_the_level_the_6581_volume_scales() {
+        // Pulse at frequency 0 under an open envelope: width $FFF leaves the DAC at the
+        // bottom, width 0 at the top. Then the volume comes on. On the 6581 three voices
+        // at the bottom take most of the step away, since its zero is below mid code; on
+        // the 8580 the zero is mid code and they take three times a voice's half swing.
+        let step = |model, voices: usize, width: u16| {
+            let mut sid = Sid::new(model);
+            for v in 0..voices as u8 {
+                sid.write(v * 7 + 2, width as u8);
+                sid.write(v * 7 + 3, (width >> 8) as u8);
+                sid.write(v * 7 + 6, 0xF0);
+                sid.write(v * 7 + 4, CTRL_PULSE | CTRL_GATE);
+            }
+            for _ in 0..PAL_CLOCK_HZ / 10 {
+                sid.clock();
+            }
+            sid.write(0x18, 0x0F);
+            sid.clock();
+            sid.output() as f64
+        };
+        let idle = step(ChipModel::Mos6581, 0, 0);
+        let one = VOICE_ZERO_6581 as f64 * 255.0 / FULL_SCALE;
+        assert!((step(ChipModel::Mos6581, 3, 0xFFF) - (idle - 3.0 * one)).abs() < 0.01);
+        assert!((step(ChipModel::Mos6581, 3, 0xFFF) / idle - 0.167).abs() < 0.02, "three at the bottom");
+        assert!((step(ChipModel::Mos6581, 1, 0xFFF) / idle - 0.722).abs() < 0.02, "one at the bottom");
+        assert!(step(ChipModel::Mos6581, 1, 0) > idle);
+        let idle = step(ChipModel::Mos8580, 0, 0);
+        assert!((step(ChipModel::Mos8580, 1, 0xFFF) - (idle - 1.0 / 3.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_display_output_leaves_the_6581_pedestal_out() {
+        // A pulse held low under a full envelope: the display's voice is at -1 on both
+        // chips, whatever zero the mix takes the level from.
+        for model in [ChipModel::Mos6581, ChipModel::Mos8580] {
+            let mut sid = Sid::new(model);
+            sid.write(0x02, 0xFF);
+            sid.write(0x03, 0x0F);
+            sid.write(0x06, 0xF0);
+            sid.write(0x04, CTRL_PULSE | CTRL_GATE);
+            for _ in 0..PAL_CLOCK_HZ / 10 {
+                sid.clock();
+            }
+            assert_eq!(sid.voice_output(0), -1.0);
+        }
     }
 
     #[test]

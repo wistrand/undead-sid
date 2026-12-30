@@ -118,3 +118,30 @@
 049	MUSICIANS/M/Merken_Vincent/IntergaViptiC.sid	1	=	general	ok	$21 alone 12 s of the first 25, four long notes at 44 to 93 Hz
 076	GAMES/G-L/Kangaroe.sid	1	=	general	ok	$21 alone 16 s of the first 25, 38 notes at 79 to 141 Hz
 066	MUSICIANS/B/Bayliss_Richard/Grannys_Teeth.sid	1	=	general	ok	$21 alone 17 s of the first 25, 19 notes at 64 to 128 Hz
+#
+# Added 2026-12-30 for the 6581's voice level: tunes that play samples through the volume
+# register and hold one or three voices at the top or the bottom of the waveform DAC. Found
+# with the held_scan example; the .sid file of each checked on the mirror, the recordings
+# by fetching them. More of them, on later releases, are in soasc-flac-manifest.tsv
+# (agent_docs/findings-measurements.md, "Held voices under volume-register samples").
+049	DEMOS/A-F/Cannon_Fodder_Digi.sid	1	=	volume	ok	volume-register samples, three voices pulse at width 0; a level measurement (2026-12-30)
+049	DEMOS/A-F/Access_Denied_Remix.sid	1	=	volume	ok	volume-register samples, one voice pulse at width $FFF, frequency 0; a level measurement (2026-12-30)
+049	DEMOS/S-Z/Voodoopeople.sid	1	=	volume	ok	volume-register samples, one voice pulse at width $FFF, frequency 0; a level measurement (2026-12-30)
+049	DEMOS/G-L/Kto_bije_bruda.sid	1	=	volume	ok	volume-register samples, one voice pulse at width $FFF, frequency 0; a level measurement (2026-12-30)
+049	MUSICIANS/W/Walt/Amiga_Works_II_part_5.sid	1	=	volume	ok	volume-register samples, one voice pulse under the test bit; a level measurement (2026-12-30)
+049	MUSICIANS/W/Walt/Amiga_Works_part_1.sid	1	=	volume	ok	volume-register samples, one voice pulse under the test bit; a level measurement (2026-12-30)
+049	MUSICIANS/W/Walt/Amiga_Works_part_2.sid	1	=	volume	ok	volume-register samples, one voice pulse under the test bit; a level measurement (2026-12-30)
+049	MUSICIANS/W/Walt/Amiga_Works_part_3.sid	1	=	volume	ok	volume-register samples, one voice pulse under the test bit; a level measurement (2026-12-30)
+#
+# Added 2026-12-30 with them: eight more with three voices on a pulse at width 0, gate on,
+# all of this release, to see whether one setup gives one level. It does not (1.07 to
+# 1.76 of the idle level; agent_docs/findings-measurements.md, "The joint fit"). Only the
+# MOS6581R4 recording of each was fetched and checked.
+049	MUSICIANS/B/Booker/Infect.sid	1	=	volume	ok	volume-register samples, three voices pulse at width 0, SR F0; a level measurement (2026-12-30)
+049	MUSICIANS/C/Comer/Creator.sid	1	=	volume	ok	volume-register samples, three voices pulse at width 0, SR E0; a level measurement (2026-12-30)
+049	MUSICIANS/E/Ed/Winning_Tune.sid	1	=	volume	ok	volume-register samples, three voices pulse at width 0, SR FF; a level measurement (2026-12-30)
+049	MUSICIANS/M/Mamba/Huntings.sid	1	=	volume	ok	volume-register samples, three voices pulse at width 0, SR E0; a level measurement (2026-12-30)
+049	MUSICIANS/M/Moog/Amiga_Mix.sid	1	=	volume	ok	volume-register samples, three voices pulse at width 0, SR E0; a level measurement (2026-12-30)
+049	MUSICIANS/P/Pasthor/Drums_44.sid	1	=	volume	ok	volume-register samples, three voices pulse at width 0, SR E0; a level measurement (2026-12-30)
+049	MUSICIANS/R/Ramos/Nerve.sid	1	=	volume	ok	volume-register samples, three voices pulse at width 0, SR E0; a level measurement (2026-12-30)
+049	MUSICIANS/S/Scout/Rave_da_Scene_part_1.sid	1	=	volume	ok	volume-register samples, three voices pulse at width 0, SR F0; a level measurement (2026-12-30)
