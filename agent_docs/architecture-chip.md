@@ -203,6 +203,14 @@ Parallax and an offset helped it and hurt no tune but one by 0.002; not fitted, 
 (the Parallax section named below). The 6581's volume DC is a different thing and does
 split by voice, see `VOICE_DC_SHARE_6581` in `chip.rs`.
 
+A voice with no waveform selected keeps the level it had, without end
+(`Oscillator::update_output_from`, PROVISIONAL, 2026-12-30). Before, the level fell to
+zero in about 1 ms. Switchblade leaves its voices there for a frame at a time with the
+envelope up, and both chips' recordings fit a level kept 80 ms or longer; the fall was a
+thump no recording has. Open: how long a real chip keeps it. A hold with an end is new
+per-voice state, which changes the snapshot format
+([findings-measurements.md](findings-measurements.md), "Switchblade").
+
 Vindicated under suspicion: hard-sync semantics, the player's write timing (a unison lead
 pair matches the recording nearly cycle-for-cycle), bass-pulse harmonic ratios, and the
 LFSR taps/output mapping.

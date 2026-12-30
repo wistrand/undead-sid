@@ -5,7 +5,7 @@
 
 // Changed whenever grains.js, grains-worklet.js or sid_grains.wasm change together, with
 // the ?v= in grains.html.
-const BUILD = '20261229i';
+const BUILD = '20261230b';
 const statsLine = document.createElement('span');
 // Chips made for the pool. "grains at once" picks how many of them are used.
 const POOL = 64;

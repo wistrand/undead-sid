@@ -7,6 +7,7 @@
 # subsong's recording for each chip revision into DEST (default .soasc/, gitignored):
 #   .soasc/SID/<hvsc_path>
 #   .soasc/MP3/<hvsc_dir>/<rec_stem>_T<subsong>.sid_<chip>.mp3
+#   .soasc/FLAC/<hvsc_dir>/<rec_stem>_T<subsong>.sid_<chip>.flac   (--flac only)
 #   .soasc/SHA256SUMS   (recorded on first fetch, verified on later runs)
 #
 # Nicely behaved toward the mirror (it is slow and intermittently flaky): resumes (skips
@@ -17,6 +18,10 @@
 #   --dest DIR    target directory (default .soasc)
 #   --chips LIST  comma-separated chip revisions (default MOS6581R3,MOS6581R4,CSG8580R5)
 #   --all         include status=deferred manifest rows (default: only ok)
+#   --flac        the FLAC set instead: reads scripts/soasc-flac-manifest.tsv and fetches
+#                 each row's recording as FLAC too, for the chips the row's last column
+#                 names, with the MP3 of each of those chips beside it
+#   --manifest F  read another manifest file
 #   --dry-run     print what would be fetched, download nothing
 #   --delay SEC   sleep between downloads (default 1)
 set -uo pipefail
@@ -28,6 +33,8 @@ CHIPS="MOS6581R3,MOS6581R4,CSG8580R5"
 DELAY=1
 DRY=0
 ALL=0
+FLAC=0
+MANIFEST_SET=0
 RETRIES=4
 
 while [ $# -gt 0 ]; do
@@ -35,13 +42,16 @@ while [ $# -gt 0 ]; do
     --dest)    DEST="$2"; shift 2 ;;
     --chips)   CHIPS="$2"; shift 2 ;;
     --all)     ALL=1; shift ;;
+    --flac)    FLAC=1; shift ;;
+    --manifest) MANIFEST="$2"; MANIFEST_SET=1; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     --delay)   DELAY="$2"; shift 2 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
+[ "$FLAC" = 1 ] && [ "$MANIFEST_SET" = 0 ] && MANIFEST="$(dirname "$MANIFEST")/soasc-flac-manifest.tsv"
 [ -f "$MANIFEST" ] || { echo "manifest not found: $MANIFEST" >&2; exit 1; }
 command -v curl >/dev/null || { echo "curl required" >&2; exit 1; }
 command -v sha256sum >/dev/null || { echo "sha256sum required" >&2; exit 1; }
@@ -55,7 +65,7 @@ touch "$SUMS"
 
 # magic-byte + size sanity; a flaky mirror sometimes 302s to an HTML page, and an
 # accepted download must never be trash.
-valid_file() { # path kind(sid|mp3)
+valid_file() { # path kind(sid|mp3|flac)
   local f="$1" kind="$2" head4 size
   [ -s "$f" ] || return 1
   size=$(stat -c%s "$f")
@@ -63,6 +73,7 @@ valid_file() { # path kind(sid|mp3)
   case "$kind" in
     sid) [ "$size" -ge 126 ] && { [ "${head4:0:8}" = "50534944" ] || [ "${head4:0:8}" = "52534944" ]; } ;; # PSID/RSID
     mp3) [ "$size" -ge 20000 ] && { [ "${head4:0:6}" = "494433" ] || [ "${head4:0:2}" = "ff" ]; } ;;       # ID3 or MPEG sync
+    flac) [ "$size" -ge 100000 ] && [ "${head4:0:8}" = "664c6143" ] ;;                                    # fLaC
   esac
 }
 
@@ -124,29 +135,52 @@ fetch_one() { # url relpath kind
 
 # ---- manifest walk ----------------------------------------------------------
 
-rows=0
-while IFS=$'\t' read -r release sid_path subsong rec_stem categories status notes; do
+# The chips of one row: MP3 for every chip of --chips; with --flac, FLAC for the chips the
+# row's last column names, and the MP3 of any of those that --chips does not list. A row
+# names its own chips because the mirror has a FLAC for one chip of some tunes and four
+# of others. A field of the manifest is never empty: read takes a run of tabs as one.
+row_chips() { # flac_chips -> MP3_CHIPS, FLAC_CHIPS
+  local c m found
+  MP3_CHIPS=("${CHIP_LIST[@]}")
+  FLAC_CHIPS=()
+  [ "$FLAC" = 1 ] || return 0
+  IFS=',' read -r -a FLAC_CHIPS <<< "$1"
+  for c in ${FLAC_CHIPS[@]+"${FLAC_CHIPS[@]}"}; do
+    found=0
+    for m in "${MP3_CHIPS[@]}"; do [ "$m" = "$c" ] && found=1; done
+    [ "$found" = 1 ] || MP3_CHIPS+=("$c")
+  done
+}
+
+rows=0 total=0
+while IFS=$'\t' read -r release sid_path subsong rec_stem categories status notes flac_chips; do
   case "$release" in ''|\#*) continue ;; esac
   [ "$status" = "ok" ] || [ "$ALL" = 1 ] || continue
   rows=$((rows + 1))
+  row_chips "${flac_chips:-}"
+  total=$((total + 1 + ${#MP3_CHIPS[@]} + ${#FLAC_CHIPS[@]}))
 done < "$MANIFEST"
-total=$((rows * (1 + ${#CHIP_LIST[@]})))
-echo "== fetch-soasc: $rows tunes, ${#CHIP_LIST[@]} chips -> $total files, dest $DEST$([ "$DRY" = 1 ] && echo ' (dry run)')"
+echo "== fetch-soasc: $rows tunes -> $total files, dest $DEST$([ "$DRY" = 1 ] && echo ' (dry run)')"
 
 n=0
-while IFS=$'\t' read -r release sid_path subsong rec_stem categories status notes; do
+while IFS=$'\t' read -r release sid_path subsong rec_stem categories status notes flac_chips; do
   case "$release" in ''|\#*) continue ;; esac
   [ "$status" = "ok" ] || [ "$ALL" = 1 ] || continue
   n=$((n + 1))
+  row_chips "${flac_chips:-}"
   dir=$(dirname "$sid_path")
   stem=$(basename "$sid_path" .sid)
   [ "$rec_stem" = "=" ] && rec="$stem" || rec="$rec_stem"
   tsub=$(printf '_T%03d' "$subsong")
   echo "[$n/$rows] $sid_path (subsong $subsong)"
   fetch_one "$BASE/$release/SID/$sid_path" "SID/$sid_path" sid || true
-  for chip in "${CHIP_LIST[@]}"; do
+  for chip in "${MP3_CHIPS[@]}"; do
     mp3="$dir/$rec$tsub.sid_$chip.mp3"
     fetch_one "$BASE/$release/MP3/$mp3" "MP3/$mp3" mp3 || true
+  done
+  for chip in ${FLAC_CHIPS[@]+"${FLAC_CHIPS[@]}"}; do
+    flac="$dir/$rec$tsub.sid_$chip.flac"
+    fetch_one "$BASE/$release/FLAC/$flac" "FLAC/$flac" flac || true
   done
 done < "$MANIFEST"
 

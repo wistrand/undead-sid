@@ -247,6 +247,16 @@ impl PsidPlayer {
         let mut bus = C64Bus::with_video(video);
         bus.set_read_model(header.read_model());
         bus.extra = machine::ExtraSids::new(header.extra_read_models());
+        // The 6510's port, as a C64 has it when a PSID's init is entered: the direction
+        // register at $00 and the bank at $01. Here both are plain memory and switch
+        // nothing, but a tune can read them. Switchblade's second voice has no pulse-width
+        // table, so its routine reads the widths from $0000 on; with the $2F found there
+        // the width is $108, which is the 6.4 % pulse its bass drum has on the SOASC
+        // recordings, and with 0 it was $008, a pulse too thin to hear
+        // (findings-measurements.md, "Switchblade"). Written before the image, which
+        // wins where it is loaded there.
+        bus.ram_write(0x0000, rsid::PORT_DIRECTION);
+        bus.ram_write(0x0001, rsid::psid_bank(header.init_address));
         bus.load(header.load_address, &bytes[header.data_offset..]);
         let init = header.init_address;
         let cia = header.cia_speed(subsong);

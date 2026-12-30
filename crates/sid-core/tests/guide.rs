@@ -122,12 +122,12 @@ fn the_oscillator() {
         assert!((pulse.high(10_000..SECOND) - 0.75).abs() < 0.001);
         let flat = play(model, &with(example("pulse-width"), 0, 0xD403, 0), SECOND);
         assert!(!flat.moves(3_000..SECOND) && rms(&flat.out[SECOND * 9 / 10..]) < 1e-4);
-        // No waveform: the bottom, within about 1100 cycles.
+        // No waveform: the voice stays where the sawtooth stood, 0.277 of the way up.
         let none = play(model, &example("no-waveform"), 60_000);
         assert!(none.drops(50_000..60_000, 1.0).is_empty());
-        assert_eq!(none.voice[59_999][0], -1.0);
-        let settled = (50_000..60_000).find(|&c| none.voice[c][0] < -0.99).unwrap();
-        assert!((1_000..1_200).contains(&(settled - 50_000)), "{settled}");
+        let held = none.voice[50_010][0];
+        assert!((held - (2.0 * 0.277 - 1.0)).abs() < 0.01, "{held}");
+        assert!((50_010..60_000).all(|c| none.voice[c][0] == held));
         // The test bit: a level that follows the envelope, then a whole period.
         let test = play(model, &example("test-bit"), 40_000);
         assert!((1..20_000).all(|c| test.voice[c][0] == -(test.level[c][0] as f32) / 255.0));

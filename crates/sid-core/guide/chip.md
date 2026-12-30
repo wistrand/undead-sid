@@ -183,13 +183,15 @@ Look for: on the 8580 the voice stops moving once the attack is over and stays a
 
 ### No waveform
 
-With no waveform bit set the converter's input is left with what it last had, and that
-drains away. In the model the voice slides to the bottom of its range in one to three
-milliseconds, by where it stood, and stays there: a level, not a sound.
+With no waveform bit set the converter's input is left with what it last had. On a chip
+that drains away in time. In the model the voice stays at the level it had: a level, not
+a sound, and it still follows the envelope.
 
-- Why: published that it floats and drains.
-- Model: provisional. A few milliseconds is roughly the 8580's time; the 6581's is seconds,
-  so on a real 6581 the last value hangs on far longer than here.
+- Why: published that it floats and drains. Measured on one tune that leaves its voices
+  like this for a frame at a time with the envelope up: the recordings of both chips fit
+  a level kept for 80 ms or longer, and not one that falls within a few milliseconds.
+- Model: provisional. The level is kept without end; how long a chip keeps it is not
+  measured.
 
 **Example `no-waveform`** (either chip)
 
@@ -202,7 +204,7 @@ milliseconds, by where it stood, and stays there: a level, not a sound.
 | 0     | $D404    | $21   | sawtooth, gate on          |
 | 50000 | $D404    | $01   | no waveform, gate still on |
 
-Look for: from cycle 50000 the sawtooth stops and the voice sinks to its lowest level within about 1100 cycles (the sawtooth stood low when it stopped).
+Look for: from cycle 50000 the sawtooth stops and the voice stays where the sawtooth stood, a little over a quarter of the way up its ramp.
 
 ### The test bit
 

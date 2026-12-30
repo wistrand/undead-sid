@@ -55,6 +55,13 @@ implementation from scratch, never an existing player. Timing traps are in
 
 - Flat 64 KB RAM: load, call init(subsong), call play at the frame rate or the CIA-timer
   rate. No VIC, no banking, no KERNAL. This covers the large majority of HVSC.
+- `$00` and `$01` start as a C64 has them when init is entered: `PORT_DIRECTION` and
+  `psid_bank` of the init address (2026-12-30). They are plain memory here and switch
+  nothing, but a tune can read them as data: Switchblade takes a voice's pulse widths
+  from `$0000` on, through a table pointer that is null, and with zeros there its bass
+  drum was inaudible. Of the 61,157 files of HVSC 85 it changes the first 20 s of 129
+  ([findings-measurements.md](findings-measurements.md), "Switchblade"). `$01` is not
+  set again before each play call, as the format's document has it.
 - A SID trap bus records writes as machine-time events with REAL sub-frame timestamps
   (frame start + CPU cycles inside the call). An embedded `sid_core::Readback`
   serves live OSC3/ENV3 reads, which players use as a random-number source. It is the

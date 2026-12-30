@@ -228,3 +228,10 @@ Non-obvious traps in the SID crates and the harness, with the symptom that revea
   Check with `objdump -d` for `cvtsi2sd` with no `xorps` on the same register before
   it. The way round it is in "A settled filter left alone" in
   [findings-measurements.md](findings-measurements.md).
+- **Memory a tune does not own is part of its input.** Switchblade read a voice's pulse
+  widths from `$0000` through a null table pointer, and the PSID host had zeros where a
+  C64 has `$2F` and `$37`: a bass drum went missing and the tune scored 1.5. The
+  symptom is a voice the registers say is there and the recording plays differently.
+  Read the register's real value off the recording before suspecting the chip: a pulse's
+  harmonics give its width
+  ([findings-measurements.md](findings-measurements.md), "Switchblade").

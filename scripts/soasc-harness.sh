@@ -20,6 +20,12 @@
 # recording to be the cross instead: MODEL=6581 CROSS=MOS6581R3 gives, as "cross-rev",
 # how far the two real 6581 recordings are from each other on the tune.
 #
+# FORMAT=flac takes the recordings from .soasc/FLAC/ (scripts/fetch-soasc.sh --flac; a
+# few tunes only) instead of the MP3 ones. CROSS_FORMAT=mp3|flac is the format of the
+# cross alone and defaults to FORMAT, so FORMAT=flac CROSS=CSG8580R5 CROSS_FORMAT=mp3
+# gives, as "cross-rev", how far a recording's MP3 is from its own FLAC: what the coding
+# adds to a distance.
+#
 # The measuring stick is v2 by default (2026-12-11, agent_docs/findings-measurements.md "Measuring
 # stick v2"): the cross-revision pair is scored over the SAME window as the model
 # (--crosswin), the audibility mask is gain-matched (--gainmask), and the capture
@@ -34,6 +40,11 @@ cd "$(dirname "$0")/.."
 SECS="${SECS:-30}"
 SUBSONG="${SUBSONG:-0}"
 MODEL="${MODEL:-8580}"
+FORMAT="${FORMAT:-mp3}"
+CROSS_FORMAT="${CROSS_FORMAT:-$FORMAT}"
+for f in "$FORMAT" "$CROSS_FORMAT"; do
+  case "$f" in mp3|flac) ;; *) echo "FORMAT and CROSS_FORMAT are mp3 or flac, not $f" >&2; exit 2 ;; esac
+done
 case "${STICK:-v3}" in
   v1) STICK_FLAGS=() ;;
   v2) STICK_FLAGS=(--crosswin --gainmask --debuzz) ;;
@@ -71,9 +82,23 @@ command -v ffmpeg >/dev/null || { echo "ffmpeg required to decode the recordings
 cargo build -q --release -p sid-core --example soasc_compare
 cargo build -q --release -p sid-player --example psid_trace
 
-decode() { # mp3 -> wav (cached)
-  local mp3="$1" wav="$2"
-  [ -s "$wav" ] || ffmpeg -loglevel error -y -i "$mp3" -ac 1 -ar 44100 -sample_fmt s16 "$wav"
+decode() { # mp3 or flac -> wav (cached)
+  local rec="$1" wav="$2"
+  [ -s "$wav" ] || ffmpeg -loglevel error -y -i "$rec" -ac 1 -ar 44100 -sample_fmt s16 "$wav"
+}
+recording() { # dir stem_tnum chip format -> the fetched file
+  case "$4" in
+    flac) echo ".soasc/FLAC/$1/$2.sid_$3.flac" ;;
+    *)    echo ".soasc/MP3/$1/$2.sid_$3.mp3" ;;
+  esac
+}
+# The decoded copy. An MP3's name is the one it always had (NOISE_FROM's default and the
+# caches on disk depend on it); a FLAC's says so, or the two would stand in for each other.
+decoded() { # stem_tnum label format
+  case "$3" in
+    flac) echo "$WORK/$1_$2.flac.wav" ;;
+    *)    echo "$WORK/$1_$2.wav" ;;
+  esac
 }
 
 for tune in "$@"; do
@@ -96,23 +121,26 @@ for tune in "$@"; do
   trace="$WORK/$stem.s$SUBSONG.t$SECS.ours.regstream"
   [ -s "$trace" ] || ./target/release/examples/psid_trace "$sid" "$SECS" "$SUBSONG" > "$trace"
   tnum="T00$((SUBSONG + 1))"
-  ref8580=".soasc/MP3/$dir/${rec_stem}_$tnum.sid_CSG8580R5.mp3"
-  ref6581=".soasc/MP3/$dir/${rec_stem}_$tnum.sid_MOS6581R4.mp3"
-  [ -f "$ref8580" ] || { echo "missing $ref8580" >&2; continue; }
+  # The reference is the recording of the model's chip, the cross the other chip's, or
+  # the one CROSS names. Only these two are read, so a tune with a FLAC for one chip
+  # alone can still be scored against it.
+  if [ "$MODEL" = 6581 ]; then
+    ref_chip=MOS6581R4; ref_label=6581; other_chip=CSG8580R5; other_label=8580
+  else
+    ref_chip=CSG8580R5; ref_label=8580; other_chip=MOS6581R4; other_label=6581
+  fi
+  if [ -n "${CROSS:-}" ]; then other_chip="$CROSS"; other_label="$CROSS"; fi
+  ref_rec=$(recording "$dir" "${rec_stem}_$tnum" "$ref_chip" "$FORMAT")
+  other_rec=$(recording "$dir" "${rec_stem}_$tnum" "$other_chip" "$CROSS_FORMAT")
+  [ -f "$ref_rec" ] || { echo "missing $ref_rec" >&2; continue; }
+  [ "$FIT" = 1 ] || [ -f "$other_rec" ] || { echo "missing $other_rec" >&2; continue; }
   # Decoded-wav cache keys on the T-number: an uncached name meant the FIRST decode
   # (whatever T-number) stood in for every later subsong run of the same tune.
-  w8580="$WORK/${rec_stem}_${tnum}_8580.wav"
-  w6581="$WORK/${rec_stem}_${tnum}_6581.wav"
-  decode "$ref8580" "$w8580"
-  decode "$ref6581" "$w6581"
-  echo "== $stem (${SECS}s, subsong $SUBSONG, model $MODEL)"
-  if [ "$MODEL" = 6581 ]; then ref="$w6581"; other="$w8580"; else ref="$w8580"; other="$w6581"; fi
-  if [ -n "${CROSS:-}" ]; then
-    refx=".soasc/MP3/$dir/${rec_stem}_$tnum.sid_$CROSS.mp3"
-    [ -f "$refx" ] || { echo "missing $refx" >&2; continue; }
-    other="$WORK/${rec_stem}_${tnum}_$CROSS.wav"
-    decode "$refx" "$other"
-  fi
+  ref=$(decoded "${rec_stem}_$tnum" "$ref_label" "$FORMAT")
+  other=$(decoded "${rec_stem}_$tnum" "$other_label" "$CROSS_FORMAT")
+  decode "$ref_rec" "$ref"
+  [ "$FIT" = 1 ] || decode "$other_rec" "$other"
+  echo "== $stem (${SECS}s, subsong $SUBSONG, model $MODEL$([ "$FORMAT$CROSS_FORMAT" = mp3mp3 ] || echo ", $FORMAT against a cross in $CROSS_FORMAT"))"
   if [ "$FIT" = 1 ]; then
     ./target/release/examples/soasc_compare "$trace" "$ref" --secs "$SECS" --model "$MODEL" --fit
   else

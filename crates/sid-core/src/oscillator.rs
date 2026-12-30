@@ -291,19 +291,6 @@ impl Oscillator {
         self.acc = (to & ACC_MASK as u64) as u32;
     }
 
-    /// The waveform output after `cycles` cycles that end in the present state.
-    pub(crate) fn output_after(&mut self, cycles: u64, ring_msb: bool) {
-        // Only with no waveform selected does the output depend on the one before it, and
-        // then until it has decayed to zero.
-        let times = if self.ctrl & 0xF0 == 0 { cycles } else { 1 };
-        for _ in 0..times {
-            self.update_output(ring_msb);
-            if self.wave_out == 0 {
-                break;
-            }
-        }
-    }
-
     #[inline(always)]
     pub(crate) fn test(&self) -> bool {
         self.ctrl & CTRL_TEST != 0
@@ -391,13 +378,16 @@ impl Oscillator {
     #[inline(always)]
     pub(crate) fn update_output_from(&mut self, ring_acc: u32) {
         self.wave_out = match self.ctrl >> 4 {
-            // No waveform selected: the DAC input floats and DECAYS toward zero.
-            // Modeled as an exponential with tau ~1 ms (integer-only: keeps the
-            // native/wasm bit-equality law), the 8580's ballpark. Tau was swept 1-33 ms
-            // against SOASC with NO measurable effect (wave-0 sections ride under a
-            // closed gate in the probe tunes), so the value is taste, not fit.
-            // PROVISIONAL for the 6581, whose float decays over seconds.
-            0 => self.wave_out - (self.wave_out >> 10).max(u16::from(self.wave_out > 0)),
+            // No waveform selected: the DAC input floats, and keeps what it last had.
+            // PROVISIONAL: kept without end. On a chip it drains away, and how fast is
+            // not measured. Until 2026-12-30 it fell to zero here in about 1 ms, which
+            // no probe tune could tell from 33 ms (their wave-0 stretches ride under a
+            // closed gate). Switchblade leaves its voices here for a frame at a time
+            // with the envelope up, and both chips' recordings fit a level kept for
+            // 80 ms or longer; the fall was a thump seven times a second that no
+            // recording has (findings-measurements.md, "Switchblade"). A hold with an
+            // end needs a counter for each voice, which is new state in the snapshot.
+            0 => self.wave_out,
             1 => self.triangle_from(ring_acc),
             2 => self.saw(),
             4 => self.pulse(),
@@ -688,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn no_waveform_decays_the_floating_dac() {
+    fn no_waveform_keeps_what_the_dac_last_had() {
         let mut o = Oscillator::new();
         o.set_ctrl(CTRL_SAW);
         o.acc = 0x555_000;
@@ -696,14 +686,15 @@ mod tests {
         assert_eq!(o.output(), 0x555);
         o.set_ctrl(0);
         o.acc = 0x123_000;
-        o.update_output(false);
-        let first = o.output();
-        assert!(first < 0x555 && first > 0x500, "one cycle decays slightly ({first:#x})");
-        // ~1 ms tau: gone within a few thousand cycles, never stuck.
-        for _ in 0..20_000 {
+        // Whatever the accumulator does, and for as long as nothing is selected.
+        for _ in 0..200_000 {
             o.update_output(false);
+            assert_eq!(o.output(), 0x555);
         }
-        assert_eq!(o.output(), 0, "floating DAC must decay to silence");
+        // The next waveform reads from the oscillator again.
+        o.set_ctrl(CTRL_SAW);
+        o.update_output(false);
+        assert_eq!(o.output(), 0x123);
     }
 
     /// A seeded xorshift32, for the tests that walk many states.

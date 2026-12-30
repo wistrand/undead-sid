@@ -94,7 +94,9 @@ impl Readback {
             }
         }
         let ring_msb = self.osc[SYNC_SRC[2]].msb();
-        self.osc[2].output_after(cycles, ring_msb);
+        // One update at the end is every cycle's: a waveform's output follows from the
+        // present state, and with none selected it is the one before, unchanged.
+        self.osc[2].update_output(ring_msb);
     }
 }
 

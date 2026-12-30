@@ -1,0 +1,22 @@
+# The SOASC FLAC set: tunes of the base run that the mirror holds as FLAC as well as MP3.
+# For measuring what the MP3 coding adds to the harness's distances
+# (agent_docs/architecture-validation.md "The FLAC set"). Read by scripts/fetch-soasc.sh --flac.
+#
+# Checked against the mirror 2026-12-30: each row's .sid file, its FLAC for the chips in
+# the last column, and its MP3 for those chips and for MOS6581R3, MOS6581R4 and
+# CSG8580R5. One FLAC header was read: mono, 44.1 kHz, 16 bits, as long as its MP3 (224
+# kbps). Left out: GAMES/A-F/Blue_Max_2001.sid (an NTSC tune).
+#
+# The columns are those of soasc-manifest.tsv, and one more:
+# flac_chips: the chips this tune has a FLAC for, comma-separated.
+# categories: read from the first 60 s of the tune's own writes (the HVSC copy of the
+#   file, which can differ from the one the recording was made from).
+# No field may be empty: the script's read takes a run of tabs as one.
+#
+# release	sid_path	subsong	rec_stem	categories	status	notes	flac_chips
+049	MUSICIANS/D/Daglish_Ben/Switchblade.sid	1	=	pulse,noise	ok	no filter; 3 subsongs, FLAC of the first only; reads $00 as a pulse width and leaves voices with no waveform under an open envelope (findings 2026-12-30)	CSG8580R5,MOS6581R2,MOS6581R3,MOS6581R4
+049	MUSICIANS/L/Linus/Cauldron_II_Remix.sid	1	=	pulse,triangle,pulse+triangle,noise,filter	ok	written for the 8580; $51 gated 640 times	CSG8580R5,MOS6581R2,MOS6581R3,MOS6581R4
+049	MUSICIANS/Z/Zyron/Suntan_Flower.sid	1	=	pulse,filter	ok	written for the 8580; the cutoff moves most of the time	CSG8580R5,MOS6581R2,MOS6581R3,MOS6581R4
+049	MUSICIANS/D/DRAX/Worktunes/Anthology.sid	1	=	triangle,saw,pulse,noise,filter,volume	ok	written for the 6581; $18 written about 147 times a second	CSG8580R5
+049	MUSICIANS/N/Nebula/OS_2.sid	1	=	saw,pulse,pulse+triangle,noise,filter,volume	ok	written for the 8580; $18 written about 149 times a second	CSG8580R5
+049	MUSICIANS/T/The_Blue_Ninja/Final_Day_Music_2.sid	1	=	triangle,saw,pulse,noise	ok	written for the 8580; the filter hardly used	CSG8580R5

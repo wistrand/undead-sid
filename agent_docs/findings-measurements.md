@@ -2198,3 +2198,196 @@ faster, w being the integrator's coefficient. Measured on the 6581 at cutoff reg
 - Not changed: writing the low-pass integrator as zero sooner changes samples in their
   last bits (a value of 1e-34 is a number in `f32`), so `core_probe golden` would no
   longer agree. Open: do it together with a change that moves the samples anyway.
+
+## MP3 against FLAC: what the coding adds (2026-12-30)
+
+Every harness number is taken against an MP3 (224 kbps, mono). The mirror holds a FLAC
+of the same recording for a few tunes of the base run
+([architecture-validation.md](architecture-validation.md), "The FLAC set"). Six of them
+were fetched and scored both ways. Stick v3, `SECS=30`, distances in dB.
+
+The MP3 of a recording against its own FLAC (`FORMAT=flac CROSS=<the reference's chip>
+CROSS_FORMAT=mp3`), beside the model's distance to each and the tune's cross-revision
+distance:
+
+| Tune              | Model | MP3 to FLAC | Model to MP3 | Model to FLAC | Cross-rev | Ratio, MP3 | Ratio, FLAC |
+|-------------------|-------|-------------|--------------|---------------|-----------|------------|-------------|
+| Switchblade       | 8580  | 0.113       | 3.446        | 3.447         | 2.247     | 1.533      | 1.533       |
+| Cauldron II Remix | 8580  | 0.109       | 3.590        | 3.592         | 6.686     | 0.537      | 0.537       |
+| Suntan Flower     | 8580  | 0.236       | 2.177        | 2.195         | 4.526     | 0.481      | 0.484       |
+| Anthology         | 8580  | 0.172       | 3.147        | 3.141         | 4.165     | 0.756      | 0.755       |
+| OS 2              | 8580  | 0.302       | 3.431        | 3.423         | 7.921     | 0.433      | 0.432       |
+| Final Day Music 2 | 8580  | 0.173       | 2.465        | 2.463         | 3.368     | 0.732      | 0.731       |
+| Switchblade       | 6581  | 0.164       | 3.557        | 3.547         | 2.247     | 1.583      | 1.588       |
+| Cauldron II Remix | 6581  | 0.098       | 5.044        | 5.053         | 6.686     | 0.754      | 0.756       |
+| Suntan Flower     | 6581  | 0.247       | 2.411        | 2.409         | 4.526     | 0.533      | 0.532       |
+
+"Ratio, FLAC" has the FLAC as the reference and the other chip's MP3 as the cross
+(`FORMAT=flac CROSS_FORMAT=mp3`), so only the reference differs between the two ratio
+columns. The 6581 rows are the three tunes with a MOS6581R4 FLAC.
+
+- The coding adds 0.10 to 0.30 dB. The cross-revision distances here are 2.2 to 7.9 dB
+  and the model's 2.2 to 5.1 dB.
+- A model distance moves by 0.018 dB at most between the two formats, a ratio by 0.005.
+- So the stick stays on MP3, and the numbers recorded against MP3 need no correction.
+  Fetching FLAC for scoring buys nothing.
+
+The two as waveforms (60 s from second 5, the MP3 decoded by ffmpeg, scaled to fit):
+
+| Recording                 | Lag, samples | Gain to fit | Difference, dB under the signal |
+|---------------------------|--------------|-------------|---------------------------------|
+| OS 2, 8580                | 0            | 1.0204      | 43.7                            |
+| Cauldron II Remix, 8580   | 0            | 1.0204      | 35.1                            |
+| Suntan Flower, 8580       | 0            | 1.0203      | 34.7                            |
+| Switchblade, 6581 R4      | 0            | 1.0202      | 33.6                            |
+
+- A FLAC and its MP3 are one capture: no lag, envelope correlation 1.000 in the harness,
+  and one gain (the MP3 is 0.175 dB quieter) on all four.
+- The level in each band of 1 to 4 kHz width agrees within 0.2 dB up to 20 kHz. Above
+  20 kHz the MP3 is about 20 dB down.
+- For a waveform read off a recording
+  ([architecture-validation.md](architecture-validation.md), "Reading a waveform off a
+  recording") the MP3's error is 34 to 44 dB under the signal on these four. Cauldron II
+  Remix and OS 2 gate `$51`, so a FLAC of that waveform on a real 8580 is now on disk.
+  Not used yet.
+
+### A third 6581
+
+Three of the tunes have a MOS6581R2 recording. Distance from the MOS6581R4 recording to
+each other recording, and to the 6581 model (MP3; the FLAC figures differ by 0.03 dB at
+most):
+
+| Tune              | To the 8580 | To R3 | To R2 | To the model |
+|-------------------|-------------|-------|-------|--------------|
+| Switchblade       | 2.247       | 2.618 | 2.282 | 3.557        |
+| Cauldron II Remix | 6.686       | 5.661 | 4.188 | 5.044        |
+| Suntan Flower     | 4.526       | 3.463 | 2.447 | 2.411        |
+
+- On all three the R2 is nearer the R4 than the R3 is.
+- On Cauldron II Remix and Suntan Flower the two other 6581s are 2.4 to 5.7 dB from the
+  R4. As in "Two real 6581s on the site's ten tunes", the spread between real 6581s is
+  of the size of the model's own distance.
+- Switchblade: both models are further from their recording (3.4 to 3.6 dB, envelope
+  correlation 0.63 and 0.65, ratio 1.53 and 1.58) than any real chip is from another.
+  The tune uses no filter. Diagnosed the same day, see the next section; the numbers in
+  this section are from before that.
+- These six tunes were not used in any fit. They are scored here for the first time, with
+  the chip as it is on 2026-12-30.
+
+## Switchblade: the processor port read as data, and a level kept with no waveform (2026-12-30)
+
+Switchblade (Ben Daglish; in the FLAC set) scored 1.53 on the 8580 model and 1.58 on the
+6581 the first time it was run. Two faults were stacked, one in the player and one in the
+chip. Both are changed, the chip's provisionally. Stick v3, 30 s, MP3 references.
+
+| Player and chip                         | 8580: dB | ratio | envelope r | 6581: dB | ratio | envelope r |
+|-----------------------------------------|----------|-------|------------|----------|-------|------------|
+| as found                                | 3.446    | 1.533 | 0.630      | 3.557    | 1.583 | 0.654      |
+| port fixed                              | 3.173    | 1.412 | 0.637      | 3.259    | 1.450 | 0.657      |
+| level held, port as found (a probe)     | 2.789    | 1.241 | 0.959      | 3.011    | 1.340 | 0.864      |
+| port fixed and level held (the code)    | 2.209    | 0.983 | 0.965      | 2.458    | 1.094 | 0.867      |
+
+The cross-revision distance of the tune is 2.247 dB; the MOS6581R4 recording is 2.618 dB
+from the R3 and 2.282 dB from the R2, and the two recordings reach an envelope
+correlation of 0.88.
+
+### How it was found
+
+1. Same music, same speed? The lag between render and recording was the same in eight
+   windows of 10 s (0.37 to 0.41 s), so the tempo was right. The envelope correlation was
+   0.4 to 0.75 a window, against 0.76 to 0.89 between the two recordings.
+2. Where? The error map put it under 400 Hz. Band levels every 50 ms: the model's 60 to
+   250 Hz swung by 20 dB every 0.14 s, both recordings stayed level.
+3. What happens every 0.14 s? Seven frames. The writes by frame: every seventh frame
+   all three voices are restarted inside one frame (gate off, control `$00`, envelope
+   rates to zero, test bit on and off) and the note comes a frame later. For that frame
+   a voice has no waveform selected and its envelope is still up: the rate counter is
+   past the new period and has to wrap (envelopes 202, 48 and 202 in the frame looked
+   at). The model let the level fall to zero in 1 ms there, a step on each voice.
+4. Test: the level kept instead. Envelope correlation 0.63 to 0.96, half the gap gone.
+5. What is left? At 10 ms steps the model was within 1 dB everywhere but in three
+   frames after each restart, under 450 Hz: a 168 Hz tone in the recording, nothing in
+   the model. 168 Hz is voice 2's frequency register there, a bass drum on a pulse whose
+   width register held `$008`, 0.2 %.
+6. What did the register hold on the machine? Sinusoids fitted at the harmonics of
+   168.06 Hz over 18 ms of the 8580 FLAC:
+
+   | Harmonic       | 1    | 2    | 3    | 4    | 5    | 6    | 7    | 9   | 10  | 11  | 12  |
+   |----------------|------|------|------|------|------|------|------|-----|-----|-----|-----|
+   | recording      | 1654 | 1463 | 1442 | 1359 | 1319 | 1250 | 1160 | 893 | 737 | 589 | 458 |
+   | a 6.45 % pulse | 1654 | 1620 | 1566 | 1491 | 1398 | 1289 | 1168 | 894 | 753 | 613 | 475 |
+
+   The eighth falls on another voice's harmonic. A 0.2 % pulse has all twelve equal.
+   6.45 % is width `$108`. The drum's level against the other voice's drum, whose
+   width is known, gives 6.6 %.
+7. Where does the high byte 1 come from? A log of the memory our machine read before
+   each write to that register: the tune's pulse-width routine reads a table through a
+   pointer, voice 2's pointer is `$0000`, so it reads address `$0000` on. A C64 has
+   `$2F` there. The routine writes the value's top three bits to the width's high
+   byte, and the restart code sets the low byte to 8: `$108`. The PSID host had zeros.
+
+No other emulator was consulted: the evidence is the recordings, the tune's writes and
+our own machine running the tune's code.
+
+### The player: `$00` and `$01`
+
+- Changed: `PsidPlayer::load_as` writes `PORT_DIRECTION` to `$00` and
+  `psid_bank` of the init address to `$01` before the image is loaded. The RSID host
+  already had both. Test: `the_processor_port_reads_as_a_c64_has_it_at_init`.
+- Not done: the format's document sets the bank again by the play address before each
+  play call. Here `$01` is written once; a tune's own write to it stays.
+- What else it moves, first 20 s of each of the 61,157 files of HVSC 85: the writes of
+  129 change (0.21 %). In the manifests: Switchblade and Ben. Of the site's ten: none.
+- Ben depends on `$00` alone, and its writes differ from 0.14 s on. Its distance goes
+  from 14.761 to 14.912 dB (8580) and from 9.904 to 10.866 dB (6581). Ben was already
+  far off for a reason not found, and at 10 to 15 dB neither number says which run is
+  nearer the machine. That `$2F` is right for it rests on what a C64 holds there
+  (inferred, not shown by its score).
+
+### The chip: a voice with no waveform selected
+
+- Changed, PROVISIONAL: `Oscillator::update_output_from` keeps the waveform DAC's
+  input as it was while no waveform is selected, without end. Before, it fell to zero
+  in about 1 ms. No new state, so the snapshot format is as it was.
+- The fall time swept on Switchblade (a probe in the source, before the port was fixed):
+
+  | Time to fall to 1/e | 1 ms (the old model) | 5 ms  | 20 ms | 80 ms | 320 ms | 1.3 s | held  |
+  |---------------------|----------------------|-------|-------|-------|--------|-------|-------|
+  | 8580 model, dB      | 3.446                | 3.222 | 3.002 | 2.838 | 2.780  | 2.788 | 2.789 |
+  | 6581 model, dB      | 3.557                | 3.337 | 3.132 | 3.012 | 2.982  | 3.005 | 3.011 |
+
+  Both chips keep the level for 80 ms or more. The tune leaves a voice there for 20 ms
+  at a time, so it cannot tell a longer time from an endless one. A hold with an end
+  needs a counter in each voice, which is new state in the snapshot: not done.
+- Before and after on the site's ten tunes, the seven probe tunes and the FLAC set
+  (final build). Thirteen do not move by 0.001 dB on either model: Digi Freaks Digi,
+  Savage, Combat School, Dazzler, Digi Demo 19, 2000 A.D., Delta, Hawkeye, Commando,
+  Kentilla, Bionic Commando, Cybernoid II, Cauldron II Remix. The others, as dB and
+  ratio:
+
+  | Tune               | 8580 before   | 8580 after    | 6581 before   | 6581 after    |
+  |--------------------|---------------|---------------|---------------|---------------|
+  | Switchblade        | 3.173 (1.412) | 2.209 (0.983) | 3.259 (1.450) | 2.458 (1.094) |
+  | Final Day Music 2  | 2.465 (0.732) | 2.339 (0.694) | not scored    | 2.403 (0.713) |
+  | OS 2               | 3.431 (0.433) | 3.340 (0.422) | not scored    | 4.204 (0.531) |
+  | RoboCop 3          | 3.941 (1.019) | 3.904 (1.010) | 3.613 (0.935) | 3.570 (0.923) |
+  | CiaTno             | 2.787 (0.535) | 2.777 (0.533) | 3.020 (0.580) | 3.008 (0.577) |
+  | Suntan Flower      | 2.177 (0.481) | 2.194 (0.485) | 2.411 (0.533) | 2.399 (0.530) |
+  | Mega Apocalypse    | 4.355 (1.140) | 4.383 (1.147) | 4.326 (1.129) | 4.332 (1.130) |
+  | William Wobbler    | 4.131 (1.214) | 4.134 (1.215) | 4.743 (1.394) | 4.744 (1.394) |
+  | Anthology          | 3.147 (0.756) | 3.149 (0.756) | not scored    | 3.164 (0.760) |
+  | Stairway to Heaven | 3.673 (1.146) | 3.674 (1.146) | 4.012 (1.248) | 4.012 (1.248) |
+
+- The trend gate is not kept: five tunes rise on the 8580 (Mega Apocalypse by 0.028 dB,
+  Suntan Flower by 0.017, the others by 0.003 or less) and two on the 6581 (by 0.006 or
+  less). Taken all the same, the user's decision of 2026-12-30: Switchblade falls by
+  0.96 dB, Final Day Music 2, OS 2 and RoboCop 3 by 0.04 to 0.13, and the cause, the
+  thump, is named.
+- `core_probe golden`: 24 of the 80 lines change, the twelve seeded chip cases and the
+  twelve runner cases, whose random writes leave voices with no waveform. The 56
+  fixture lines are the same text.
+- Open: the time a real chip keeps the level, and whether the two chips differ. A tune
+  that leaves a voice with no waveform for a second or more under an open envelope
+  would give it; none is known yet.
+- The six tunes of the FLAC set are no longer all unfitted: Switchblade decided this
+  change.

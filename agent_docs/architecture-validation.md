@@ -18,13 +18,15 @@ chips across revisions. Mirror facts, verified 2026-07-13:
 - Layout: `<https://ftp.acc.umu.se/mirror/media/Oakvalley/soasc/hvsc/>` has one directory per
   HVSC release (049 to 077), each with `MP3/`, `FLAC/`, and `SID/` trees organized by HVSC path.
   Release 049 is the full base run (all of HVSC 49); later releases hold only that release's
-  additions. FLAC exists only for the later batches; the classics are MP3, 224 kbps mono
-  44.1 kHz (fine for the level/EQ-tolerant metric; still treat codec-unreliable detail as
-  unmeasurable).
+  additions. The base run is MP3, 224 kbps mono 44.1 kHz (fine for the level/EQ-tolerant
+  metric; still treat codec-unreliable detail as unmeasurable). A FLAC of the same
+  recording exists in the later releases and for seven tunes of the base run (checked
+  2026-12-30; see "The FLAC set").
 - The `SID/` tree hosts the .sid files themselves, version-matched to the recordings, so the
   harness needs no separate HVSC fetch.
 - Chips in the base run: MOS6581R3, MOS6581R4, CSG8580R5 (three recordings per subsong; the
-  FAQ's R2/R4AR claim did not match the files). Recording name:
+  FAQ's R2/R4AR claim did not match the files; on 2026-12-30 three tunes of the FLAC set
+  and release 077 had a MOS6581R2 recording too). Recording name:
   `<stem>_T<subsong 3 digits>.sid_<chip>.mp3`.
 - HVSC ships PSID conversions (`X_PSID.sid`) next to RSID originals (`X.sid`); SOASC recorded
   the RSID originals only. Pairing a conversion with the original's recording assumes the
@@ -43,8 +45,10 @@ register-program analysis in
 [research-sid-instruments.md](research-sid-instruments.md). Grow toward the "few hundred"
 target as the probe set needs it.
 
-There is no held-out set: every tune that has been scored is in the manifest and has
-been scored during the fits. The site says so ("Fitted and checked" in
+There is no held-out set in the manifest: every tune of it that has been scored has
+been scored during the fits. The six tunes of "The FLAC set" were scored
+2026-12-30 without having been in a fit; one of them, Switchblade, then decided a chip
+change. The site says so ("Fitted and checked" in
 `docs/index.html`).
 
 - Manifest, not mirror: a curated few hundred PSID tunes, stratified by what they stress
@@ -66,7 +70,33 @@ been scored during the fits. The site says so ("Fitted and checked" in
   ten tunes").
 - The recordings are lossy-compressed and include a capture chain; treat sub-band detail beyond
   the codec's reliability as unmeasurable rather than chasing it. Never raw waveform distance
-  against a recording.
+  against a recording. What the coding costs the metric was measured on six tunes that
+  also exist as FLAC: see "The FLAC set".
+
+### The FLAC set
+
+`scripts/soasc-flac-manifest.tsv`: six tunes of the base run that the mirror holds as FLAC
+as well as MP3 (2026-12-30), three of them for four chips and three for the 8580 alone.
+`scripts/fetch-soasc.sh --flac` fetches them into `.soasc/FLAC/`, with the MP3 of each.
+None of the site's ten tunes has a FLAC, so the stick stays on MP3.
+
+- `FORMAT=flac` makes the harness read the FLAC recordings. Their decoded copies in
+  `.soasc/harness/` are named `*.flac.wav`, apart from the MP3 ones.
+- `FORMAT=flac CROSS=CSG8580R5 CROSS_FORMAT=mp3` (with `MODEL=6581`:
+  `CROSS=MOS6581R4`) makes the cross the MP3 of the reference's own recording. The
+  "cross-rev" line is then what the coding adds to a distance; the ratio line means
+  nothing in that run.
+- Never quote a ratio taken against a FLAC beside one taken against an MP3 as the same
+  stick: the cross changes with the format too.
+- A FLAC is mono, 44.1 kHz, 16 bits, and one capture with its MP3: no lag between the
+  two, and a difference 34 to 44 dB under the signal.
+- Measured 2026-12-30 ([findings-measurements.md](findings-measurements.md), "MP3 against
+  FLAC: what the coding adds"): the coding adds 0.10 to 0.30 dB to a distance and moves
+  a ratio by 0.005 at most. The stick stays on MP3. Never fetch FLAC to score a tune:
+  use it where a waveform is read off a recording.
+- The six were in no fit when first scored. Switchblade then decided a chip change the
+  same day (the level a voice keeps with no waveform), so five are left that no fit or
+  decision has used. Keep those out of the fits if they are to stay that.
 
 ## The metric: a four-detector battery
 

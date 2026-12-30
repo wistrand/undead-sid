@@ -5,7 +5,8 @@
 #
 # Mirror layout: https://ftp.acc.umu.se/mirror/media/Oakvalley/soasc/hvsc/<release>/
 #   <MP3|FLAC|SID>/<hvsc_path>. Release 049 is the full base run (MP3 224 kbps mono
-#   44.1 kHz + SID files); FLAC exists only for later-release additions. Recording name:
+#   44.1 kHz + SID files); FLAC exists for later-release additions and for a few tunes of
+#   the base run (soasc-flac-manifest.tsv). Recording name:
 #   <stem>_T<subsong 3 digits>.sid_<chip>.mp3.
 # rec_stem: recording filename stem when it differs from the .sid stem (= otherwise).
 #   The _PSID rows pair a PSID conversion with the recording of its RSID original. That
@@ -99,7 +100,7 @@
 049	MUSICIANS/I/Imaic/Dumi.sid	1	=	combined	ok	$71 at pulse width 0, the pitch moved every frame; aligns 13 s off, pairing in doubt
 049	MUSICIANS/O/Orcan/Tomorrow.sid	1	=	combined	ok	$71 gated 55 s, 24 s alone
 049	DEMOS/G-L/Little_Lame_Intro.sid	1	=	combined	ok	$C1 in 20 ms bursts after a test-bit frame, the voice in a resonant low-pass: shows nothing of the waveform
-049	MUSICIANS/P/Peichl_Timo/Ben.sid	1	=	combined	ok	picked for noise + pulse by mistake: none in the first 48 s, then noise + pulse + triangle with the gate off; its high distance has another cause (open)
+049	MUSICIANS/P/Peichl_Timo/Ben.sid	1	=	combined	ok	picked for noise + pulse by mistake: none in the first 48 s, then noise + pulse + triangle with the gate off; its high distance has another cause (open); its writes depend on what $00 reads (2026-12-30)
 # Added 2026-12-28 for noise + pulse held without a test-bit reset between (of the two rows
 # above, one resets it before each short burst and drowns it in a resonant filter, the other
 # has none in the 30 s scored). Great_Compactor_Sampler's recordings run at another pace than

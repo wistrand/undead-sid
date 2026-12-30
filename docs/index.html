@@ -20,7 +20,7 @@
 <meta property="og:image:height" content="935">
 <meta property="og:image:alt" content="The player with a tune loaded: oscilloscope, piano roll of the three voices, and the filter state">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="style.css?v=20261229i">
+<link rel="stylesheet" href="style.css?v=20261230b">
 </head>
 <body>
 
@@ -258,20 +258,20 @@
         </thead>
         <tbody>
           <tr><td>Digi Freaks Digi</td><td>demo, samples at 4.3 kHz</td><td class="num">3.48</td><td class="num">0.43</td><td class="num">3.22</td><td class="num">0.40</td><td class="num">8.15</td><td class="num">2.50</td></tr>
-          <tr><td>CiaTno</td><td>demo scene, multispeed</td><td class="num">3.02</td><td class="num">0.58</td><td class="num">2.79</td><td class="num">0.53</td><td class="num">5.21</td><td class="num">4.84</td></tr>
+          <tr><td>CiaTno</td><td>demo scene, multispeed</td><td class="num">3.01</td><td class="num">0.58</td><td class="num">2.78</td><td class="num">0.53</td><td class="num">5.21</td><td class="num">4.84</td></tr>
           <tr><td>Savage</td><td>samples only</td><td class="num">1.83</td><td class="num">0.62</td><td class="num">2.18</td><td class="num">0.74</td><td class="num">2.95</td><td class="num">1.19</td></tr>
           <tr><td>Combat School</td><td>samples, undocumented opcode</td><td class="num">4.52</td><td class="num">0.68</td><td class="num">3.78</td><td class="num">0.57</td><td class="num">6.62</td><td class="num">3.24</td></tr>
           <tr><td>Dazzler</td><td>demo scene</td><td class="num">3.63</td><td class="num">0.89</td><td class="num">2.92</td><td class="num">0.72</td><td class="num">4.07</td><td class="num">3.57</td></tr>
           <tr><td>Digi Demo 19</td><td>demo scene, samples</td><td class="num">2.71</td><td class="num">0.95</td><td class="num">2.30</td><td class="num">0.81</td><td class="num">2.86</td><td class="num">2.07</td></tr>
           <tr><td>2000 A.D.</td><td>demo scene</td><td class="num">2.27</td><td class="num">1.02</td><td class="num">2.08</td><td class="num">0.93</td><td class="num">2.24</td><td class="num">2.64</td></tr>
-          <tr><td>Mega Apocalypse</td><td>interrupt-driven, no samples</td><td class="num">4.33</td><td class="num">1.13</td><td class="num">4.36</td><td class="num">1.14</td><td class="num">3.83</td><td class="num">3.79</td></tr>
+          <tr><td>Mega Apocalypse</td><td>interrupt-driven, no samples</td><td class="num">4.33</td><td class="num">1.13</td><td class="num">4.38</td><td class="num">1.15</td><td class="num">3.83</td><td class="num">3.79</td></tr>
           <tr><td>Stairway to Heaven</td><td>undocumented opcode</td><td class="num">4.01</td><td class="num">1.25</td><td class="num">3.67</td><td class="num">1.15</td><td class="num">3.22</td><td class="num">3.20</td></tr>
-          <tr><td>William Wobbler</td><td>undocumented opcode</td><td class="num">4.74</td><td class="num">1.39</td><td class="num">4.13</td><td class="num">1.21</td><td class="num">3.40</td><td class="num">2.76</td></tr>
+          <tr><td>William Wobbler</td><td>undocumented opcode</td><td class="num">4.74</td><td class="num">1.39</td><td class="num">4.13</td><td class="num">1.22</td><td class="num">3.40</td><td class="num">2.76</td></tr>
         </tbody>
       </table>
     </div>
     <p class="muted">
-      First 30 seconds of each tune's start song, sorted by 6581 ratio, scored 2026-12-29.
+      First 30 seconds of each tune's start song, sorted by 6581 ratio, scored 2026-12-30.
     </p>
 
     <h3>The columns</h3>
@@ -300,11 +300,35 @@
 
     <h3>Fitted and checked</h3>
     <p>
-      There is no held-out test set. The analog parameters were fitted on the first 30
-      seconds of the tunes in <code>scripts/soasc-manifest.tsv</code> (about 60 files,
-      mostly game music). The ten tunes in the table were picked to test the player, not
-      to fit the chip. Later chip changes were scored on them too, and six of the ten
-      took part in a later decision.
+      Sound is measured on 71 files, each against recordings of three chips, some of
+      four. They are listed in <code>scripts/soasc-manifest.tsv</code> and
+      <code>scripts/soasc-flac-manifest.tsv</code>, with the reason each was added:
+    </p>
+    <ul>
+      <li>31 are the starting set, mostly game music. Six of them are listed and not scored, each with its reason in the file.</li>
+      <li>16 are spot checks taken from the coverage runs below: originals of converted files, tunes that need undocumented opcodes, sample players, demo-scene files.</li>
+      <li>18 were added as sources for one thing the chip does, most of them found by scanning the collection: two or three waveforms selected at once, a plain sawtooth held alone, a silent voice switched between the filter and the direct path. On these a single voice is read off the recording, which a distance over the whole mix cannot do.</li>
+      <li>6 also exist as lossless recordings. Scored against both on 2026-12-30, the MP3 coding adds 0.1 to 0.3 dB to a distance and moves a ratio by 0.005 at most.</li>
+    </ul>
+    <p>
+      The analog parameters were fitted on the first 30 seconds of the files of the first
+      three groups, so none of those is a held-out test. The ten tunes in the table were
+      picked to test the player, not to fit the chip. Later chip changes were scored on them too, and six of the ten took part in a
+      later decision.
+    </p>
+    <p>
+      The six with lossless recordings were scored without having been in a fit. On the
+      8580 five of them came out at 0.43 to 0.76. The sixth, Switchblade, scored 1.53,
+      and taking it apart found two faults the same day: the player had zeros where a
+      C64 has its processor port, which the tune reads as data, and the chip model let a
+      voice with no waveform selected fall silent within a millisecond, where the real
+      chips keep the level. With both changed it scores 0.98, and the other five 0.42 to
+      0.76.
+    </p>
+    <p>
+      Every change to the chip model is scored before and after on the same tunes. The
+      measurements are kept with their numbers and dates, 44 entries so far, in
+      <code>agent_docs/findings-measurements.md</code>.
     </p>
 
     <h3>Coverage</h3>
@@ -312,12 +336,14 @@
       1,026 files were run for 20 seconds each: 408 tunes by five game composers from 1985
       to 1991, and 618 demo-scene files. 1,019 run without the CPU stopping. The other
       seven are BASIC programs. A later run of all 61,157 files in HVSC 85, 12 seconds
-      each, left 589 BASIC programs and 12 other files that do not play.
+      each, left 589 BASIC programs and 12 other files that do not play. The player change
+      of 2026-12-30 was checked by comparing the register writes of every file before and
+      after, 20 seconds each: 129 of the 61,157 changed.
     </p>
     <p>
       These runs test the player, not the sound: a file passes when its code runs without
-      an error and writes to the chip. Sound is measured only on the tunes of the
-      manifest. The table shows ten of them.
+      an error and writes to the chip. Sound is measured only on the 71 files above. The
+      table shows ten of them.
     </p>
 
     <h3>Known gaps</h3>
@@ -477,6 +503,6 @@ node scripts/serve.mjs                      # http://127.0.0.1:8000/</code></pre
   </div>
 </footer>
 
-<script src="player.js?v=20261229i" type="module"></script>
+<script src="player.js?v=20261230b" type="module"></script>
 </body>
 </html>

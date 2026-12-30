@@ -609,3 +609,33 @@ fn a_song_has_the_notes_of_every_sid_and_one_list_of_instruments() {
         }
     }
 }
+
+/// A PSID at `at` whose play routine writes what it reads at $00 and $01 to the first
+/// voice's pulse width.
+fn port_reader(at: u16) -> Vec<u8> {
+    let mut b = vec![0u8; 0x7C];
+    b[0..4].copy_from_slice(b"PSID");
+    b[4..6].copy_from_slice(&2u16.to_be_bytes());
+    b[6..8].copy_from_slice(&0x7Cu16.to_be_bytes());
+    b[8..10].copy_from_slice(&at.to_be_bytes()); // load
+    b[10..12].copy_from_slice(&at.to_be_bytes()); // init
+    b[12..14].copy_from_slice(&(at + 1).to_be_bytes()); // play
+    b[14..16].copy_from_slice(&1u16.to_be_bytes());
+    b[16..18].copy_from_slice(&1u16.to_be_bytes());
+    // init: RTS. play: LDA $00; STA $D402; LDA $01; STA $D403; RTS
+    b.extend_from_slice(&[0x60, 0xA5, 0x00, 0x8D, 0x02, 0xD4, 0xA5, 0x01, 0x8D, 0x03, 0xD4, 0x60]);
+    b
+}
+
+#[test]
+fn the_processor_port_reads_as_a_c64_has_it_at_init() {
+    // A tune can read $00 and $01 without meaning to: Switchblade's second voice has no
+    // pulse-width table and takes its widths from $0000 on. With zeros there its bass
+    // drum was a pulse too thin to hear.
+    for (at, bank) in [(0x1000u16, 0x37u8), (0xC000, 0x36)] {
+        let mut p = PsidPlayer::load(&port_reader(at), 0).unwrap();
+        let w = p.play_frame().unwrap();
+        let play: Vec<_> = w.iter().filter(|w| w.addr == 0x02 || w.addr == 0x03).map(|w| (w.addr, w.val)).collect();
+        assert_eq!(play, [(0x02, 0x2F), (0x03, bank)], "a tune at {at:#06X}");
+    }
+}

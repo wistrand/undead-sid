@@ -52,10 +52,13 @@ const INIT_CAP: u64 = 60_000_000;
 /// HVSC 85 run with 2 (2026-12-19).
 const CIA_TO_CPU: u64 = 2;
 
+/// The 6510's data direction register at `$00`, as the KERNAL leaves it.
+pub(crate) const PORT_DIRECTION: u8 = 0x2F;
+
 /// The bank register a PSID's init or play routine is entered with, by its address, as
 /// HVSC's SID file format document gives it: `$37` below `$A000`, `$36` to `$CFFF`,
 /// `$34` in the I/O area and `$35` above it.
-fn psid_bank(address: u16) -> u8 {
+pub(crate) fn psid_bank(address: u16) -> u8 {
     match address {
         0x0000..=0x9FFF => 0x37,
         0xA000..=0xCFFF => 0x36,
@@ -347,7 +350,7 @@ impl RsidBus {
         // The machine as a tune finds it after the KERNAL has booted: the processor
         // port's data direction, the RAM vectors, and CIA 1 timer A running the 60 Hz
         // system interrupt.
-        bus.ram[0x00] = 0x2F;
+        bus.ram[0x00] = PORT_DIRECTION;
         for (addr, target) in [(0x0314u16, 0xEA31u16), (0x0316, 0xFE66), (0x0318, 0xFE47)] {
             bus.ram[addr as usize] = target as u8;
             bus.ram[addr as usize + 1] = (target >> 8) as u8;
