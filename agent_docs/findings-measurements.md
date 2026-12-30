@@ -2386,8 +2386,131 @@ our own machine running the tune's code.
 - `core_probe golden`: 24 of the 80 lines change, the twelve seeded chip cases and the
   twelve runner cases, whose random writes leave voices with no waveform. The 56
   fixture lines are the same text.
-- Open: the time a real chip keeps the level, and whether the two chips differ. A tune
-  that leaves a voice with no waveform for a second or more under an open envelope
-  would give it; none is known yet.
+- Open: the time a real chip keeps the level, and whether the two chips differ. Thirteen
+  more tunes put it at a second or longer on both (the section "No waveform under an
+  open envelope: thirteen more tunes").
 - The six tunes of the FLAC set are no longer all unfitted: Switchblade decided this
   change.
+
+## No waveform under an open envelope: thirteen more tunes (2026-12-30)
+
+Is Switchblade alone? No. Stick v3, 30 s, FLAC references and FLAC cross (so no ratio
+here stands beside one taken against MP3). The chip "before" is the one of commit
+`727b4f0`, where the level fell in about 1 ms; "after" keeps it.
+
+### The scan
+
+`nowave_scan` (an example of `sid-player`) follows each voice's envelope and counts
+the times a voice goes from a waveform to none with the envelope at 16 or more, and what
+stood at the DAC then. All of HVSC 85, the first 30 s of each file:
+
+| Files                                | Count  |
+|--------------------------------------|--------|
+| played                               | 60,557 |
+| at least one such entry              | 34,301 |
+| step 0.5 or more                     | 17,519 |
+| step 1 or more                       | 7,726  |
+| step 2 or more (Switchblade has 2.4) | 962    |
+
+The step is the root of the mean square, over the seconds played, of what stood at the
+DAC at each entry (waveform times envelope, each 0 to 1).
+
+The top of the list is sample players that switch a waveform on and off thousands of
+times a second: stretches far under 1 ms, not this case. Left out by taking 50 to 5,000
+entries in the 30 s.
+
+- Candidates: PAL, 50 to 5,000 entries and a step of 0.8 or more, or a stretch of 300 ms
+  or longer that began with 0.4 or more at the DAC: 10,623 files, 1,146 of them released
+  2009 to 2022, the years the mirror has as FLAC.
+- Those 1,146 rendered with the chip before and after, one against the other in the
+  harness's distance: 948 differ by 1 dB or more, 177 by 2 dB or more, 14 by 4 dB or
+  more. The change is not a corner: it moves most tunes written with the trackers of
+  those years.
+
+### Thirteen against their recordings
+
+Sixteen were picked from the top of that list and from the long stretches; the mirror had
+thirteen where looked for. They are in `scripts/soasc-flac-manifest.tsv` (category
+`no-waveform`). Distance in dB and the envelope correlation r, before -> after:
+
+| Tune                                         | By               | Release | For  | Entries | Longest ms | 8580 dB        | 8580 r         | 6581 dB        | 6581 r         |
+|----------------------------------------------|------------------|---------|------|---------|------------|----------------|----------------|----------------|----------------|
+| Noisy Pillars 2015                           | Bayliss Richard  | 63      | 8580 | 533     | 21         | 8.239 -> 2.452 | 0.320 -> 0.711 | 2.862 -> 2.711 | 0.297 -> 0.711 |
+| TND Intro 2020                               | Bayliss Richard  | 73      | 8580 | 372     | 20         | 2.205 -> 2.032 | 0.746 -> 0.758 | 6.810 -> 6.609 | 0.551 -> 0.616 |
+| Funny Song                                   | Surgeon          | 52      | 8580 | 266     | 20         | 6.142 -> 4.925 | 0.816 -> 0.930 | 5.347 -> 6.361 | 0.608 -> 0.977 |
+| You Dont Get to Rush This                    | Jammer           | 74      | 8580 | 137     | 2514       | 4.716 -> 3.753 | 0.833 -> 0.880 | 5.180 -> 4.541 | 0.813 -> 0.826 |
+| Dramatic Pixels                              | Viznut           | 53      | 6581 | 541     | 140        | 4.437 -> 3.711 | 0.686 -> 0.875 | 3.914 -> 3.821 | 0.657 -> 0.829 |
+| Medieval Party                               | M-R              | 63      | 6581 | 260     | 1736       | 3.596 -> 3.442 | 0.860 -> 0.889 | 3.804 -> 3.758 | 0.799 -> 0.826 |
+| Garrys Glittering Saliva                     | Jammer           | 74      | 8580 | 416     | 1252       | 4.070 -> 4.029 | 0.769 -> 0.775 | 4.638 -> 4.391 | 0.760 -> 0.782 |
+| Up the Ante Guys                             | Jammer           | 71      | 8580 | 137     | 1576       | 3.775 -> 3.770 | 0.496 -> 0.500 | 3.647 -> 3.717 | 0.785 -> 0.778 |
+| Follow That Storm                            | Bayliss Richard  | 72      | 8580 | 227     | 7681       | 5.614 -> 5.607 | 0.559 -> 0.563 | 9.331 -> 9.322 | 0.555 -> 0.550 |
+| Liberty Lemmings                             | Tel Jeroen       | 56      | 6581 | 460     | 40         | 3.609 -> 3.251 | 0.578 -> 0.706 | 3.753 -> 3.352 | 0.547 -> 0.732 |
+| Delta Run                                    | Bayliss Richard  | 67      | 8580 | 638     | 21         | 4.488 -> 2.557 | 0.323 -> 0.704 | 6.474 -> 3.313 | 0.323 -> 0.516 |
+| Inspector Ironbeard and the Snowblind Case   | Linus            | 75      | 8580 | 1449    | 30         | 5.609 -> 1.550 | 0.793 -> 0.928 | 5.524 -> 2.288 | 0.757 -> 0.852 |
+| DOG                                          | Mermaid          | 66      | 6581 | 229     | 878        | 3.336 -> 3.269 | 0.918 -> 0.926 | 5.887 -> 5.980 | 0.671 -> 0.677 |
+
+- 23 of the 26 distances fall. With the level falling, Noisy Pillars 2015 and Delta Run
+  got the verdict MISMATCH on both models (r under the 0.45 threshold, a lag of 8 to
+  13 s on three of the four); with it kept they match, so their "before" distances are
+  of a wrong alignment.
+- Funny Song's distances are not comparable: the tune repeats, and the lag found changes
+  with the chip (8580: +1.17 s before, +0.70 s after; 6581: -1.49 s and -3.88 s). Its
+  envelope correlation is the reading: 0.82 to 0.93 and 0.61 to 0.98.
+- The two others that rise, on the 6581 model: Up the Ante Guys by 0.07 dB and DOG by
+  0.09 dB, at the same lag.
+
+### The fall time, swept
+
+A probe in a copy of the source (not in the repository): the level falls by one part in
+2^n each cycle, n from 12 to 22. Time to 1/e in the header.
+
+8580 model, dB:
+
+| Tune                                         | before | 4 ms  | 17 ms | 67 ms | 266 ms | 1.06 s | 4.3 s | kept  |
+|----------------------------------------------|--------|-------|-------|-------|--------|--------|-------|-------|
+| Noisy Pillars 2015                           | 8.239 | 7.702 | 2.543 | 2.461 | 2.446 | 2.453 | 2.452 | 2.452 |
+| TND Intro 2020                               | 2.205 | 2.205 | 2.224 | 2.071 | 2.039 | 2.033 | 2.032 | 2.032 |
+| Funny Song                                   | 6.142 | 5.987 | 5.901 | 5.835 | 5.820 | 4.926 | 4.925 | 4.925 |
+| You Dont Get to Rush This                    | 4.716 | 4.649 | 4.568 | 4.333 | 3.994 | 3.664 | 3.719 | 3.753 |
+| Dramatic Pixels                              | 4.437 | 3.839 | 4.412 | 4.245 | 3.687 | 3.702 | 3.709 | 3.711 |
+| Medieval Party                               | 3.596 | 3.556 | 3.522 | 3.484 | 3.423 | 3.427 | 3.438 | 3.442 |
+| Garrys Glittering Saliva                     | 4.070 | 4.048 | 4.049 | 4.051 | 4.062 | 4.063 | 4.037 | 4.029 |
+| Up the Ante Guys                             | 3.775 | 3.785 | 3.794 | 3.776 | 3.768 | 3.770 | 3.772 | 3.770 |
+| Follow That Storm                            | 5.614 | 5.622 | 5.611 | 5.608 | 5.610 | 5.610 | 5.610 | 5.607 |
+| Liberty Lemmings                             | 3.609 | 3.505 | 3.393 | 3.252 | 3.238 | 3.249 | 3.250 | 3.251 |
+| Delta Run                                    | 4.488 | 5.892 | 2.867 | 2.686 | 2.573 | 2.559 | 2.557 | 2.557 |
+| Inspector Ironbeard and the Snowblind Case   | 5.609 | 4.896 | 3.854 | 2.476 | 1.679 | 1.558 | 1.553 | 1.550 |
+| DOG                                          | 3.336 | 3.288 | 3.282 | 3.277 | 3.244 | 3.249 | 3.264 | 3.269 |
+| Switchblade                                  | 3.174 | 2.942 | 2.706 | 2.371 | 2.222 | 2.211 | 2.207 | 2.208 |
+
+6581 model, dB:
+
+| Tune                                         | before | 4 ms  | 17 ms | 67 ms | 266 ms | 1.06 s | 4.3 s | kept  |
+|----------------------------------------------|--------|-------|-------|-------|--------|--------|-------|-------|
+| Noisy Pillars 2015                           | 2.862 | 2.883 | 2.765 | 2.715 | 2.709 | 2.706 | 2.709 | 2.711 |
+| TND Intro 2020                               | 6.810 | 6.745 | 6.711 | 6.632 | 6.613 | 6.610 | 6.609 | 6.609 |
+| Funny Song                                   | 5.347 | 6.604 | 6.574 | 6.423 | 6.380 | 6.365 | 6.362 | 6.361 |
+| You Dont Get to Rush This                    | 5.180 | 5.043 | 5.010 | 4.950 | 4.668 | 4.582 | 4.491 | 4.541 |
+| Dramatic Pixels                              | 3.914 | 3.894 | 3.850 | 4.347 | 3.810 | 3.816 | 3.820 | 3.821 |
+| Medieval Party                               | 3.804 | 3.810 | 3.810 | 3.804 | 3.763 | 3.757 | 3.761 | 3.758 |
+| Garrys Glittering Saliva                     | 4.638 | 4.624 | 4.594 | 4.518 | 4.445 | 4.414 | 4.399 | 4.391 |
+| Up the Ante Guys                             | 3.647 | 3.654 | 3.660 | 3.673 | 3.696 | 3.715 | 3.716 | 3.717 |
+| Follow That Storm                            | 9.331 | 9.322 | 9.324 | 9.322 | 9.321 | 9.321 | 9.321 | 9.322 |
+| Liberty Lemmings                             | 3.753 | 3.689 | 3.608 | 3.416 | 3.361 | 3.350 | 3.349 | 3.352 |
+| Delta Run                                    | 6.474 | 6.377 | 5.037 | 3.406 | 3.331 | 3.314 | 3.313 | 3.313 |
+| Inspector Ironbeard and the Snowblind Case   | 5.524 | 4.834 | 3.923 | 2.836 | 2.360 | 2.311 | 2.298 | 2.288 |
+| DOG                                          | 5.887 | 5.878 | 5.888 | 5.908 | 5.930 | 5.950 | 5.976 | 5.980 |
+| Switchblade                                  | 3.247 | 3.025 | 2.785 | 2.505 | 2.434 | 2.441 | 2.440 | 2.441 |
+
+- Both chips keep the level for a second or longer: Inspector Ironbeard still falls from
+  266 ms to 1.06 s on both models (1.679 to 1.558, 2.360 to 2.311), and so do Garrys
+  Glittering Saliva and You Dont Get to Rush This on the 6581.
+- No upper bound. One tune with stretches of up to 2.5 s, You Dont Get to Rush This, is
+  lowest at 1.06 s on the 8580 (by 0.09 dB under "kept") and at 4.3 s on the 6581 (by
+  0.05): a hint of a time of seconds, too small to act on. Up the Ante Guys and DOG on
+  the 6581 are lowest with the shortest time, by 0.07 and 0.09 dB.
+- A jump in one row (Funny Song, Dramatic Pixels at 17 and 67 ms, Delta Run at 4 ms) is
+  a change of lag, not of sound.
+- So the endless hold stays, PROVISIONAL. What would bound it: the waveform read off a
+  FLAC at the end of a stretch of several seconds (Follow That Storm has one of 7.7 s,
+  and its score does not move at all: the voice may not be heard there).

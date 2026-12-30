@@ -1,6 +1,14 @@
-# The SOASC FLAC set: tunes of the base run that the mirror holds as FLAC as well as MP3.
-# For measuring what the MP3 coding adds to the harness's distances
+# The SOASC FLAC set: tunes the mirror holds as FLAC as well as MP3
 # (agent_docs/architecture-validation.md "The FLAC set"). Read by scripts/fetch-soasc.sh --flac.
+#
+# Two groups:
+# - release 049, six tunes of the base run: for measuring what the MP3 coding adds to the
+#   harness's distances.
+# - releases 052 to 075, thirteen tunes (category no-waveform): found 2026-12-30 with the
+#   nowave_scan example, tunes that leave a voice with no waveform selected while its
+#   envelope is up (agent_docs/findings-measurements.md, "No waveform under an open
+#   envelope: thirteen more tunes"). Of these only the .sid file and the FLAC and MP3 of
+#   CSG8580R5 and MOS6581R4 were checked against the mirror, by fetching them.
 #
 # Checked against the mirror 2026-12-30: each row's .sid file, its FLAC for the chips in
 # the last column, and its MP3 for those chips and for MOS6581R3, MOS6581R4 and
@@ -10,7 +18,8 @@
 # The columns are those of soasc-manifest.tsv, and one more:
 # flac_chips: the chips this tune has a FLAC for, comma-separated.
 # categories: read from the first 60 s of the tune's own writes (the HVSC copy of the
-#   file, which can differ from the one the recording was made from).
+#   file, which can differ from the one the recording was made from). The second group
+#   has the one word no-waveform: its waveforms were not listed.
 # No field may be empty: the script's read takes a run of tabs as one.
 #
 # release	sid_path	subsong	rec_stem	categories	status	notes	flac_chips
@@ -20,3 +29,16 @@
 049	MUSICIANS/D/DRAX/Worktunes/Anthology.sid	1	=	triangle,saw,pulse,noise,filter,volume	ok	written for the 6581; $18 written about 147 times a second	CSG8580R5
 049	MUSICIANS/N/Nebula/OS_2.sid	1	=	saw,pulse,pulse+triangle,noise,filter,volume	ok	written for the 8580; $18 written about 149 times a second	CSG8580R5
 049	MUSICIANS/T/The_Blue_Ninja/Final_Day_Music_2.sid	1	=	triangle,saw,pulse,noise	ok	written for the 8580; the filter hardly used	CSG8580R5
+063	MUSICIANS/B/Bayliss_Richard/Noisy_Pillars_2015.sid	1	=	no-waveform	ok	written for the 8580; nowave_scan, 30 s: 533 entries, longest stretch 21 ms; 8580 model 8.239 dB with the level falling, 2.452 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+073	MUSICIANS/B/Bayliss_Richard/TND_Intro_2020.sid	1	=	no-waveform	ok	written for the 8580; nowave_scan, 30 s: 372 entries, longest stretch 20 ms; 8580 model 2.205 dB with the level falling, 2.032 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+052	MUSICIANS/S/Surgeon/Funny_Song.sid	1	=	no-waveform	ok	written for the 8580; nowave_scan, 30 s: 266 entries, longest stretch 20 ms; 8580 model 6.142 dB with the level falling, 4.925 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+074	MUSICIANS/J/Jammer/You_Dont_Get_to_Rush_This.sid	1	=	no-waveform	ok	written for the 8580; nowave_scan, 30 s: 137 entries, longest stretch 2514 ms; 8580 model 4.716 dB with the level falling, 3.753 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+053	MUSICIANS/V/Viznut/Dramatic_Pixels.sid	1	=	no-waveform	ok	written for the 6581; nowave_scan, 30 s: 541 entries, longest stretch 140 ms; 8580 model 4.437 dB with the level falling, 3.711 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+063	DEMOS/M-R/Medieval_Party.sid	1	=	no-waveform	ok	written for the 6581; nowave_scan, 30 s: 260 entries, longest stretch 1736 ms; 8580 model 3.596 dB with the level falling, 3.442 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+074	MUSICIANS/J/Jammer/Garrys_Glittering_Saliva.sid	1	=	no-waveform	ok	written for the 8580; nowave_scan, 30 s: 416 entries, longest stretch 1252 ms; 8580 model 4.070 dB with the level falling, 4.029 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+071	MUSICIANS/J/Jammer/Up_the_Ante_Guys.sid	1	=	no-waveform	ok	written for the 8580; nowave_scan, 30 s: 137 entries, longest stretch 1576 ms; 8580 model 3.775 dB with the level falling, 3.770 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+072	MUSICIANS/B/Bayliss_Richard/Follow_That_Storm.sid	1	=	no-waveform	ok	written for the 8580; nowave_scan, 30 s: 227 entries, longest stretch 7681 ms; 8580 model 5.614 dB with the level falling, 5.607 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+056	MUSICIANS/T/Tel_Jeroen/Liberty_Lemmings.sid	1	=	no-waveform	ok	written for the 6581; nowave_scan, 30 s: 460 entries, longest stretch 40 ms; 8580 model 3.609 dB with the level falling, 3.251 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+067	MUSICIANS/B/Bayliss_Richard/Delta_Run.sid	1	=	no-waveform	ok	written for the 8580; nowave_scan, 30 s: 638 entries, longest stretch 21 ms; 8580 model 4.488 dB with the level falling, 2.557 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+075	MUSICIANS/L/Linus/Inspector_Ironbeard_and_the_Snowblind_Case.sid	1	=	no-waveform	ok	written for the 8580; nowave_scan, 30 s: 1449 entries, longest stretch 30 ms; 8580 model 5.609 dB with the level falling, 1.550 with it kept (2026-12-30)	CSG8580R5,MOS6581R4
+066	MUSICIANS/M/Mermaid/DOG.sid	1	=	no-waveform	ok	written for the 6581; nowave_scan, 30 s: 229 entries, longest stretch 878 ms; 8580 model 3.336 dB with the level falling, 3.269 with it kept (2026-12-30)	CSG8580R5,MOS6581R4

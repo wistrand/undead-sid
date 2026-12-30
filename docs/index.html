@@ -20,7 +20,7 @@
 <meta property="og:image:height" content="935">
 <meta property="og:image:alt" content="The player with a tune loaded: oscilloscope, piano roll of the three voices, and the filter state">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="style.css?v=20261230b">
+<link rel="stylesheet" href="style.css?v=20261230c">
 </head>
 <body>
 
@@ -300,8 +300,7 @@
 
     <h3>Fitted and checked</h3>
     <p>
-      Sound is measured on 71 files, each against recordings of three chips, some of
-      four. They are listed in <code>scripts/soasc-manifest.tsv</code> and
+      Sound is measured on 84 files, each against recordings of two to four chips. They are listed in <code>scripts/soasc-manifest.tsv</code> and
       <code>scripts/soasc-flac-manifest.tsv</code>, with the reason each was added:
     </p>
     <ul>
@@ -309,6 +308,7 @@
       <li>16 are spot checks taken from the coverage runs below: originals of converted files, tunes that need undocumented opcodes, sample players, demo-scene files.</li>
       <li>18 were added as sources for one thing the chip does, most of them found by scanning the collection: two or three waveforms selected at once, a plain sawtooth held alone, a silent voice switched between the filter and the direct path. On these a single voice is read off the recording, which a distance over the whole mix cannot do.</li>
       <li>6 also exist as lossless recordings. Scored against both on 2026-12-30, the MP3 coding adds 0.1 to 0.3 dB to a distance and moves a ratio by 0.005 at most.</li>
+      <li>13 were found on 2026-12-30 by scanning the collection for one fault (below), and are scored against lossless recordings.</li>
     </ul>
     <p>
       The analog parameters were fitted on the first 30 seconds of the files of the first
@@ -326,8 +326,15 @@
       0.76.
     </p>
     <p>
+      Is that one tune? A scan of all 61,157 files for voices left like that found 7,726
+      that do it often. Thirteen of them, picked from the top of the list, were scored
+      against lossless recordings with the chip before and after the change: 23 of the
+      26 distances fell, the largest from 5.61 to 1.55 dB. Two tunes that had not lined
+      up with their recordings at all now do.
+    </p>
+    <p>
       Every change to the chip model is scored before and after on the same tunes. The
-      measurements are kept with their numbers and dates, 44 entries so far, in
+      measurements are kept with their numbers and dates, 45 entries so far, in
       <code>agent_docs/findings-measurements.md</code>.
     </p>
 
@@ -342,7 +349,7 @@
     </p>
     <p>
       These runs test the player, not the sound: a file passes when its code runs without
-      an error and writes to the chip. Sound is measured only on the 71 files above. The
+      an error and writes to the chip. Sound is measured only on the 84 files above. The
       table shows ten of them.
     </p>
 
@@ -503,6 +510,6 @@ node scripts/serve.mjs                      # http://127.0.0.1:8000/</code></pre
   </div>
 </footer>
 
-<script src="player.js?v=20261230b" type="module"></script>
+<script src="player.js?v=20261230c" type="module"></script>
 </body>
 </html>

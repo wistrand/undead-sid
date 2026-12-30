@@ -187,11 +187,12 @@ With no waveform bit set the converter's input is left with what it last had. On
 that drains away in time. In the model the voice stays at the level it had: a level, not
 a sound, and it still follows the envelope.
 
-- Why: published that it floats and drains. Measured on one tune that leaves its voices
-  like this for a frame at a time with the envelope up: the recordings of both chips fit
-  a level kept for 80 ms or longer, and not one that falls within a few milliseconds.
-- Model: provisional. The level is kept without end; how long a chip keeps it is not
-  measured.
+- Why: published that it floats and drains. Measured on fourteen tunes that leave their
+  voices like this with the envelope up, most for a frame at a time: the recordings of
+  both chips fit a level kept for a second or longer, and not one that falls within
+  milliseconds. Many tunes do it between notes, so it is heard.
+- Model: provisional. The level is kept without end; how long a chip keeps it past a
+  second is not measured.
 
 **Example `no-waveform`** (either chip)
 

@@ -75,8 +75,12 @@ change. The site says so ("Fitted and checked" in
 
 ### The FLAC set
 
-`scripts/soasc-flac-manifest.tsv`: six tunes of the base run that the mirror holds as FLAC
-as well as MP3 (2026-12-30), three of them for four chips and three for the 8580 alone.
+`scripts/soasc-flac-manifest.tsv`, two groups (2026-12-30). Six tunes of the base run
+that the mirror holds as FLAC as well as MP3, three of them for four chips and three for
+the 8580 alone: for measuring what the coding adds. And thirteen tunes of releases 052 to
+075 (category `no-waveform`), found with the `nowave_scan` example: tunes that leave a
+voice with no waveform selected while its envelope is up, fetched for CSG8580R5 and
+MOS6581R4.
 `scripts/fetch-soasc.sh --flac` fetches them into `.soasc/FLAC/`, with the MP3 of each.
 None of the site's ten tunes has a FLAC, so the stick stays on MP3.
 
@@ -97,6 +101,13 @@ None of the site's ten tunes has a FLAC, so the stick stays on MP3.
 - The six were in no fit when first scored. Switchblade then decided a chip change the
   same day (the level a voice keeps with no waveform), so five are left that no fit or
   decision has used. Keep those out of the fits if they are to stay that.
+- The thirteen were picked because that chip change moves them, and scored with the
+  chip before and after it. They are a test of that one rule, not a held-out set.
+- A tune that repeats can align at another lag after a chip change (Funny Song did), and
+  then its two distances are not comparable: read the `align:` line before comparing.
+- A release after 049 holds only the files new or changed in that HVSC update. To find a
+  tune's release, ask the mirror for `<release>/SID/<path>` in the releases dated from
+  its year on (the dates are in HVSC's `DOCUMENTS/Update<n>.hvs`).
 
 ## The metric: a four-detector battery
 

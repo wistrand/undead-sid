@@ -385,8 +385,10 @@ impl Oscillator {
             // closed gate). Switchblade leaves its voices here for a frame at a time
             // with the envelope up, and both chips' recordings fit a level kept for
             // 80 ms or longer; the fall was a thump seven times a second that no
-            // recording has (findings-measurements.md, "Switchblade"). A hold with an
-            // end needs a counter for each voice, which is new state in the snapshot.
+            // recording has (findings-measurements.md, "Switchblade"). Thirteen more
+            // tunes found by scanning for this put it at a second or longer on both
+            // chips, with no upper bound ("No waveform under an open envelope"). A hold
+            // with an end needs a counter for each voice, new state in the snapshot.
             0 => self.wave_out,
             1 => self.triangle_from(ring_acc),
             2 => self.saw(),
