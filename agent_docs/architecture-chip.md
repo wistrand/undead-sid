@@ -44,7 +44,12 @@ bit-identical to an uninterrupted run once the resampler history has refilled
 
 The same source is built natively and to wasm32 (`scripts/build-sid-wasm.sh`). The chip is
 deterministic, so native and wasm renders of one trace must be bit-identical: assert
-equality, no tolerance bands. That is why the runtime path uses no host libm. The `ev_*`
+equality, no tolerance bands. `./scripts/verify-wasm.sh` checks it: twenty cases (seeded
+random writes at three sample rates with snapshots hashed and one restored, and the
+fixtures, both models) played natively by `core_probe parity` and through the `ev_*`
+ABI from Node by `scripts/wasm-parity.mjs`, the hashes compared. Always run it after a
+change to the chip, the runner or the resampler; it is not part of `cargo test`, which
+has no wasm runtime. The two sides hold the same loop: change them together. That is why the runtime path uses no host libm. The `ev_*`
 ABI and the snapshot format are contracts (see [CLAUDE.md](../CLAUDE.md) "Invariants").
 
 For displays and for muting a voice, none of it on the chip, in the snapshot or in the

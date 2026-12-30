@@ -2,7 +2,14 @@
 //! optimization of [Sid::clock] or the resampler: hashes to compare before and after,
 //! and what a chip cycle costs.
 //!
-//! Usage: core_probe golden | core_probe bench [cycles]
+//! Usage: core_probe golden | core_probe bench [cycles] | core_probe parity [writes]
+//!
+//! `parity` is one half of the check that a native build and the wasm32 build give the
+//! same samples (scripts/verify-wasm.sh, which runs the other half, scripts/wasm-parity.mjs,
+//! and compares). It prints a hash for each case, made only with what the `ev_*` ABI
+//! can do: a runner at the PAL clock, queued writes, blocks of samples, snapshots hashed
+//! on the way and one restored in the middle. `parity writes` prints the cases
+//! themselves, which is what the wasm side reads, so the two sides share one input.
 //!
 //! `golden` prints a line of hashes for each case: every cycle of the bare chip under
 //! seeded random writes (output, OSC3, ENV3, envelopes, rate counters, voice and filter
@@ -155,6 +162,69 @@ fn golden() {
     }
 }
 
+/// The cases of the parity check: label, model as `ev_reset` takes it, sample rate,
+/// blocks of [PARITY_BLOCK] samples, whether a snapshot is restored on the way, writes.
+fn parity_cases() -> Vec<(String, u32, u32, usize, bool, Vec<(u64, u8, u8)>)> {
+    let mut cases = Vec::new();
+    for (name, arg) in [("6581", 1u32), ("8580", 2)] {
+        for rate in [44_100u32, 48_000, 96_000] {
+            let writes = stress(0x5EED_1E55 ^ rate ^ arg, 2_000_000);
+            cases.push((format!("stress {name} {rate}"), arg, rate, 2 * rate as usize / PARITY_BLOCK, true, writes));
+        }
+    }
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures");
+    let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    names.sort();
+    for path in names {
+        let writes = trace::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let total = trace::trace_cycles(&writes, 25);
+        let writes: Vec<(u64, u8, u8)> = writes.iter().map(|w| (w.cycle, w.addr, w.val)).collect();
+        for (name, arg) in [("6581", 1u32), ("8580", 2)] {
+            let blocks = (total * 48_000 / PAL_CLOCK_HZ as u64) as usize / PARITY_BLOCK + 1;
+            cases.push((format!("fixture {} {name}", path.file_name().unwrap().to_string_lossy()), arg, 48_000, blocks, false, writes.clone()));
+        }
+    }
+    cases
+}
+
+const PARITY_BLOCK: usize = 173;
+
+/// See the module text. scripts/wasm-parity.mjs does the same through the wasm build:
+/// change the two together.
+fn parity(print_writes: bool) {
+    for (label, arg, rate, blocks, restore, writes) in parity_cases() {
+        if print_writes {
+            println!("case {arg} {rate} {blocks} {} {label}", restore as u8);
+            for (c, a, v) in &writes {
+                println!("{c} {a} {v}");
+            }
+            continue;
+        }
+        let model = if arg == 1 { ChipModel::Mos6581 } else { ChipModel::Mos8580 };
+        let mut runner = SidRunner::new(model, rate);
+        for &(c, a, v) in &writes { runner.enqueue(c, a, v); }
+        let mut h = 0xCBF2_9CE4_8422_2325u64;
+        let mut block = [0f32; PARITY_BLOCK];
+        let mut blob = Vec::new();
+        for n in 0..blocks {
+            runner.process(&mut block);
+            for s in &block { fnv(&mut h, &s.to_bits().to_le_bytes()); }
+            if n % 50 == 7 {
+                blob = runner.snapshot();
+                fnv(&mut h, &blob);
+            }
+            if restore && n == 400 {
+                // The last snapshot again, then the writes from its cycle on (bytes 1 to 8
+                // of the snapshot, which is where the other side reads it too).
+                runner.restore(&blob).unwrap();
+                let at = u64::from_le_bytes(blob[1..9].try_into().unwrap());
+                for &(c, a, v) in writes.iter().filter(|w| w.0 >= at) { runner.enqueue(c, a, v); }
+            }
+        }
+        println!("{label}: {h:016x}");
+    }
+}
+
 fn set(sid: &mut Sid, writes: &[(u8, u8)]) {
     for &(a, v) in writes { sid.write(a, v); }
 }
@@ -204,6 +274,7 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("golden") => golden(),
         Some("bench") => bench(),
-        _ => eprintln!("usage: core_probe golden|bench"),
+        Some("parity") => parity(std::env::args().nth(2).as_deref() == Some("writes")),
+        _ => eprintln!("usage: core_probe golden | bench [cycles] | parity [writes]"),
     }
 }

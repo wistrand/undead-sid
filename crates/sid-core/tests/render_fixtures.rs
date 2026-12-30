@@ -43,7 +43,7 @@ fn assert_finite(s: &[f32]) {
 #[test]
 fn renders_are_deterministic_bit_exact() {
     // The chip is deterministic by design law: same trace, bit-identical samples
-    // (phase 1 extends this equality across the native/wasm split).
+    // (scripts/verify-wasm.sh holds the same equality across the native/wasm split).
     let writes = load("scale");
     let a = render(&writes, 40);
     let b = render(&writes, 40);
