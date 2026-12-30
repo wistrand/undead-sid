@@ -112,13 +112,24 @@ few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
   6581's volume steps and voice zero; done, "The joint fit" in
   [findings-measurements.md](findings-measurements.md)):
   what voices held at the top of the DAC add on a 6581 (recordings of one setup give
-  1.07 to 1.76 of the idle level, the model 2.4); Delta Run, which loses its alignment
-  on the 6581 and rises by 0.7 dB on the 8580 while its drum's waveform comes closer;
+  1.07 to 1.76 of the idle level, the model 2.4); Delta Run, worse by 0.5 dB on the
+  6581 and 0.7 on the 8580 (explained and gone: the filter's sign, the next item);
   Bionic Commando's rise on the 8580 (suspect: the sign of the band-pass and high-pass
   taps against the direct path); what besides the ring is the wrong way up in Up the
   Ante Guys and Bionic Commando; the 8580's voice zero; the level kept when a
   ring-modulated triangle is switched off (PROVISIONAL, two tunes); why the later
   releases' 8580 recordings play idle sample tunes twelve times as loud as the model.
+- The filter's tap signs (2026-12-30, done): low-pass and high-pass inverted against
+  the unfiltered voices, band-pass not, the routed voices' DC share turned with them
+  and given to the 8580 too. Mean distance of 35 tunes 3.87 to 3.75 dB (6581) and 3.08
+  to 2.79 (8580); 37 fall, 6 rise by 0.07 or less. It takes back Delta Run's rise from
+  the joint fit. "The filter's sign" in
+  [findings-measurements.md](findings-measurements.md). Left after it: William Wobbler
+  and Mega Apocalypse still read far under their cross pairs with the waveform held to
+  one line (cause unknown; a sign or a delay between voices is the first thing to
+  look for, the way Dazzler's was found); the size of the routed share on the 8580
+  and the level with one or two voices routed under samples (To Be on Top, Great Giana
+  Sisters); the notch leak's sign with all three taps on.
 - Why RoboCop 3's one-frame noise burst after a test-bit frame is silent on the chip:
   open since the drain that explained it was removed.
 - Multi-SID playback (2026-12-21) sums the chips to one channel at `chip_mix_gain`,

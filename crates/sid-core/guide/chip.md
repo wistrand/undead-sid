@@ -418,6 +418,10 @@ The cutoff register is 11 bits. What frequency a value means is where the chips 
   the 8580's (fitted, the resonance weakly).
 - **Both**: a loud signal is bent a little at the filter's input, which adds overtones
   a clean filter would not (fitted on the 8580, the same value borrowed for the 6581).
+- **Both**: the low-pass and high-pass outputs come out upside down against a voice
+  that goes past the filter; the band-pass does not (measured on recordings of both
+  chips). A filtered voice alone sounds the same either way. It is heard where a
+  filtered voice and an unfiltered one share a note: what would add cancels.
 
 - Why: the filter's layout is published; every number is measured or fitted.
 - Model: in part. Inside what the recordings of these two chips show, not exact, and
@@ -449,10 +453,13 @@ voice sounds: a click, or, changed thousands of times a second, a sound of its o
   tune first sets the volume, on three recordings).
 - **8580**: about a tenth of that and the other way (measured the same way on two).
   The same writes are about 21 dB quieter.
-- **6581 only**: a voice sent through the filter takes its share of that level with
-  it, so switching a voice's filter bit moves the output too (measured on one tune,
-  Beyond Castle Wolfenstein, whose speech is made that way; provisional in its
-  amount).
+- **Both**: a voice sent through the filter takes its share of that level with it, so
+  switching a voice's filter bit moves the output too (measured on the 6581 on one
+  tune, Beyond Castle Wolfenstein, whose speech is made that way; provisional in its
+  amount, and the 8580's taken to be the same share). The low-pass hands the share
+  back upside down: with all three voices through it the steady level is its own size
+  the other way up, so samples through the volume register keep their loudness and
+  come out inverted (measured on two tunes, both chips).
 
 - **6581 only**: the sixteen values are not evenly spaced. Volume 8 passes 0.62 of what
   15 does, where an even scale gives 0.53; the steps shrink toward 15 (measured on 13

@@ -265,17 +265,9 @@ impl Cfg {
         let coarse_lag = b0 as i64 - a0 as i64;
         let mut best: Option<(f64, usize, usize, usize)> = None;
         for k in -self.fine_span..=self.fine_span {
-            let lag = coarse_lag + k * self.fine_step;
-            let (ca, cb) = if lag >= 0 { (0usize, lag as usize) } else { ((-lag) as usize, 0usize) };
-            if ca >= ours.len() || cb >= reference.len() {
+            let Some((ca, cb, clen, d)) = self.distance_at(ours, reference, coarse_lag + k * self.fine_step) else {
                 continue;
-            }
-            let clen = (ours.len() - ca).min(reference.len() - cb);
-            let skip = (self.rate as usize).min(clen / 4);
-            if clen <= skip + 2 * self.win {
-                continue;
-            }
-            let d = self.band_log_distance(&ours[ca + skip..ca + clen], &reference[cb + skip..cb + clen]);
+            };
             if best.map(|(bd, ..)| d < bd).unwrap_or(true) {
                 best = Some((d, ca, cb, clen));
             }
@@ -290,6 +282,29 @@ impl Cfg {
             }
             None => (a0, b0, len, r, f64::NAN),
         }
+    }
+
+    /// The band-log distance at one given lag (samples the reference starts after the
+    /// model; negative the other way), over the overlap less the settle window: what
+    /// [Cfg::align_fine] scores at each of its candidates. Returns (a0, b0, len,
+    /// distance), or None when too little overlaps.
+    ///
+    /// For comparing two builds of the model on one stretch of the recording. The lag
+    /// [Cfg::align_fine] picks is fitted again on every run, so a chip change can move
+    /// it (a tune that repeats, or two near-ties a beat apart), and then the two
+    /// distances are of different music. Scored at the first build's lag they are not.
+    pub fn distance_at(&self, ours: &[f32], reference: &[f32], lag: i64) -> Option<(usize, usize, usize, f64)> {
+        let (ca, cb) = if lag >= 0 { (0usize, lag as usize) } else { ((-lag) as usize, 0usize) };
+        if ca >= ours.len() || cb >= reference.len() {
+            return None;
+        }
+        let clen = (ours.len() - ca).min(reference.len() - cb);
+        let skip = (self.rate as usize).min(clen / 4);
+        if clen <= skip + 2 * self.win {
+            return None;
+        }
+        let d = self.band_log_distance(&ours[ca + skip..ca + clen], &reference[cb + skip..cb + clen]);
+        Some((ca, cb, clen, d))
     }
 
     /// Alignment + the band-log distance over the overlap (skipping a settle window).
@@ -382,6 +397,202 @@ impl Cfg {
             println!("{:>6.0} {row}", self.band_hz(k));
         }
     }
+}
+
+/// The band the waveforms are compared in, Hz: above the capture's hum and the
+/// pedestal thumps, under where a sample of timing error turns a partial over.
+pub const WAVE_LO_HZ: f64 = 100.0;
+pub const WAVE_HI_HZ: f64 = 4000.0;
+/// One window of the waveform comparison, samples.
+pub const WAVE_WIN: usize = 16384;
+/// How far from the given alignment the waveforms may sit, seconds either way. The
+/// spectral alignment is good to a few tens of milliseconds, not to a sample.
+pub const WAVE_SLACK_SECS: f64 = 0.1;
+/// The largest clock difference followed, parts per million either way (the capture
+/// machine's clock is about 100 off the model's).
+pub const WAVE_DRIFT_PPM: f64 = 300.0;
+/// How far a window may sit off the fitted line, seconds either way, for
+/// [WaveMatch::r]: room for a voice whose oscillator runs at another phase than the
+/// model's (see [wave_match]).
+pub const WAVE_FREE_SECS: f64 = 0.03;
+/// The same for [WaveMatch::r_line], samples: rounding, and no more.
+pub const WAVE_PLAY: i64 = 2;
+/// A window counts as matching from this correlation up.
+pub const WAVE_GOOD_R: f64 = 0.5;
+
+/// What [wave_match] found.
+#[derive(Clone, Copy, Debug)]
+pub struct WaveMatch {
+    /// Mean of the windows' correlations, -1 to 1, each window free to sit within
+    /// [WAVE_FREE_SECS] of the line.
+    pub r: f64,
+    /// The same with every window held to the line.
+    pub r_line: f64,
+    /// Windows compared (the silent ones left out), and how many reached [WAVE_GOOD_R].
+    pub windows: usize,
+    pub good: usize,
+    /// Where b sits against a in the middle of the stretch, samples, and how that
+    /// moves, parts per million.
+    pub lag: f64,
+    pub drift_ppm: f64,
+}
+
+/// WAVEFORM: how alike two signals are as waveforms, where the band-log distance
+/// compares power alone and so cannot see the sign of a voice or the phase between
+/// two (a ring-modulated triangle upside down scored the same until two voices locked
+/// in phase gave it away; findings-measurements.md, "The joint fit").
+///
+/// Both are band-limited to [WAVE_LO_HZ]..[WAVE_HI_HZ] and cut into windows of
+/// [WAVE_WIN]. One straight line of lag against time is fitted to all windows at once
+/// (a start within [WAVE_SLACK_SECS], a slope within [WAVE_DRIFT_PPM]: two clocks), and
+/// each window's normalized correlation is read twice: on that line, and at its best
+/// within [WAVE_FREE_SECS] of it.
+///
+/// Why two. Held to the line is the strict reading: every voice must sit where the
+/// recording has it, to the sample, for the whole stretch. It is the one that found the
+/// filter's output upside down against the unfiltered voices (Dazzler: 0.25 on the
+/// line, 0.86 for the two real chips' recordings against each other, 0.91 with the sign
+/// turned; findings-measurements.md, "The filter's sign"). The free one lets each
+/// window find its loudest voice by itself, so it still reads when a voice's phase is
+/// off for a reason the model cannot know (an oscillator's phase from before the tune
+/// began). What the free one gives up: a voice that is its own mirror image half a
+/// period on (a triangle, a square) cannot be told from itself inverted. A sawtooth, a
+/// ring-modulated or synced voice, or two voices locked in phase, can.
+///
+/// The inputs are two stretches already aligned by [Cfg::align_fine]. None when they
+/// are too short or silent.
+///
+/// A trend for one tune across two builds, never a score across tunes: oscillators
+/// that a tune never resets start at a phase the trace does not hold, a filter's phase
+/// error lowers it as much as a wrong waveform does, and the capture's own filtering
+/// is in it. It is signed: a model inverted as a whole reads negative.
+pub fn wave_match(a: &[f32], b: &[f32], rate: u32) -> Option<WaveMatch> {
+    let n = a.len().min(b.len());
+    let slack = (WAVE_SLACK_SECS * rate as f64) as usize;
+    if n < 3 * WAVE_WIN + 2 * slack {
+        return None;
+    }
+    let (fa, fb) = (band_limit(&a[..n], rate), band_limit(&b[..n], rate));
+    let rms = |x: &[f64]| (x.iter().map(|v| v * v).sum::<f64>() / x.len().max(1) as f64).sqrt();
+    // A window 40 dB under its signal's level is a rest: nothing to correlate.
+    let (quiet_a, quiet_b) = (rms(&fa) * 0.01, rms(&fb) * 0.01);
+    let count = (n - 2 * slack) / WAVE_WIN;
+    let lags = 2 * slack + 1;
+    let m = (WAVE_WIN + 2 * slack).next_power_of_two();
+    let (mut ar, mut ai, mut br, mut bi) = (vec![0.0f64; m], vec![0.0f64; m], vec![0.0f64; m], vec![0.0f64; m]);
+    // For each window, its correlation with b at every lag in the slack.
+    let mut curves: Vec<Option<Vec<f32>>> = Vec::with_capacity(count);
+    for w in 0..count {
+        let s = slack + w * WAVE_WIN;
+        let aw = &fa[s..s + WAVE_WIN];
+        let bs = &fb[s - slack..s + WAVE_WIN + slack];
+        if rms(aw) < quiet_a.max(1e-9) || rms(&bs[slack..slack + WAVE_WIN]) < quiet_b.max(1e-9) {
+            curves.push(None);
+            continue;
+        }
+        let ea: f64 = aw.iter().map(|v| v * v).sum();
+        for i in 0..m {
+            ar[i] = if i < aw.len() { aw[i] } else { 0.0 };
+            ai[i] = 0.0;
+            br[i] = if i < bs.len() { bs[i] } else { 0.0 };
+            bi[i] = 0.0;
+        }
+        fft(&mut ar, &mut ai);
+        fft(&mut br, &mut bi);
+        // conj(A) * B, conjugated again so that a forward transform inverts it.
+        for i in 0..m {
+            let (xr, xi) = (ar[i] * br[i] + ai[i] * bi[i], ar[i] * bi[i] - ai[i] * br[i]);
+            ar[i] = xr;
+            ai[i] = -xi;
+        }
+        fft(&mut ar, &mut ai);
+        let mut eb: f64 = bs[..WAVE_WIN].iter().map(|v| v * v).sum();
+        let mut curve = Vec::with_capacity(lags);
+        for k in 0..lags {
+            curve.push((ar[k] / m as f64 / (ea * eb).sqrt().max(1e-30)) as f32);
+            if k + 1 < lags {
+                eb += bs[k + WAVE_WIN] * bs[k + WAVE_WIN] - bs[k] * bs[k];
+            }
+        }
+        curves.push(Some(curve));
+    }
+    let used: Vec<(usize, &Vec<f32>)> = curves.iter().enumerate().filter_map(|(w, c)| c.as_ref().map(|c| (w, c))).collect();
+    if used.len() < 3 {
+        return None;
+    }
+    // The line: the lag in the middle and the slope, by the sum of the correlations
+    // along it. Slopes one sample over the whole stretch apart.
+    let centre = (count as f64 - 1.0) / 2.0;
+    let span = (count * WAVE_WIN) as f64;
+    let steps = (WAVE_DRIFT_PPM * 1e-6 * span).ceil() as i64;
+    let offset = |q: i64, w: usize| ((q as f64 / span) * (w as f64 - centre) * WAVE_WIN as f64).round() as i64;
+    let mut sum = vec![0.0f32; lags];
+    let mut best = (f32::MIN, 0usize, 0i64);
+    // From no slope outward, so that of equal sums the smallest slope is kept.
+    for q in (0..=2 * steps).map(|i| if i % 2 == 1 { (i + 1) / 2 } else { -(i / 2) }) {
+        sum.iter_mut().for_each(|v| *v = 0.0);
+        for (w, curve) in &used {
+            let off = offset(q, *w);
+            let lo = (-off).max(0) as usize;
+            let hi = (lags as i64 - off).min(lags as i64).max(0) as usize;
+            if lo < hi {
+                let src = &curve[(lo as i64 + off) as usize..(hi as i64 + off) as usize];
+                for (d, v) in sum[lo..hi].iter_mut().zip(src) {
+                    *d += *v;
+                }
+            }
+        }
+        for (k, v) in sum.iter().enumerate() {
+            if *v > best.0 {
+                best = (*v, k, q);
+            }
+        }
+    }
+    let (_, k0, q0) = best;
+    let free = (WAVE_FREE_SECS * rate as f64) as i64;
+    let (mut total, mut on_line, mut good) = (0.0f64, 0.0f64, 0usize);
+    for (w, curve) in &used {
+        let at = k0 as i64 + offset(q0, *w);
+        let best_within = |play: i64| {
+            let r = (at - play..=at + play)
+                .filter(|k| *k >= 0 && (*k as usize) < lags)
+                .map(|k| curve[k as usize] as f64)
+                .fold(f64::MIN, f64::max);
+            // A window the line leaves the slack in has nothing to read: it counts as 0.
+            if r == f64::MIN { 0.0 } else { r }
+        };
+        let r = best_within(free);
+        total += r;
+        on_line += best_within(WAVE_PLAY);
+        good += (r >= WAVE_GOOD_R) as usize;
+    }
+    Some(WaveMatch {
+        r: total / used.len() as f64,
+        r_line: on_line / used.len() as f64,
+        windows: used.len(),
+        good,
+        lag: k0 as f64 - slack as f64,
+        drift_ppm: q0 as f64 / span * 1e6,
+    })
+}
+
+/// [WAVE_LO_HZ]..[WAVE_HI_HZ] with a second-order high-pass and low-pass. The same on
+/// both signals, so its own phase cancels.
+fn band_limit(x: &[f32], rate: u32) -> Vec<f64> {
+    let mut y: Vec<f64> = x.iter().map(|v| *v as f64).collect();
+    for (hz, high) in [(WAVE_LO_HZ, true), (WAVE_HI_HZ, false)] {
+        let (s, c) = (TAU * hz / rate as f64).sin_cos();
+        let alpha = s / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
+        let b1 = if high { -(1.0 + c) } else { 1.0 - c };
+        let (b0, a0, a1, a2) = (b1.abs() / 2.0, 1.0 + alpha, -2.0 * c, 1.0 - alpha);
+        let (mut x1, mut x2, mut y1, mut y2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for v in y.iter_mut() {
+            let out = (b0 * *v + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2) / a0;
+            (x2, x1, y2, y1) = (x1, *v, y1, out);
+            *v = out;
+        }
+    }
+    y
 }
 
 /// In-place radix-2 FFT (length is a power of two).
@@ -524,6 +735,62 @@ mod tests {
         assert!(r > 0.9, "r {r}");
         let lag = b0 as i64 - a0 as i64;
         assert!((lag - 8_000).abs() <= cfg.align_hop as i64, "lag {lag}");
+    }
+
+    /// Noise with a slow swell, the same on every target.
+    fn wave_signal(n: usize) -> Vec<f32> {
+        let mut s = 0x2545_F491u32;
+        (0..n)
+            .map(|i| {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let am = 0.6 + 0.4 * (TAU as f32 * i as f32 / 30_000.0).sin();
+                ((s >> 8) as f32 / (1u32 << 23) as f32 - 1.0) * 0.3 * am
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_waveform_match_finds_a_delayed_copy_and_reads_an_inverted_one_as_low() {
+        let a = wave_signal(44_100 * 6);
+        let same = wave_match(&a, &a, 44_100).unwrap();
+        assert!(same.r > 0.999 && same.r_line > 0.999 && same.lag == 0.0 && same.drift_ppm == 0.0, "{same:?}");
+        assert_eq!(same.good, same.windows);
+        let mut late = vec![0.0f32; 300];
+        late.extend(&a);
+        let m = wave_match(&a, &late, 44_100).unwrap();
+        assert!(m.r > 0.999 && m.lag == 300.0, "{m:?}");
+        let inverted: Vec<f32> = a.iter().map(|v| -v).collect();
+        let m = wave_match(&a, &inverted, 44_100).unwrap();
+        assert!(m.r < 0.5 && m.r_line < 0.4 && m.good == 0, "{m:?}");
+        assert!(wave_match(&a[..20_000], &a[..20_000], 44_100).is_none());
+    }
+
+    #[test]
+    fn the_waveform_match_follows_a_clock_that_runs_off() {
+        // The second signal read 200 parts per million slow: 106 samples over 12 s.
+        let a = wave_signal(44_100 * 12);
+        let b: Vec<f32> = (0..a.len() - 200)
+            .map(|i| {
+                let t = i as f64 * (1.0 + 200e-6);
+                let (j, f) = (t as usize, (t - t.floor()) as f32);
+                a[j] * (1.0 - f) + a[j + 1] * f
+            })
+            .collect();
+        let m = wave_match(&a, &b, 44_100).unwrap();
+        assert!(m.r_line > 0.9 && m.r >= m.r_line, "{m:?}");
+        assert!((m.drift_ppm + 200.0).abs() < 15.0, "{m:?}");
+    }
+
+    #[test]
+    fn the_distance_at_a_lag_is_the_one_the_fine_alignment_scores() {
+        let cfg = Cfg { rate: 16_000, win: 1024, hop: 512, min_overlap_secs: 1.0, ..Cfg::soasc() };
+        let a = wave_signal(16_000 * 6);
+        let mut b = vec![0.0f32; 8_000];
+        b.extend(&a);
+        let (a0, b0, len, _r, d) = cfg.align_fine(&a, &b);
+        let at = cfg.distance_at(&a, &b, b0 as i64 - a0 as i64).unwrap();
+        assert_eq!(at, (a0, b0, len, d));
+        assert!(cfg.distance_at(&a, &b, b.len() as i64).is_none());
     }
 
     #[test]

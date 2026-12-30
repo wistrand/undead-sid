@@ -17,7 +17,23 @@
 //!
 //! Usage:
 //!   soasc_compare <trace.regstream> <ref.wav> [--cross OTHER.wav] [--secs N] [--fit]
-//!                 [--gainmask] [--debuzz] [--tf] [--hpgain G] [--fcmod K]
+//!                 [--gainmask] [--debuzz] [--tf] [--hpgain G] [--fcmod K] [--pin-lag N]
+//!
+//! Beside the distance it prints two things the distance cannot give:
+//! - "lag:", where the alignment put the model on the recording, in samples. --pin-lag N
+//!   scores the model at lag N as well as at its own ("pinned lag ..." lines): pass the
+//!   lag of the build before a chip change and the two distances are of the same stretch
+//!   of the recording. The alignment is fitted again on every run, and a change can
+//!   move it (a tune that repeats, near-ties a beat apart): then the plain distances of
+//!   the two builds are of different music. The cross distance in the pinned ratio is
+//!   the one of the run's own stretch.
+//! - "waveform(...)": the correlation of the two waveforms (specmetric::wave_match),
+//!   which sees the sign of a voice and the phase between two where the distance, a
+//!   comparison of power, sees neither. A trend for one tune across two builds; never
+//!   compare it across tunes. Taken on the model without the added noise. The second
+//!   number, with every window held to one line of lag, is the strict one: every voice
+//!   where the recording has it, to the sample. Far under the cross pair's, it says a
+//!   voice sits wrong against the others (a sign, a delay).
 //!
 //! --gainmask  gain-match the audibility mask (specmetric Cfg::mask_gain_matched): the
 //!             distance no longer depends on the level difference between model and
@@ -99,6 +115,7 @@ fn main() {
     let mut params_override: Option<(f64, f64, f64)> = None;
     let mut curve_override: Option<[f32; sid_core::filter::CUTOFF_KNOTS]> = None;
     let mut envphase: Option<u16> = None;
+    let mut pin_lag: Option<i64> = None;
     let mut model = ChipModel::Mos8580;
     let mut i = 3;
     while i < args.len() {
@@ -158,6 +175,11 @@ fn main() {
             }
             "--envphase" => {
                 envphase = Some(args[i + 1].parse().unwrap());
+                i += 2;
+            }
+            "--pin-lag" => {
+                // samples the recording starts after the model, as a "lag:" line gives it
+                pin_lag = Some(args[i + 1].parse().expect("--pin-lag takes a whole number of samples"));
                 i += 2;
             }
             "--params" => {
@@ -287,6 +309,9 @@ fn main() {
     if debuzz_on {
         debuzz("model", &mut ours, Some(PAL_FRAME_HZ));
     }
+    // The waveform comparison reads the model as rendered: noise added below is not the
+    // recording's noise sample for sample, and would only lower every correlation.
+    let clean = noise.is_some().then(|| ours.clone());
     if let Some(psd) = &noise {
         // Level: the recording's noise, brought to model units by the music's gain match.
         let (a0, b0, len, _r) = m.align(&ours, &reference);
@@ -345,6 +370,26 @@ fn main() {
         if flags.is_empty() { "   [ok]".to_string() } else { format!("   [FLAG: {}]", flags.join(", ")) }
     );
     println!("distance(model, ref) = {d:.3} dB   [{}s, {} bands, per-band mean removed]", secs, m.bands);
+    let lag = b0 as i64 - a0 as i64;
+    println!("lag: {lag:+} samples ({:+.3} s)", lag as f64 / RATE as f64);
+    let wave_src: &[f32] = clean.as_deref().unwrap_or(&ours);
+    let wave = |a: &[f32], b: &[f32]| match specmetric::wave_match(a, b, RATE) {
+        Some(w) => format!(
+            "r {:.3} ({:.3} held to one line)   [{:.0}-{:.0} Hz, {} windows of {:.2} s, {} at {} or more; {:+.1} ms, clock {:+.0} ppm]",
+            w.r,
+            w.r_line,
+            specmetric::WAVE_LO_HZ,
+            specmetric::WAVE_HI_HZ,
+            w.windows,
+            specmetric::WAVE_WIN as f64 / RATE as f64,
+            w.good,
+            specmetric::WAVE_GOOD_R,
+            w.lag * 1000.0 / RATE as f64,
+            w.drift_ppm
+        ),
+        None => "no measurement (too short, or silent)".to_string(),
+    };
+    println!("waveform(model, ref) = {}", wave(&wave_src[a0 + skip..a0 + len], sb));
     let cross_wav = cross.map(|p| {
         let mut w = read_wav_mono(&p);
         if debuzz_on {
@@ -362,10 +407,34 @@ fn main() {
         }
         w
     });
+    let mut cross_d = None;
     if let Some(other) = &cross_wav {
-        let dx = m.aligned_distance(other, ref_win);
+        let (ca, cb, clen, _r, dx) = m.align_fine(other, ref_win);
+        if dx.is_nan() {
+            eprintln!("cross: only {:.2} s of overlap after alignment; reference too short for the metric", clen as f64 / RATE as f64);
+        }
         println!("distance(cross-rev, ref) = {dx:.3} dB   <- the same-tune 6581-vs-8580 scale");
         println!("ratio model/cross = {:.3}   (acceptance: well below 1.0)", d / dx);
+        if !dx.is_nan() {
+            // How alike the two real chips' waveforms are: what the model's line can be
+            // read against, as the cross distance is for the model's distance.
+            let cskip = (m.rate as usize).min(clen / 4);
+            println!("waveform(cross-rev, ref) = {}", wave(&other[ca + cskip..ca + clen], &ref_win[cb + cskip..cb + clen]));
+        }
+        cross_d = Some(dx);
+    }
+    if let Some(pin) = pin_lag {
+        match m.distance_at(&ours, &reference, pin) {
+            Some((pa, pb, plen, pd)) => {
+                let pskip = (m.rate as usize).min(plen / 4);
+                println!("pinned lag {pin:+} samples: distance(model, ref) = {pd:.3} dB");
+                if let Some(dx) = cross_d {
+                    println!("pinned lag {pin:+} samples: ratio model/cross = {:.3}", pd / dx);
+                }
+                println!("pinned lag {pin:+} samples: waveform(model, ref) = {}", wave(&wave_src[pa + pskip..pa + plen], &reference[pb + pskip..pb + plen]));
+            }
+            None => println!("pinned lag {pin:+} samples: too little overlap to score"),
+        }
     }
     if map {
         m.print_map("model vs ref", sa, sb);

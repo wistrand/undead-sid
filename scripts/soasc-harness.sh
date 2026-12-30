@@ -26,6 +26,14 @@
 # gives, as "cross-rev", how far a recording's MP3 is from its own FLAC: what the coding
 # adds to a distance.
 #
+# PIN=FILE scores each tune at the lag an earlier run found as well as at its own, and
+# prints it as "pinned lag ..." lines. FILE is that run's output (stdout), read for the
+# "lag:" line under the tune's own header, so it must be of the same SECS, SUBSONG,
+# MODEL and FORMAT. For comparing two builds across a chip change: the alignment is
+# fitted on every run and a change can move it, and then the two plain distances are
+# not of the same stretch of the recording. Run the build before into a file, then the
+# build after with PIN naming it, and compare the file's distance with the pinned one.
+#
 # The measuring stick is v2 by default (2026-12-11, agent_docs/findings-measurements.md "Measuring
 # stick v2"): the cross-revision pair is scored over the SAME window as the model
 # (--crosswin), the audibility mask is gain-matched (--gainmask), and the capture
@@ -140,10 +148,17 @@ for tune in "$@"; do
   other=$(decoded "${rec_stem}_$tnum" "$other_label" "$CROSS_FORMAT")
   decode "$ref_rec" "$ref"
   [ "$FIT" = 1 ] || decode "$other_rec" "$other"
-  echo "== $stem (${SECS}s, subsong $SUBSONG, model $MODEL$([ "$FORMAT$CROSS_FORMAT" = mp3mp3 ] || echo ", $FORMAT against a cross in $CROSS_FORMAT"))"
+  head="== $stem (${SECS}s, subsong $SUBSONG, model $MODEL$([ "$FORMAT$CROSS_FORMAT" = mp3mp3 ] || echo ", $FORMAT against a cross in $CROSS_FORMAT"))"
+  echo "$head"
+  PIN_FLAGS=()
+  if [ -n "${PIN:-}" ]; then
+    [ -f "$PIN" ] || { echo "PIN: no file $PIN" >&2; exit 2; }
+    pin_lag=$(awk -v h="$head" 'index($0, "== ") == 1 { on = ($0 == h) } on && $1 == "lag:" { print $2; exit }' "$PIN")
+    if [ -n "$pin_lag" ]; then PIN_FLAGS=(--pin-lag "$pin_lag"); else echo "PIN: no lag for this tune in $PIN" >&2; fi
+  fi
   if [ "$FIT" = 1 ]; then
     ./target/release/examples/soasc_compare "$trace" "$ref" --secs "$SECS" --model "$MODEL" --fit
   else
-    ./target/release/examples/soasc_compare "$trace" "$ref" --cross "$other" --secs "$SECS" --model "$MODEL" "${STICK_FLAGS[@]}"
+    ./target/release/examples/soasc_compare "$trace" "$ref" --cross "$other" --secs "$SECS" --model "$MODEL" "${STICK_FLAGS[@]}" ${PIN_FLAGS[@]+"${PIN_FLAGS[@]}"}
   fi
 done

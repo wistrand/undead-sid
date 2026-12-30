@@ -230,18 +230,18 @@ impl FilterParams {
         let mut bp = 0.0;
         let mut hp = 0.0;
         if low {
-            lp += 1.0;
+            lp -= 1.0;
         }
         if band {
             bp += 1.0;
         }
         if high {
-            hp += self.hp_gain;
+            hp -= self.hp_gain;
         }
         if low && high {
-            bp += self.notch_leak;
+            bp -= self.notch_leak;
         } else if low {
-            hp -= self.lp_leak;
+            hp += self.lp_leak;
         }
         let above = (lp * w * w + bp * w * d.0 + hp * d2.0, bp * w * d.1 + hp * d2.1);
         (above.0.hypot(above.1)) / below.0.hypot(below.1)
@@ -308,13 +308,26 @@ impl Filter {
     /// the 11-bit cutoff register, `res` the resonance nibble, `mode` the $18 mode bits.
     /// Returns the filter's contribution to the mix (selected taps summed; LP+HP without
     /// BP is the notch, as on the chip).
+    ///
+    /// The low-pass and high-pass taps come out inverted against the input, the band-pass
+    /// not: each integrator of the circuit inverts. MEASURED 2026-12-30 on recordings of
+    /// both chips, where a filtered voice sounds against voices that go past the filter
+    /// (Dazzler: the model's waveform against the recording's correlates 0.25 with all
+    /// three taps the right way up and 0.91 so; findings-measurements.md, "The filter's
+    /// sign"). No mode's magnitude response depends on it, so nothing that measures the
+    /// filter by itself can see it.
     pub fn clock(&mut self, input: f64, fc: u16, res: u8, mode: u8) -> f64 {
         self.clock_biased(input, 0.0, fc, res, mode)
     }
 
     /// [Filter::clock] with a DC level added to the input after the input stage's
     /// distortion: the offset of the routed voices (chip.rs VOICE_DC_SHARE_6581), which
-    /// the distortion was fitted without.
+    /// the distortion was fitted without. It goes in with the voices' own sign, so
+    /// the inverted low-pass tap hands it back turned over, as it does the voices.
+    /// MEASURED 2026-12-30: against the other way (the share negated first, so that it
+    /// came back as it went) Savage's waveform correlates 0.99 with its recording
+    /// instead of 0.30 and Turbo Outrun's 0.90 instead of 0.34
+    /// (findings-measurements.md, "The filter's sign").
     #[inline(always)]
     pub fn clock_biased(&mut self, input: f64, bias: f64, fc: u16, res: u8, mode: u8) -> f64 {
         // Input-stage distortion (see FilterParams::input_a2); the constant is the
@@ -354,23 +367,30 @@ impl Filter {
             self.lp = 0.0;
         }
         let mut out = 0.0;
+        // The loop above is the textbook one, all three nodes the same way up as the
+        // input. The taps are read as the circuit has them: low-pass and high-pass
+        // inverted, band-pass not (see [Filter::clock]).
         if mode & MODE_LP != 0 {
-            out += self.lp;
+            out -= self.lp;
         }
         if mode & MODE_BP != 0 {
             out += self.bp;
         }
         if mode & MODE_HP != 0 {
-            out += self.params.hp_gain * hp;
+            out -= self.params.hp_gain * hp;
         }
         // Imperfect analog summing: LP+HP never nulls exactly on the chip; the residue
-        // is BP-phased. Only observable in notch mode, so only applied there.
+        // is BP-phased. Only observable in notch mode, so only applied there. It turns
+        // with the two taps it belongs to, so the notch is what it was fitted as, to
+        // the bit, the other way up. PROVISIONAL: its sign against the band-pass tap,
+        // which shows only with all three taps on, is not measured.
         if mode & MODE_LP != 0 && mode & MODE_HP != 0 {
-            out += self.params.notch_leak * self.bp;
+            out -= self.params.notch_leak * self.bp;
         } else if mode & MODE_LP != 0 {
-            // Subtracted: LP and HP are in antiphase, so adding them would carve a
-            // notch at f0 / sqrt(leak) instead of a floor.
-            out -= self.params.lp_leak * hp;
+            // Against the low-pass tap's own sign: LP and HP are in antiphase, so the
+            // leak with the tap's sign would carve a notch at f0 / sqrt(leak) instead
+            // of a floor.
+            out += self.params.lp_leak * hp;
         }
         out
     }
@@ -500,6 +520,25 @@ mod tests {
         let g_notch_at = gain(f_at, fc, 0, MODE_LP | MODE_HP);
         let g_notch_lo = gain(f_at / 8.0, fc, 0, MODE_LP | MODE_HP);
         assert!(g_notch_at < 0.5 * g_notch_lo, "notch must dip at cutoff ({g_notch_at} vs {g_notch_lo})");
+    }
+
+    #[test]
+    fn the_low_pass_and_high_pass_taps_are_inverted_and_the_band_pass_is_not() {
+        for params in [FilterParams::mos6581(), FilterParams::mos8580()] {
+            // A step up at the input: the high-pass answers at once, the band-pass
+            // within a few cycles, the low-pass settles on it.
+            let first = |mode: u8| Filter::new(params).clock(1000.0, 1024, 0, mode);
+            assert!(first(MODE_HP) < 0.0);
+            let mut band = Filter::new(params);
+            let after: f64 = (0..20).map(|_| band.clock(1000.0, 1024, 0, MODE_BP)).sum();
+            assert!(after > 0.0);
+            let mut low = Filter::new(params);
+            let mut settled = 0.0;
+            for _ in 0..200_000 {
+                settled = low.clock(1000.0, 1024, 0, MODE_LP);
+            }
+            assert!((settled + 1000.0).abs() < 1.0, "{settled}");
+        }
     }
 
     #[test]

@@ -47,7 +47,10 @@ const VOLUME_DC_8580: f64 = -0.08;
 
 /// How much of the DC above each voice carries on the 6581: a voice routed to the filter
 /// ($17) takes its share out of the direct path and into the filter's input, so it comes
-/// back through whatever taps are on (all of it through the low-pass, in time). This is
+/// back through whatever taps are on, with each tap's sign: through the low-pass all of
+/// it, in time, turned over as that tap turns everything over (filter.rs
+/// [crate::filter::Filter::clock]). Three routed voices under the low-pass therefore
+/// leave the volume DC at its size and the other way up. This is
 /// what makes a voice at envelope zero audible when a tune switches its routing bit at
 /// sample rate (the speech of Beyond Castle Wolfenstein, which writes little else).
 ///
@@ -59,11 +62,24 @@ const VOLUME_DC_8580: f64 = -0.08;
 /// That the share comes back through the low-pass is from Turbo Outrun and Savage, which
 /// play volume-register samples with all three voices routed (low-pass and band-pass on):
 /// with the share dropped their distance went from 2.9 to 12.9 dB and 1.9 to 8.8 dB.
+/// That it comes back turned over is from the same two (2026-12-30): their samples'
+/// waveform against the recording correlates 0.99 and 0.90 so, 0.30 and 0.34 with the
+/// share handed back the way it went.
 /// PROVISIONAL: the level is from one tune, and the path through the high-pass and
-/// band-pass taps is not measured.
-/// The 8580 is left whole: its volume-on step in that recording is a 1 ms spike, no
-/// reference to scale against, though the speech is audible there too.
+/// band-pass taps is not measured. With one or two voices routed under the low-pass the
+/// volume DC falls to a third of its size, which no tune has been found to check.
 const VOICE_DC_SHARE_6581: f64 = 1.0 / 3.0;
+
+/// The same on the 8580, of its much smaller volume DC ([VOLUME_DC_8580]). MEASURED
+/// 2026-12-30 on tunes that play volume-register samples under routed voices: with it
+/// Savage's waveform against its 8580 recording correlates 0.98 instead of 0.30 and Turbo
+/// Outrun's 0.61 instead of 0.21, and To Be on Top's distance falls from 5.52 to 3.43 dB
+/// (findings-measurements.md, "The filter's sign"). Until then the 8580 was left whole.
+/// PROVISIONAL: the size is the 6581's, not fitted. With three voices routed under the
+/// low-pass any size turns the DC over; only To Be on Top speaks for this one. The
+/// recording of Beyond Castle Wolfenstein gives no scale for it: its volume-on step
+/// there is a 1 ms spike.
+const VOICE_DC_SHARE_8580: f64 = 1.0 / 3.0;
 
 /// The three-voice full-scale sum, in the mixer's integer units: three voices swinging
 /// half the waveform DAC's range each way at full envelope. A voice held at the top of
@@ -136,7 +152,7 @@ pub struct Sid {
     filtered: f64, // the filter's part of it, before the volume (for displays, not serialized)
     muted: u8,     // voices left out of the mix, bit per voice (not serialized, like filter overrides)
     vol_dc: f64,   // mixer DC the volume register scales (model constant; see VOLUME_DC_*)
-    voice_dc: f64, // what one filter-routed voice takes out of it (see VOICE_DC_SHARE_6581; 0 on the 8580)
+    voice_dc: f64, // what one filter-routed voice takes out of it (see VOICE_DC_SHARE_6581 and _8580)
     voice_zero: i64, // the waveform DAC code a voice's level is taken from (see VOICE_ZERO_6581; from the model, not serialized)
     ac: f64,       // output coupling capacitor state (the DC the high-pass has absorbed)
     ac_w: f64,     // its coefficient per cycle, from the clock (construction-time, not serialized)
@@ -164,7 +180,7 @@ const HISS_SEED: u32 = 0x2545_F491;
 fn voice_dc(model: ChipModel, vol_dc: f64) -> f64 {
     match model {
         ChipModel::Mos6581 => vol_dc * VOICE_DC_SHARE_6581,
-        ChipModel::Mos8580 => 0.0,
+        ChipModel::Mos8580 => vol_dc * VOICE_DC_SHARE_8580,
     }
 }
 
@@ -695,13 +711,17 @@ mod tests {
             sid.clock();
             sid.output() - before
         };
-        // Low-pass and high-pass on: the high-pass tap hands part of the step straight back.
+        // Low-pass and high-pass on: the high-pass tap, inverted, adds its part to the step.
         let share = VOLUME_DC_6581 * VOICE_DC_SHARE_6581;
         let stepped = step(ChipModel::Mos6581) as f64;
-        assert!(stepped < -0.3 * share && stepped > -0.6 * share, "step {stepped}");
-        assert_eq!(step(ChipModel::Mos8580), 0.0);
-        // Left routed, the share comes back through the low-pass: no lasting loss, which
-        // is what keeps volume-register samples at their level under routed voices.
+        assert!(stepped < -1.3 * share && stepped > -1.8 * share, "step {stepped} of {share}");
+        // The 8580's volume DC is small and the other way: so is its step.
+        let share = VOLUME_DC_8580 * VOICE_DC_SHARE_8580;
+        let stepped = step(ChipModel::Mos8580) as f64;
+        assert!(stepped > -1.3 * share && stepped < -2.2 * share, "step {stepped} of {share}");
+        // Left routed, the share comes back through the low-pass turned over: with all
+        // three voices routed the DC is its own size the other way up, which is what
+        // keeps volume-register samples at their level under routed voices.
         let mut sid = Sid::new(ChipModel::Mos6581);
         sid.write(0x18, 0x1F);
         sid.write(0x17, 0x07);
@@ -709,7 +729,7 @@ mod tests {
             sid.clock();
         }
         let dc = sid.filtered / FULL_SCALE + sid.vol_dc - sid.voice_dc * 3.0;
-        assert!((dc / VOLUME_DC_6581 - 1.0).abs() < 0.05, "dc {dc}");
+        assert!((dc / VOLUME_DC_6581 + 1.0).abs() < 0.05, "dc {dc}");
     }
 
     #[test]

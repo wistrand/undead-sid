@@ -123,7 +123,8 @@ None of the site's ten tunes has a FLAC, so the stick stays on MP3.
   windows of 0.4 s with 30 ms of play; or the voice's notes averaged, the model's
   average against the recording's. That settled the sense of the ring bit, where four
   tunes' distances said the opposite of their waveforms ("The joint fit" in
-  [findings-measurements.md](findings-measurements.md)). Scratch scripts, not kept.
+  [findings-measurements.md](findings-measurements.md)). The first of the two is now
+  the harness's `waveform(...)` line; the second was a scratch script, not kept.
 - Recordings of the base run that carry the same chip's name are not one condition:
   eight tunes with the same writes come out at levels from 1.07 to 1.76 of another
   setup's. Never fit a level across files without a second file of the same setup.
@@ -160,6 +161,41 @@ because a real failure got past the previous version (see
      fading over the next 15 dB; a clean silent band under a loud lead must not count like
      an error in the carrying bands.
    Reported against the cross-revision scale as the acceptance ratio.
+
+Beside the score, two lines for what it cannot see (2026-12-30). Neither is part of the
+distance, and `Cfg::soasc()` does not hold them.
+
+- WAVEFORM (`specmetric::wave_match`, the `waveform(...)` lines): the correlation of the
+  two waveforms, 100 to 4000 Hz, in windows of 0.37 s along one fitted line of lag
+  against time (the two clocks differ by about 100 ppm). The distance compares power, so
+  it does not see the sign of a voice or the phase between two; this does. Two numbers:
+  each window free to sit 30 ms off the line, and every window held to it. It is
+  printed for the cross pair too, as what two real chips reach on the tune.
+- A pinned lag (`Cfg::distance_at`, `--pin-lag`, `PIN=` on the harness): the model
+  scored at the lag an earlier run found as well as at its own.
+
+Rules for them:
+- Always run a chip change's "after" with `PIN=` naming the "before" run's output, and
+  compare the before distance with the pinned one. The alignment is fitted again on
+  every run; when a change moves it, the two plain distances are of different stretches
+  of the recording (Funny Song, Kentilla, Dramatic Pixels, Delta Run).
+- Read the waveform line as a trend for one tune across two builds. Never compare it
+  across tunes and never gate on its level: a filter's phase error lowers it as much as
+  a wrong waveform does.
+- A line-held number far under the cross pair's says one voice sits wrong against the
+  others: a sign or a delay. Dazzler read 0.25 against 0.86 for the cross pair, and it
+  was the filter's output upside down against the unfiltered voices, on both chips.
+  The way to find which: shift one voice's writes in time and watch the number. A
+  curve with its lowest point at no shift is a sign; a peak off zero is a delay
+  ("The filter's sign" in [findings-measurements.md](findings-measurements.md)).
+- The free number cannot tell a voice that is its own mirror image half a period on (a
+  triangle, a square) from itself inverted. A sawtooth, a ring-modulated or synced
+  voice, or two voices locked in phase, it can.
+- When the distance and the waveform line disagree about a change, the change has
+  uncovered or hidden a second fault. Look for it before trusting either.
+- Still unseen by all of it: the level of a whole tune (the gain line alone has it),
+  a fixed tone error under 6 dB (the per-band means are removed), anything under 60 Hz,
+  a short event among 30 s, and which voice is at fault.
 
 Diagnostics: `--map` prints a band x time heat map of the weighted error (the metric says
 WHERE, not WHAT) with the cross pair as a chip-lottery reference; `--bands` prints per-band

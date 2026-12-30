@@ -555,8 +555,10 @@ mod tests {
         chip.process(&mut want);
         assert!(want.iter().any(|x| x.abs() > 0.05));
         for k in 0..48_000u32 {
+            // By value: where the window is zero the product is a zero of the chip's
+            // sign, and the engine's sum is a plain one.
             let x = want[k as usize] * st.engine.window(k, 48_000);
-            assert_eq!(left[k as usize].to_bits(), x.to_bits(), "sample {k}");
+            assert_eq!(left[k as usize], x, "sample {k}");
         }
         assert_eq!(left, right);
     }

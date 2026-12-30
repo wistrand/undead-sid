@@ -176,6 +176,8 @@ recorded so nobody re-litigates them. PROVISIONAL marks what is still a stand-in
 | Ring modulation         | the triangle is turned over while the source's top bit is 0 | waveform correlation on 23 tunes, both chips, 2026-12-30; see below         |
 | 6581 volume register    | sixteen measured steps (`VOLUME_STEPS_6581`), not a line    | each value's level on 13 R4 recordings, to 0.013; the 8580's are even       |
 | 6581 voice zero         | DAC code 1536 (`VOICE_ZERO_6581`); 8580 mid (PROVISIONAL)   | held voices under samples, Parallax, Dazzler: three ways, 2026-12-30        |
+| Filter tap signs        | low-pass and high-pass inverted, band-pass not; see below   | waveform against 70 recordings, both chips, 2026-12-30                      |
+| Routed voices' DC       | goes through the filter with them, on both chips; see below | Savage, Turbo Outrun: samples upside down otherwise, 2026-12-30             |
 | 8580 filter cutoff      | linear, base 30 Hz + 6.0 Hz/step                            | transfer measurement on RoboCop 3: null at ~420 Hz for fc=64                |
 | 8580 notch depth        | `notch_leak` 0.04 (BP-phased residue, eps*Q = -20 dB)       | measured null ~20 dB deep; an ideal SVF null is 25+ dB too deep             |
 | 8580 resonance          | Q 0.707 to 2.4 linear in res                                | measured null width matches Q 2.4 exactly (-10.7 dB at +-6 percent)         |
@@ -207,8 +209,26 @@ base 150 (an artifact of pre-fine-alignment fitting on Delta; Delta is indiffere
 Reopened: per-voice DC offsets on the 8580 were listed here as falsified (every value
 made the metric worse, on an earlier stick). On 2026-12-28 the step was measured on
 Parallax and an offset helped it and hurt no tune but one by 0.002; not fitted, not kept
-(the Parallax section named below). The 6581's volume DC is a different thing and does
-split by voice, see `VOICE_DC_SHARE_6581` in `chip.rs`.
+(the Parallax section named below). The volume DC is a different thing and does
+split by voice on both chips, see `VOICE_DC_SHARE_6581` and `VOICE_DC_SHARE_8580` in
+`chip.rs` and the next paragraph.
+
+The filter's taps have signs (`Filter::clock_biased`, 2026-12-30): low-pass and
+high-pass come out inverted against a voice that goes past the filter, band-pass does
+not, as a loop of two inverting integrators gives. The loop itself is the textbook one;
+only the taps are read so. No mode's magnitude response depends on it, so nothing that
+measures the filter alone sees it, and neither does the distance on a tune whose voices
+are all filtered: it shows where a filtered voice sounds against an unfiltered one, or
+against volume-register samples. It was found with the waveform line of the harness
+(Dazzler 0.25 to 0.91 held to one line; the mean of 35 tunes 0.52 to 0.71 on the 6581
+and 0.55 to 0.79 on the 8580, the distances 3.87 to 3.75 and 3.08 to 2.79 dB). The DC
+share a routed voice takes with it goes in with the voice's sign, so the low-pass hands
+it back turned over: three voices routed under the low-pass leave the volume DC at its
+size the other way up, which is why such a tune's samples keep their level and come
+out inverted, as the recordings have them. Never judge either by a distance alone.
+PROVISIONAL: the 8580's share (the 6581's third, not fitted), the level with one or
+two voices routed, and the notch leak's sign against the band-pass tap
+([findings-measurements.md](findings-measurements.md), "The filter's sign").
 
 A voice with no waveform selected keeps the level it had, without end
 (`Oscillator::update_output_from`, PROVISIONAL, 2026-12-30). Before, the level fell to
@@ -232,8 +252,10 @@ read off the waveform: the model's against the recording's in the time domain, o
 tunes. Every tune rises or stays; Dazzler's correlation goes from 0.42 to 0.63 on the
 6581 recording and 0.29 to 0.57 on the 8580's. Mirroring every waveform but the pulse
 instead collapses Parallax and Kentilla, so it is the ring alone. Never turn it back on
-a distance alone: Delta Run, Noisy Pillars 2015, Bionic Commando (8580) and CiaTno
-score worse with it and their waveforms do not. PROVISIONAL beside it: a write that
+a distance alone: Noisy Pillars 2015 and CiaTno score worse with it and their waveforms
+do not. Delta Run was worse with it on both chips because of a second fault it
+uncovered, the filter's sign (below), and is better than before both with that changed.
+Bionic Commando (8580) is worse with it by distance and by waveform: open. PROVISIONAL beside it: a write that
 takes waveform and ring bit from such a voice leaves the plain triangle's level on the
 DAC (`Oscillator::set_ctrl`), fitted to two tunes.
 

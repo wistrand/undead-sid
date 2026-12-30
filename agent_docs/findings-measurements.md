@@ -2560,6 +2560,59 @@ loud on an 8580.
   open cannot be read off them.
 - What would settle it: a tune that does the same with the pulse alone under the test
   bit (control `$49`), where the DAC value is certain, on a 6581 recording.
+- After "The joint fit" (2026-12-30, the zero at 1536 and the measured volume steps):
+  not fixed. The 6581 gain is +17.5 dB where it was +21.5, the 8580's +1.0 as before;
+  distances 1.184 dB (ratio 1.038) and 1.308 (1.146). The model still reads `$FF` as
+  the bottom of the DAC, which leaves a sixth of the idle level. Oxygene, with the same
+  control value, is that quiet on its recording (0.21); Slice Me Nice is at 1.31. The
+  bullets below take it further.
+- Slice Me Nice against Oxygene and Fire (same author, same release, 2026-12-30). The
+  three send the same writes: registers 0 to `$17` zeroed, `$FF` to the three control
+  registers and the three sustain/release registers 4 cycles apart, then `$18` alone
+  from a CIA 2 timer NMI, 6,108 times a second. The setup and NMI code are the same
+  bytes, and no file reads the chip. The files the recordings were made from (release
+  053) give the same trace; there Oxygene and Fire leave interrupts enabled, Slice Me
+  Nice does not, and the KERNAL's interrupt writes nothing to the chip.
+- HVSC has eight tunes with this setup, all by the one author (the `held_scan` example).
+  The other five (Cubic, Dusty Vinyl, Moving Up, Ride on Time, Watch Out) send the same
+  writes again, at 5,095 to 6,108 samples a second.
+- Level of each FLAC recording over the 6581 model's render with the voices left idle,
+  2 to 22 s, dB. A level over a fixed stretch, not an aligned fit: good to 1 or 2 dB.
+  On this scale two idle tunes (Nebulus, Pus in My Nose) read +0.8 and +0.7 on the R4,
+  and the 6581 model as it is reads -15.6 on all eight. "End" is the last address the
+  file loads to.
+
+  | Tune          | Year | End     | R2   | R3   | R4    | 8580 R5 |
+  |---------------|------|---------|------|------|-------|---------|
+  | Cubic         | 2000 | `$FC00` | +2.5 | +2.2 | +2.2  | +2.6    |
+  | Moving Up     | 2001 | `$FF45` | +2.5 | +2.3 | +2.4  | +2.5    |
+  | Ride on Time  | 2003 | `$FF9C` | +5.7 | +5.7 | +5.6  | +6.3    |
+  | Slice Me Nice | 2002 | `$F700` | +2.1 | +1.8 | +1.9  | +2.1    |
+  | Dusty Vinyl   | 2000 | `$EA00` | -7.0 | -4.4 | -16.4 | +1.0    |
+  | Fire          | 1998 | `$F0FF` | -7.1 | -4.4 | -13.6 | +1.1    |
+  | Oxygene       | 1998 | `$CE00` | -7.2 | -4.5 | -12.9 | +1.0    |
+  | Watch Out     | 2001 | `$CBE0` | -7.0 | -4.5 | -14.9 | +0.8    |
+
+- Four and four, and it is the tune, not the recording or the chip. Four are quiet on
+  all three 6581s, each chip by its own amount and the same amount for every tune (R2
+  -7.0 to -7.2, R3 -4.4 to -4.5): a level left over between the mixer's DC and three
+  voices at the bottom. The model fits these on the R4 within 3 dB. Four are near the
+  idle level on all four chips, as if their voices added nothing. Slice Me Nice is one
+  of those, so the model's 6581 is not wrong about it in the way first thought: it does
+  what four of the eight recordings do.
+- What does not tell the two groups apart: the writes; the setup and sample code (Cubic
+  and Dusty Vinyl share theirs and fall on either side); whether interrupts are left
+  enabled (Oxygene and Fire only); the sample rate; the year; whether the file covers
+  the I/O area.
+- What does, on eight tunes: the four at the idle level load to `$F700` or higher, the
+  four quiet ones to `$F0FF` or lower. INFERRED, weakly (eight tunes, one author): the
+  recording machine starts a file that reaches that high in another way, and the chip
+  is in another state when the tune begins. What state would make three voices at
+  `$FF` add nothing is not known. Nothing a `.sid` file holds can carry it, so the
+  player cannot follow it either.
+- Ride on Time's +5.7 is not looked into.
+- The recordings fetched for this (four chips of the five tunes, R2 and R3 of Oxygene
+  and Fire) are not in the manifests.
 
 ## Held voices under volume-register samples: the 6581's voice level (2026-12-30)
 
@@ -2954,6 +3007,9 @@ Sixteen tunes of the FLAC set (FLAC recordings):
   0.37, Bionic Commando by 0.17 on the 8580 (it falls by 0.03 on the 6581), CiaTno by
   0.05 and 0.11, TND Intro 2020 by 0.05, Cybernoid II by 0.03, Suntan Flower by 0.03,
   RoboCop 3 and Stairway to Heaven by 0.01.
+- Corrected by the next section but one ("Two lines beside the distance"): at the lag
+  of the run before, Delta Run on the 6581 is 3.801 dB and Dramatic Pixels 3.804, and
+  Delta Run's waveform is not closer on the whole mix.
 - Delta Run on the 6581 is not a measurement after the change: the harness loses the
   alignment (lag +14.8 s, envelope r under the threshold; before: lag -0.05 s, r 0.52).
   On the 8580 the lag holds and the distance rises by 0.71 dB, r 0.70 to 0.62, while
@@ -2980,3 +3036,272 @@ Sixteen tunes of the FLAC set (FLAC recordings):
   routed ones alone raise six tunes by 0.01 to 0.04 dB, the two together come out the
   same on the mean as the direct ones alone (3.262 and 3.261). One zero is kept.
 - Zeros of 1440, 1536 and 1640 with the rest: 3.264, 3.262, 3.264.
+
+## Two lines beside the distance: the waveform and a pinned lag (2026-12-30)
+
+No chip change, no change to the distance or to `Cfg::soasc()`: stick v3 stands. Added
+to `soasc_compare` and the harness because the ring bit's sense had been wrong since the
+start without the distance showing it, and because a lag that moves had four times made
+a before and an after not comparable.
+
+- `waveform(model, ref)`: the correlation of the two waveforms (`specmetric::wave_match`),
+  100 to 4000 Hz, windows of 0.37 s, two numbers: each window free to sit 30 ms off one
+  fitted line of lag against time, and every window held to that line. The same for the
+  cross pair.
+- `lag:` and, with `PIN=` naming an earlier run's output, `pinned lag ...` lines: the
+  model scored at that run's lag as well as its own (`Cfg::distance_at`).
+
+Checked on the joint fit: the build before it (commit `2f5823a`) against the build
+after, 19 tunes (MP3) and the 16 of the FLAC set, both models, the after runs pinned to
+the before runs' lags. The distances are the recorded ones to the digit on all 70, and
+a run pinned to its own lag gives its own distance. The rows that moved (waveform by
+0.02 or more free, 0.03 on the line, or a lag that moved):
+
+| Tune                     | Model | Distance before | After          | Waveform, free | Held to the line | Cross pair |
+|--------------------------|-------|-----------------|----------------|----------------|------------------|------------|
+| Dazzler                  | 6581  | 3.632           | 3.103          | 0.41 to 0.63   | 0.23 to 0.25     | 0.86, 0.86 |
+| Digi Demo 19             | 6581  | 2.707           | 2.530          | 0.79 to 0.86   | 0.78 to 0.86     | 0.90, 0.90 |
+| Mega Apocalypse          | 6581  | 4.332           | 4.318          | 0.59 to 0.63   | 0.25 to 0.26     | 0.88, 0.88 |
+| Commando                 | 6581  | 2.693           | 2.581          | 0.68 to 0.73   | 0.64 to 0.72     | 0.83, 0.83 |
+| Dazzler                  | 8580  | 2.919           | 2.705          | 0.37 to 0.58   | 0.22 to 0.20     | 0.86, 0.86 |
+| Digi Demo 19             | 8580  | 2.304           | 2.111          | 0.89 to 0.96   | 0.89 to 0.96     | 0.90, 0.90 |
+| Mega Apocalypse          | 8580  | 4.383           | 4.344          | 0.59 to 0.63   | 0.25 to 0.26     | 0.88, 0.88 |
+| Commando                 | 8580  | 2.538           | 2.507          | 0.69 to 0.73   | 0.64 to 0.73     | 0.83, 0.83 |
+| Bionic Commando          | 8580  | 2.889           | 3.058          | 0.57 to 0.48   | 0.51 to 0.39     | 0.48, 0.32 |
+| Noisy Pillars 2015       | 6581  | 2.711           | 2.796          | 0.41 to 0.44   | 0.28 to 0.31     | 0.89, 0.89 |
+| Dramatic Pixels          | 6581  | 3.821           | 3.804 (pinned) | 0.60 to 0.60   | 0.60 to 0.60     | 0.68, 0.68 |
+| Liberty Lemmings         | 6581  | 3.352           | 2.759          | 0.41 to 0.67   | 0.34 to 0.66     | 0.93, 0.93 |
+| Delta Run                | 6581  | 3.313           | 3.801 (pinned) | 0.40 to 0.39   | 0.29 to 0.22     | 0.62, 0.57 |
+| DOG                      | 6581  | 5.980           | 5.929          | 0.50 to 0.53   | 0.41 to 0.46     | 0.58, 0.56 |
+| Garrys Glittering Saliva | 8580  | 4.029           | 3.843          | 0.42 to 0.51   | 0.30 to 0.40     | 0.31, 0.13 |
+| Up the Ante Guys         | 8580  | 3.770           | 3.511          | 0.53 to 0.57   | 0.40 to 0.40     | 0.41, 0.33 |
+| Liberty Lemmings         | 8580  | 3.251           | 2.666          | 0.39 to 0.61   | 0.31 to 0.60     | 0.93, 0.93 |
+| Delta Run                | 8580  | 2.557           | 3.270          | 0.36 to 0.34   | 0.25 to 0.18     | 0.87, 0.87 |
+| DOG                      | 8580  | 3.269           | 3.084          | 0.78 to 0.85   | 0.71 to 0.80     | 0.58, 0.56 |
+
+What it says about the joint fit:
+
+- The free number shows the ring bit's sense where the distance alone did not settle it:
+  Dazzler 0.41 to 0.63 and 0.37 to 0.58, Liberty Lemmings 0.41 to 0.67 and 0.39 to 0.61.
+  These are the scratch measurement's numbers of that section again.
+- Corrected: Dramatic Pixels on the 6581 did not get worse. At the lag of the run before
+  it is 3.804 against 3.821; the 4.394 recorded was another stretch of the tune.
+- Corrected: Delta Run on the 6581 is 3.801 at the lag of the run before, a rise of 0.49
+  dB, not the 7.504 of a lost alignment. And its waveform does not come closer on the
+  whole mix, on either chip: free 0.40 to 0.39 and 0.36 to 0.34, on the line 0.29 to 0.22
+  and 0.25 to 0.18. The joint fit's reading of its drum voice (an average over the
+  voice's notes, closer in most bands) does not carry to the mix. Delta Run is worse
+  after the change by both measures, on both chips. Cause not found.
+- Bionic Commando on the 8580 is worse by both measures too: 2.889 to 3.058 dB, free
+  0.57 to 0.48.
+- Noisy Pillars 2015 and CiaTno rise in distance with the waveform level or a little
+  better: nothing to read from the line there.
+
+What the line-held number shows that was not known:
+
+- On 20 of the 70 pairs the model's line-held number is 0.3 or more under what the two
+  real chips' recordings reach against each other. The largest:
+
+| Tune               | Model | Free | Line | Cross pair, free | Cross pair, line |
+|--------------------|-------|------|------|------------------|------------------|
+| William Wobbler    | 8580  | 0.57 | 0.23 | 0.94             | 0.94             |
+| Delta Run          | 8580  | 0.34 | 0.18 | 0.87             | 0.87             |
+| William Wobbler    | 6581  | 0.58 | 0.26 | 0.94             | 0.94             |
+| Dazzler            | 8580  | 0.58 | 0.20 | 0.86             | 0.86             |
+| Noisy Pillars 2015 | 8580  | 0.40 | 0.25 | 0.89             | 0.89             |
+| Mega Apocalypse    | 6581  | 0.63 | 0.26 | 0.88             | 0.88             |
+| Mega Apocalypse    | 8580  | 0.63 | 0.26 | 0.88             | 0.88             |
+| Dazzler            | 6581  | 0.63 | 0.25 | 0.86             | 0.86             |
+| Noisy Pillars 2015 | 6581  | 0.44 | 0.31 | 0.89             | 0.89             |
+| Suntan Flower      | 8580  | 0.42 | 0.17 | 0.70             | 0.68             |
+| Follow That Storm  | 6581  | 0.26 | 0.13 | 0.63             | 0.62             |
+| Delta              | 8580  | 0.33 | 0.29 | 0.78             | 0.77             |
+| Medieval Party     | 8580  | 0.59 | 0.51 | 0.94             | 0.94             |
+| Medieval Party     | 6581  | 0.60 | 0.56 | 0.94             | 0.94             |
+| Hawkeye            | 6581  | 0.69 | 0.55 | 0.90             | 0.90             |
+| Delta Run          | 6581  | 0.39 | 0.22 | 0.62             | 0.57             |
+| Delta              | 6581  | 0.47 | 0.43 | 0.79             | 0.78             |
+| Hawkeye            | 8580  | 0.67 | 0.56 | 0.90             | 0.90             |
+| Liberty Lemmings   | 8580  | 0.61 | 0.60 | 0.93             | 0.93             |
+| Suntan Flower      | 6581  | 0.55 | 0.38 | 0.70             | 0.68             |
+
+- Tested in the next section and found wrong for the tunes it was drawn from: the
+  cause was the filter's sign, changed there.
+- Two real machines hold the same waveform sample for sample for 30 s; the model holds
+  the notes and not the phases. INFERRED, not tested: the phase an oscillator has when
+  a tune does not reset it comes from the exact cycles of its frequency writes, and the
+  player's cycles within a frame are not a real machine's (the player models no cycles
+  stolen by the video chip). A fault of timing, not of the chip, and one the distance
+  cannot see at all. Four tunes do reach the cross pair's number (Kentilla 0.97,
+  Parallax 0.99, Switchblade 0.95, Inspector Ironbeard 0.99); what they do differently
+  is not looked into.
+- This is why the free number is the one to follow across a chip change, and why
+  neither is a score: see "Beside the score" in
+  [architecture-validation.md](architecture-validation.md).
+
+## The filter's sign: the timing guess tested and found wrong (2026-12-30)
+
+Chip change, both models: the low-pass and high-pass taps come out inverted, the
+band-pass not (`Filter::clock_biased`), and the 8580 gets the routed voices' DC share
+the 6581 had (`VOICE_DC_SHARE_8580`). Stick v3, 30 s, the 19 tunes (MP3) and the 16 of
+the FLAC set, both models, the run after pinned to the lag of the run before (`PIN=`).
+
+It began as a test of the guess in the section before: that the model's waveform falls
+short of the cross pair's because the player's write cycles are not a real machine's.
+The guess is wrong. On Dazzler (6581 model against the R4 recording, line-held 0.247):
+
+- A constant offset on each oscillator's accumulator before the tune: no effect at any
+  of 32 values on any voice. The tune resets its oscillators with the test bit.
+- Cycles stolen by the video chip on its 25 bad lines, for every raster line the play
+  call could start on: 0.239 to 0.247. Nothing.
+- Voices 2 and 3 moved in time against voice 1, -20,000 to +20,000 cycles: the curve
+  has its lowest point at no shift (0.25), sits at 0.55 where the voices no longer
+  meet, and is the same on both sides. That is a sign, not a delay: where the model's
+  voices line up with the recording's, one of them cancels.
+- The model inverted as a whole: 0.53.
+- Dazzler routes voice 1 through the low-pass (`$17` `$F1`, `$18` `$1F`) and plays the
+  other two past the filter. With the filter's output negated: 0.914, above the cross
+  pair's 0.835.
+
+So the filter's output was upside down against the voices that go past it. In the
+circuit each integrator inverts, which leaves the low-pass and high-pass taps inverted
+against the input and the band-pass not; the model's loop is the textbook one and had
+all three the right way up. No mode's magnitude response changes with the signs, which
+is why no transfer measurement and no distance on a tune of filtered voices alone ever
+showed it.
+
+Three choices were measured before the change was made:
+
+| Choice                                             | 6581 dB | 6581 line | 8580 dB | 8580 line |
+|----------------------------------------------------|---------|-----------|---------|-----------|
+| as it was                                          | 3.871   | 0.517     | 3.083   | 0.545     |
+| all three taps negated                             | 3.785   | 0.640     | 2.860   | 0.711     |
+| LP and HP negated, the DC share handed back as was | 3.775   | 0.677     | 2.796   | 0.755     |
+| LP and HP negated, the DC share turned with them   | 3.753   | 0.714     | 2.796   | 0.755     |
+| the same, and the 8580 given the share (kept)      | 3.753   | 0.714     | 2.786   | 0.786     |
+
+Means of 35, the distance at the pinned lag, the waveform held to one line.
+
+- The band-pass keeps its sign: with it negated too, Cybernoid II, Cauldron II Remix,
+  Suntan Flower, Up the Ante Guys, DOG and Garrys Glittering Saliva (8580) correlate
+  lower.
+- The routed voices' DC share (`VOICE_DC_SHARE_6581`) goes into the filter with the
+  voices' own sign, so the inverted low-pass hands it back turned over. Handed back the
+  way it went, the volume-register samples of Savage and Turbo Outrun were upside down
+  against the recording: line 0.30 and 0.34. Turned with the tap: 0.99 and 0.90. With
+  three voices routed under the low-pass the volume DC is its own size the other way
+  up, so the samples keep their level.
+- The 8580 does the same with its small volume DC. It had no share (the recording that
+  gave the 6581's has no step to scale against). With the 6581's third taken over:
+  Savage's line 0.30 to 0.98, Turbo Outrun's 0.21 to 0.61 and its distance back from
+  3.867 to 3.598 (before the change: 3.601), To Be on Top 5.524 to 3.433 dB. PROVISIONAL
+  in its size: with three voices routed any size turns the DC over, and only To Be on
+  Top speaks for a third.
+- The step is real: where the tune first routes its voices the 6581 model now swings
+  6.2 times its RMS on Turbo Outrun and the recording 5.5 (largest excursions -6.7 and
+  +5.0 against -6.5 and +4.3).
+- The leaks (`notch_leak`, `lp_leak`) turn with the low-pass tap, so the low-pass,
+  high-pass and notch modes are what they were, to the bit, negated. PROVISIONAL: the
+  notch leak's sign against the band-pass tap, which shows only with all three taps on.
+
+Rows that move, before and after the whole change:
+
+| Tune                      | Model | dB before | dB after | at its own lag | Line before | Line after | Cross pair |
+|---------------------------|-------|-----------|----------|----------------|-------------|------------|------------|
+| Bionic Commando           | 6581  | 3.543     | 3.532    |                | 0.30        | 0.31       | 0.32       |
+| Cauldron II Remix         | 6581  | 4.979     | 4.816    |                | 0.27        | 0.76       | 0.37       |
+| CiaTno                    | 6581  | 3.054     | 2.897    |                | 0.53        | 0.70       | 0.45       |
+| Cybernoid II              | 6581  | 2.579     | 2.354    |                | 0.66        | 0.93       | 0.66       |
+| Dazzler                   | 6581  | 3.103     | 2.690    |                | 0.25        | 0.91       | 0.86       |
+| Delta                     | 6581  | 5.346     | 5.202    | 4.541          | 0.43        | 0.61       | 0.78       |
+| Delta Run                 | 6581  | 7.504     | 7.406    | 3.172          | 0.07        | 0.07       | 0.57       |
+| DOG                       | 6581  | 5.929     | 5.920    |                | 0.46        | 0.60       | 0.56       |
+| Follow That Storm         | 6581  | 9.310     | 9.259    | 2.731          | 0.13        | 0.21       | 0.62       |
+| Funny Song                | 6581  | 6.316     | 6.327    | 4.040          | 0.48        | 0.96       | 0.73       |
+| Garrys Glittering Saliva  | 6581  | 4.276     | 4.234    |                | 0.30        | 0.17       | 0.13       |
+| Hawkeye                   | 6581  | 2.579     | 2.502    |                | 0.55        | 0.85       | 0.90       |
+| Liberty Lemmings          | 6581  | 2.759     | 2.111    |                | 0.66        | 0.93       | 0.93       |
+| Medieval Party            | 6581  | 3.753     | 3.207    |                | 0.56        | 0.95       | 0.94       |
+| Noisy Pillars 2015        | 6581  | 2.796     | 2.132    |                | 0.31        | 0.94       | 0.89       |
+| RoboCop 3                 | 6581  | 3.585     | 3.574    |                | 0.39        | 0.68       | 0.53       |
+| Savage                    | 6581  | 1.686     | 1.674    |                | 0.30        | 0.99       | 0.30       |
+| Suntan Flower             | 6581  | 2.423     | 2.449    |                | 0.38        | 0.93       | 0.68       |
+| TND Intro 2020            | 6581  | 6.662     | 6.671    |                | 0.60        | 0.65       | 0.71       |
+| Turbo Outrun              | 6581  | 2.719     | 2.753    |                | 0.33        | 0.90       | 0.25       |
+| Up the Ante Guys          | 6581  | 3.557     | 3.033    |                | 0.31        | 0.87       | 0.33       |
+| William Wobbler           | 6581  | 4.739     | 4.746    |                | 0.26        | 0.27       | 0.94       |
+| You Dont Get to Rush This | 6581  | 4.549     | 4.122    |                | 0.66        | 0.87       | 0.54       |
+| Cauldron II Remix         | 8580  | 3.541     | 2.848    |                | 0.40        | 0.77       | 0.37       |
+| CiaTno                    | 8580  | 2.887     | 2.694    |                | 0.31        | 0.42       | 0.45       |
+| Cybernoid II              | 8580  | 2.296     | 1.276    |                | 0.43        | 0.99       | 0.66       |
+| Dazzler                   | 8580  | 2.705     | 2.099    |                | 0.20        | 0.95       | 0.86       |
+| Delta                     | 8580  | 2.247     | 1.200    |                | 0.29        | 1.00       | 0.77       |
+| Delta Run                 | 8580  | 3.270     | 2.263    |                | 0.18        | 0.91       | 0.87       |
+| DOG                       | 8580  | 3.084     | 2.980    |                | 0.80        | 0.93       | 0.56       |
+| Follow That Storm         | 8580  | 5.607     | 5.681    | 1.556          | 0.16        | 0.15       | 0.30       |
+| Funny Song                | 8580  | 4.925     | 4.857    | 5.717          | 0.81        | 0.93       | 0.73       |
+| Garrys Glittering Saliva  | 8580  | 3.843     | 3.332    |                | 0.40        | 0.80       | 0.13       |
+| Hawkeye                   | 8580  | 2.371     | 2.316    |                | 0.56        | 0.86       | 0.90       |
+| Liberty Lemmings          | 8580  | 2.666     | 1.948    |                | 0.60        | 0.94       | 0.93       |
+| Medieval Party            | 8580  | 3.442     | 2.618    |                | 0.51        | 0.97       | 0.94       |
+| Noisy Pillars 2015        | 8580  | 2.825     | 1.676    |                | 0.25        | 0.98       | 0.89       |
+| RoboCop 3                 | 8580  | 3.898     | 3.861    |                | 0.51        | 0.77       | 0.53       |
+| Savage                    | 8580  | 2.177     | 2.172    |                | 0.30        | 0.98       | 0.30       |
+| Suntan Flower             | 8580  | 2.212     | 1.359    |                | 0.17        | 0.97       | 0.68       |
+| TND Intro 2020            | 8580  | 2.032     | 1.027    |                | 0.59        | 0.98       | 0.66       |
+| Turbo Outrun              | 8580  | 3.601     | 3.598    |                | 0.22        | 0.61       | 0.25       |
+| Up the Ante Guys          | 8580  | 3.511     | 3.231    |                | 0.40        | 0.60       | 0.33       |
+| William Wobbler           | 8580  | 4.134     | 4.109    |                | 0.23        | 0.26       | 0.94       |
+| You Dont Get to Rush This | 8580  | 3.753     | 3.485    |                | 0.84        | 0.85       | 0.54       |
+
+- 37 distances fall, 6 rise, 27 stay (within 0.005 dB). The rises: Follow That Storm
+  0.074 (8580) at the pinned lag, where its own alignment now gives 1.556; Turbo Outrun
+  0.034, Suntan Flower 0.026, Funny Song 0.011, TND Intro 2020 0.009 and William
+  Wobbler 0.007 (6581). The line-held waveform rises by more than 0.02 on 39 pairs and
+  falls on one (Garrys Glittering Saliva on the 6581, 0.30 to 0.17; its distance falls).
+- Four tunes' own alignment moves, each to where the waveform agrees: Delta (6581) to
+  4.541, Funny Song (6581) to 4.040, Follow That Storm to 2.731 and 1.556, Delta Run
+  (6581) to 3.172 and from MISMATCH to MATCH. Funny Song on the 8580 moves the other
+  way, to 5.717, with a better waveform at the pinned lag: the distance's alignment
+  again, not the chip.
+- Delta Run's rise in the joint fit was this: its ring-modulated voice plays past the
+  filter against filtered voices, and with the ring bit's sense wrong the two faults
+  cancelled. Now 2.263 on the 8580 (before the joint fit 2.557), line 0.18 to 0.91; on
+  the 6581 3.172 at the lag from before the joint fit (3.313 then).
+- Bionic Commando on the 8580 does not move (3.057, line 0.39): its fault is another.
+- Still far under their cross pairs on the line and not moved: William Wobbler (0.27
+  against 0.94) and Mega Apocalypse (0.26 against 0.88). Not looked into; the timing
+  guess is ruled out for the tunes above, not for these two.
+
+The manifest's sample tunes that are not among the 35, the same way:
+
+| Tune                | Model | dB before | dB after | Line before | Line after |
+|---------------------|-------|-----------|----------|-------------|------------|
+| Myth                | 6581  | 3.835     | 3.800    | 0.59        | 0.70       |
+| Myth                | 8580  | 4.490     | 4.008    | 0.57        | 0.86       |
+| Great Giana Sisters | 6581  | 3.772     | 3.660    | 0.40        | 0.40       |
+| Great Giana Sisters | 8580  | 4.438     | 3.310    | 0.22        | 0.29       |
+| To Be on Top        | 6581  | 2.776     | 2.625    | 0.83        | 0.66       |
+| To Be on Top        | 8580  | 5.676     | 3.433    | 0.51        | 0.51       |
+| Arkanoid            | 6581  | 2.856     | 2.856    | 0.80        | 0.80       |
+| Arkanoid            | 8580  | 2.425     | 2.425    | 0.91        | 0.91       |
+| Rawsynth            | 6581  | 1.201     | 1.201    | 1.00        | 1.00       |
+| Rawsynth            | 8580  | 0.512     | 0.512    | 1.00        | 1.00       |
+
+- To Be on Top's line falls on the 6581 (0.83 to 0.66) while its distance falls; Great
+  Giana Sisters scored 3.463 on the 6581 with the share handed back as it was. Both
+  route one or two voices under samples, where the share's size decides the level and a
+  third is not measured. Open.
+- Beyond Castle Wolfenstein has too little sound in 30 s to align, before and after.
+
+Checks: 437 tests pass (the drawn curve `FilterParams::response` follows the taps; a
+new test holds the three signs; the routed-share test now expects the DC turned over
+and a step on the 8580; one test of the grain lab compared a zero by its sign bit).
+`core_probe golden`: the 40 lines of the chip, the runner and the fixtures with a
+filter change, the 40 of the fixtures without one do not. `core_probe bench`: the
+filtered cycle costs what it did (12.6 and 10.0 ns). The site's wasm from Node: the
+three demo tunes and Savage render finite and the same twice, and differ from the
+committed build.
+
+The site's ten: Savage 1.67 and 2.17, CiaTno 2.90 and 2.69, Dazzler 2.69 and 2.10,
+William Wobbler 4.75 and 4.11; the other six do not move. 6581 mean of ten 3.3 dB.
