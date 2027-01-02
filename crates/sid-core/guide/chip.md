@@ -460,6 +460,10 @@ voice sounds: a click, or, changed thousands of times a second, a sound of its o
   back upside down: with all three voices through it the steady level is its own size
   the other way up, so samples through the volume register keep their loudness and
   come out inverted (measured on two tunes, both chips).
+- **6581**: voice 3 switched off with `$80` of `$D418`, while it goes past the filter,
+  takes its share of that level away with its sound, so setting or clearing the bit
+  moves the output (published voltmeter readings of one chip, and one recording). On
+  the 8580 the share is taken to stay (provisional).
 
 - **6581 only**: the sixteen values are not evenly spaced. Volume 8 passes 0.62 of what
   15 does, where an even scale gives 0.53; the steps shrink toward 15 (measured on 13

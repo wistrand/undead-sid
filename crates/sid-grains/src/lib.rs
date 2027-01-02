@@ -696,10 +696,17 @@ impl Slot {
     /// The routing and mode registers with no voice routed and no mode on. Voice 3's
     /// off bit goes too if the voice was routed: on the chip it silences the voice
     /// only when it goes past the filter, so a routed one would vanish here.
+    /// As values: a grain's first such write is held, the later ones are queued.
+    fn bypassed(registers: &[u8; 25]) -> (u8, u8) {
+        let (routing, mode) = (registers[0x17], registers[0x18]);
+        (routing & 0xF0, mode & if routing & 0x04 != 0 { 0x0F } else { 0x8F })
+    }
+
+    /// [Self::bypassed] of a write the tune makes after the branch, at its cycle.
     fn enqueue_bypass(&mut self, cycle: u64) {
-        let (routing, mode) = (self.registers[0x17], self.registers[0x18]);
-        self.runner.enqueue(cycle, 0x17, routing & 0xF0);
-        self.runner.enqueue(cycle, 0x18, mode & if routing & 0x04 != 0 { 0x0F } else { 0x8F });
+        let (routing, mode) = Self::bypassed(&self.registers);
+        self.runner.enqueue(cycle, 0x17, routing);
+        self.runner.enqueue(cycle, 0x18, mode);
     }
 
     /// Whether the pitch `voice` is being given by the write at `cycle`, once the
@@ -820,7 +827,12 @@ impl Slot {
             }
         }
         if edit.bypass {
-            self.enqueue_bypass(self.branch);
+            // The engine's own doing, not the tune's: held, so that the voices' DC
+            // leaving the filter makes no step under every grain's attack
+            // ([sid_core::Sid::write_held]). The runner stands at the branch.
+            let (routing, mode) = Self::bypassed(&self.registers);
+            self.runner.write_held(0x17, routing);
+            self.runner.write_held(0x18, mode);
         }
         self.runner.set_muted(self.muted);
     }
@@ -1398,7 +1410,8 @@ mod tests {
                     out.push(RegWrite { cycle, addr: voice * 7 + 3, val: (w >> 8) as u8 });
                 }
             }
-            if edit.bypass && which.map_or(true, |a| a == 0x17 || a == 0x18) {
+            // At the branch the bypass is a held write, not one of the list ([whole_edited]).
+            if edit.bypass && which.is_some_and(|a| a == 0x17 || a == 0x18) {
                 out.push(RegWrite { cycle, addr: 0x17, val: reg[0x17] & 0xF0 });
                 out.push(RegWrite { cycle, addr: 0x18, val: reg[0x18] & if reg[0x17] & 4 != 0 { 0x0F } else { 0x8F } });
             }
@@ -1431,6 +1444,34 @@ mod tests {
 
     fn whole(capture: &Capture, writes: &[RegWrite], rate: u32) -> Vec<f32> {
         trace::render_clocked(capture.model, writes, capture.total_cycles, rate, capture.hiss, capture.clock_hz)
+    }
+
+    /// The tune with `edit` in force from sample `start` on, rendered whole. A bypass
+    /// is made at the branch as the engine makes it: held ([sid_core::Sid::write_held]).
+    fn whole_edited(capture: &Capture, start: u64, edit: Edit, rate: u32) -> Vec<f32> {
+        let branch = capture.cycle_of(start, rate);
+        let writes = edited(capture, branch, edit);
+        if !edit.bypass {
+            return whole(capture, &writes, rate);
+        }
+        let mut runner = SidRunner::with_clock(capture.model, rate, capture.clock_hz);
+        runner.set_noise_floor(capture.hiss);
+        for w in &writes {
+            runner.enqueue(w.cycle, w.addr, w.val);
+        }
+        let mut out = vec![0.0f32; (capture.total_cycles * rate as u64 / capture.clock_hz as u64) as usize];
+        let (before, after) = out.split_at_mut(start as usize);
+        runner.process(before);
+        assert_eq!(runner.cycle(), branch);
+        let mut reg = [0u8; 25];
+        for w in capture.writes.iter().take_while(|w| w.cycle < branch) {
+            reg[w.addr as usize] = w.val;
+        }
+        let (routing, mode) = Slot::bypassed(&reg);
+        runner.write_held(0x17, routing);
+        runner.write_held(0x18, mode);
+        runner.process(after);
+        out
     }
 
     #[test]
@@ -1469,7 +1510,7 @@ mod tests {
                         for part in grain.chunks_mut(1 + round * 13) {
                             slot.render(capture, rate, part);
                         }
-                        let want = if edit == Edit::NONE { reference.clone() } else { whole(capture, &edited(capture, capture.cycle_of(start, rate), edit), rate) };
+                        let want = if edit == Edit::NONE { reference.clone() } else { whole_edited(capture, start, edit, rate) };
                         for (i, (a, b)) in grain.iter().zip(&want[start as usize..]).enumerate() {
                             assert_eq!(a.to_bits(), b.to_bits(), "{what}: sample {i} of the grain");
                         }
@@ -1520,7 +1561,7 @@ mod tests {
             slot.begin(capture, rate, start, edit, 3, 0, None);
             let mut grain = vec![0.0f32; 12_000];
             slot.render(capture, rate, &mut grain);
-            let want = whole(capture, &edited(capture, capture.cycle_of(start, rate), edit), rate);
+            let want = whole_edited(capture, start, edit, rate);
             for (i, (a, b)) in grain.iter().zip(&want[start as usize..]).enumerate() {
                 assert_eq!(a.to_bits(), b.to_bits(), "from {start}: sample {i}");
             }

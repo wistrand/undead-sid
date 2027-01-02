@@ -81,6 +81,21 @@ const VOICE_DC_SHARE_6581: f64 = 1.0 / 3.0;
 /// there is a 1 ms spike.
 const VOICE_DC_SHARE_8580: f64 = 1.0 / 3.0;
 
+/// On the 6581, voice 3 switched off ($18 bit 7) while it goes past the filter takes its
+/// share of the DC out of the mix, as it takes its sound.
+///
+/// MEASURED, two ways (findings-measurements.md, "Voice 3 off and the DC", 2027-01-02).
+/// Published voltmeter readings of a 6581 R1 ("The C64 Digi", C=Hacking 20): with voice 1
+/// through the low-pass, voice 3 off and volume 15 the output sits at its volume 0 level,
+/// one direct share against one inverted, where a third share would show. And Hawkeye's
+/// MOS6581R4 recording at 15.3 s, where the tune routes voice 3 and clears the bit in one
+/// frame: the step there is a third the size the model made with the share kept, and
+/// nearer with it cut.
+///
+/// The 8580 keeps the share. PROVISIONAL: its recording of the same moment is a small
+/// step the other way, nearer to the share kept, and nothing else speaks for it.
+const VOICE_3_OFF_CUTS_DC_6581: bool = true;
+
 /// The three-voice full-scale sum, in the mixer's integer units: three voices swinging
 /// half the waveform DAC's range each way at full envelope. A voice held at the top of
 /// the DAC on the 6581 is further than that from its zero ([VOICE_ZERO_6581]).
@@ -261,11 +276,14 @@ impl Sid {
     /// Call after any of them changes.
     fn derive_mix(&mut self) {
         self.vol = volume_gain(self.model, self.mode_vol);
-        // The DC share of the routed voices (6581) moves with them: out of the direct
-        // path, into the filter. Routing bits alone decide it: a muted or 3OFF voice
-        // keeps its offset.
+        // The DC share of the routed voices moves with them: out of the direct path,
+        // into the filter. On the 6581 a voice 3 that is off ($18 bit 7) and not routed
+        // is cut from the mixer, and its share goes with it ([VOICE_3_OFF_CUTS_DC_6581]).
+        // A voice muted by the host keeps its offset: that is not the chip's doing.
         self.moved = self.voice_dc * (self.res_filt & 7).count_ones() as f64;
-        self.dc = self.vol_dc - self.moved;
+        let off = self.mode_vol & 0x80 != 0 && self.res_filt & 4 == 0;
+        let cut = if off && matches!(self.model, ChipModel::Mos6581) && VOICE_3_OFF_CUTS_DC_6581 { self.voice_dc } else { 0.0 };
+        self.dc = self.vol_dc - self.moved - cut;
         self.bias = self.moved * FULL_SCALE;
         // Each voice routes to the filter (its $17 bit) or the direct path. 3OFF ($18
         // bit 7) mutes voice 3 only when it is NOT filter-routed (the documented
@@ -504,6 +522,29 @@ impl Sid {
         self.derive_mix();
     }
 
+    /// Where the output stage rests with the registers as they are and the filter
+    /// settled: the DC the coupling works against. The low-pass tap hands the routed
+    /// voices' share back inverted; the other taps pass none of it.
+    fn rest_level(&self) -> f64 {
+        let back = if self.mode_vol & crate::filter::MODE_LP != 0 { -self.moved } else { 0.0 };
+        (self.dc + back) * self.vol
+    }
+
+    /// A register write whose change of the resting level is kept out of the output:
+    /// the coupling state is moved by the difference, as if the chip had long stood
+    /// with the new value. For a write a host makes of its own accord to the routing or
+    /// the mode ($17, $18), where the step a real chip would make is no part of the
+    /// music: a grain taking its voices out of the filter (sid-grains). Never for a
+    /// tune's own writes, whose steps are the chip's sound. It covers the voices' share
+    /// of the DC and a settled filter. Not covered: a sounding voice's own offset (its
+    /// waveform's mean away from the voice zero, times its envelope), which the
+    /// low-pass also hands back inverted, and a filter still moving.
+    pub fn write_held(&mut self, addr: u8, val: u8) {
+        let before = self.rest_level();
+        self.write(addr, val);
+        self.ac += self.rest_level() - before;
+    }
+
     /// Override the mixer DC the volume register scales (harness sweeps; 0 restores the
     /// pre-2026-12-11 chip, on which volume-register samples are inaudible). Like the
     /// filter params, an override is not serialized.
@@ -736,6 +777,29 @@ mod tests {
         for _ in 0..1000 {
             sid.clock();
             assert_eq!(sid.output(), 0.0);
+        }
+    }
+
+    /// Voice 3 off, past the filter: the 6581's DC loses that voice's share; the 8580's
+    /// does not (PROVISIONAL there). Routed, the bit does nothing to either.
+    #[test]
+    fn voice_3_off_takes_its_dc_share_on_the_6581() {
+        for (model, cut) in [(ChipModel::Mos6581, true), (ChipModel::Mos8580, false)] {
+            let dc_at = |routing: u8, mode_vol: u8| {
+                let mut sid = Sid::new(model);
+                sid.write(0x17, routing);
+                sid.write(0x18, mode_vol);
+                sid.dc
+            };
+            let share = voice_dc(model, volume_dc(model));
+            let lost = dc_at(0x00, 0x0F) - dc_at(0x00, 0x8F);
+            assert!((lost - if cut { share } else { 0.0 }).abs() < 1e-12, "{model:?}");
+            assert_eq!(dc_at(0x04, 0x1F), dc_at(0x04, 0x9F), "{model:?}: a routed voice 3 is not off");
+            // The article's case: voice 1 through the low-pass, voice 3 off. One share
+            // direct, one to come back inverted: nothing left at DC on the 6581.
+            if cut {
+                assert!((dc_at(0x01, 0x9F) - share).abs() < 1e-12);
+            }
         }
     }
 
@@ -1050,7 +1114,8 @@ mod tests {
                         }
                         assert_eq!(sid.vol, 1.0);
                         assert_eq!(sid.moved, sid.voice_dc * routing.count_ones() as f64);
-                        assert_eq!(sid.dc, sid.vol_dc - sid.moved);
+                        let cut = if off & 0x80 != 0 && routing & 4 == 0 { sid.voice_dc } else { 0.0 };
+                        assert_eq!(sid.dc, sid.vol_dc - sid.moved - cut);
                     }
                 }
             }

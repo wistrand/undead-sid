@@ -165,6 +165,12 @@ impl SidRunner {
         self.sid.start_settled(mode_vol);
     }
 
+    /// [Sid::write_held], now: at the cycle the runner has reached, ahead of whatever
+    /// is queued for it.
+    pub fn write_held(&mut self, addr: u8, val: u8) {
+        self.sid.write_held(addr, val);
+    }
+
     pub fn cycle(&self) -> u64 {
         self.cycle
     }

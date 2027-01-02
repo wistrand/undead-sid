@@ -191,6 +191,8 @@ recorded so nobody re-litigates them. PROVISIONAL marks what is still a stand-in
 | 6581 voice zero         | DAC code 1536 (`VOICE_ZERO_6581`); 8580 mid (PROVISIONAL)   | held voices under samples, Parallax, Dazzler: three ways, 2026-12-30        |
 | Filter tap signs        | low-pass and high-pass inverted, band-pass not; see below   | waveform against 70 recordings, both chips, 2026-12-30                      |
 | Routed voices' DC       | goes through the filter with them, on both chips; see below | Savage, Turbo Outrun: samples upside down otherwise, 2026-12-30             |
+| Voice 3 off, its DC     | 6581: gone with the voice; 8580: kept (PROVISIONAL)         | published voltmeter readings of an R1; Hawkeye at 15.3 s, 2027-01-02        |
+| A host's own routing write| `Sid::write_held`: no step; never for a tune's write        | the grain engine's bypass, 2027-01-02                                       |
 | 8580 filter cutoff      | linear, base 30 Hz + 6.0 Hz/step                            | transfer measurement on RoboCop 3: null at ~420 Hz for fc=64                |
 | 8580 notch depth        | `notch_leak` 0.04 (BP-phased residue, eps*Q = -20 dB)       | measured null ~20 dB deep; an ideal SVF null is 25+ dB too deep             |
 | 8580 resonance          | Q 0.707 to 2.4 linear in res                                | measured null width matches Q 2.4 exactly (-10.7 dB at +-6 percent)         |

@@ -3370,3 +3370,97 @@ Tried and not kept in this pass (both exact):
 |------------------------------------------------------------------------|----------------------------------------------------------------------|
 | fused Stage-2 `dot8_pair(w, ra, rb)`                                   | LLVM SLP emitted heavy `shufps` de-interleaving across 8 XMM accumulators |
 | division-free `(pos_i, pos_p, pos_ur)` sample clock in `SidRunner::process` | +0.8 to 0.95 ns/cycle native from extra live state across the inner loop |
+
+## Voice 3 off and the DC (2027-01-02)
+
+A published measurement contradicted a rule in `Sid::derive_mix` that no measurement of
+ours stood behind: "a voice 3 that is off keeps its DC share".
+
+The source: "The C64 Digi" (Harbron, Hársfalvi, Judd; C=Hacking 20), section "Tests and
+results": voltmeter readings at the audio output of one 6581 R1. Not emulator source.
+
+| Registers                                   | Reading | Against volume 0 (5.43 V) | The model                        |
+|---------------------------------------------|---------|---------------------------|----------------------------------|
+| `$D418=$0F`                                 | 6.15 V  | +0.72 V                   | the volume DC                    |
+| `$D417=$0F`, `$D418=$0F` (no filter output) | 5.39 V  | -0.04 V                   | 0                                |
+| one voice direct, two routed, no output     | 5.69 V  | +0.26 V, 36% of 0.72      | a third (`VOICE_DC_SHARE_6581`)  |
+| `$D417=$01`, `$D418=$9F`                    | 5.41 V  | -0.02 V                   | was a third; now 0               |
+
+The article also states that the filter inverts and that a routing change under an open
+filter output clicks by twice the voice's DC: the tap signs and the routed share of
+2026-12-30, from a source those were not fitted on.
+
+The last row is voice 1 through the low-pass, voice 3 off, volume 15. Voice 2's share
+and voice 1's inverted share cancel; the reading leaves nothing for voice 3. The model
+kept voice 3's share and stood a third of the volume DC off.
+
+The change: on the 6581, voice 3 off and not routed takes its share out of the mix
+(`VOICE_3_OFF_CUTS_DC_6581` in `chip.rs`). A voice muted by the host keeps its share.
+
+Checked on a recording. Of the cached traces of every tune fetched, one holds voice 3
+off past the filter with the volume up: Hawkeye, from its start to 15.32 s, where it
+routes voice 3 and clears the bit in one frame (`$17=$F4`, `$18=$1F`). The step there,
+2 to 40 Hz, model and recording aligned on that second and matched in level, in units
+of the 100 to 2000 Hz RMS of the stretch:
+
+| Chip | Recording's peak | Model, share kept | Model, share cut |
+|------|------------------|-------------------|------------------|
+| 6581 | -0.76            | -2.26             | -1.26            |
+| 8580 | +0.18            | +0.10             | +0.02            |
+
+The 6581's step is nearer with the share cut, and still 1.7 times the recording's: open
+(the share's size on an R4, the filter's settling at that cutoff, or the capture
+chain's corner; not looked into). The 8580's recording is nearer to the share kept, so
+the 8580 is left as it was. PROVISIONAL there: one small step on one tune.
+
+Harness, stick v3, 30 s, Hawkeye, pinned to the lag before: 6581 distance 2.502 to
+2.498 dB, waveform 0.863 (0.853 held to one line) both times; 8580 unchanged to the
+last digit. No other tune in the set can move: none has the bit set past the filter.
+`core_probe golden` is the same text before and after (no fixture sets it either),
+`./scripts/verify-wasm.sh` agrees on its 20 cases.
+
+Two more of the article's readings, recorded and not acted on:
+
+- One voice direct with its envelope open and the waveform DAC held (pulse at zero
+  frequency): 5.29 V at `$FFF`, 6.34 V at 0, 5.70 V with the envelope closed. The
+  closed level sits 61% of the way up the DAC's range, near 2500 of 4095, on that R1.
+  `VOICE_ZERO_6581` was fitted on R4 recordings and is lower. Different revisions;
+  not a contradiction on its own.
+- With no waveform selected the output reads as it does at `$FFF`.
+
+## A grain's bypass without its step (2027-01-02)
+
+Under the shared filter every grain takes its voices out of the chip's own filter at
+its first sample (`Slot::begin`). Since the routed voices' DC comes back inverted
+through the low-pass (2026-12-30), that write moved the resting level by up to twice
+the voices' share, once for every grain, decaying through the grain's attack at the
+coupling's 6.5 Hz. Reported from the plugin on a held note: 5 to 40 Hz up 31 dB on the
+6581 with three voices routed.
+
+The change: the two writes at the branch are held (`Sid::write_held`): the coupling
+state is moved by the difference of `Sid::rest_level` before and after. The tune's own
+writes, and the bypass of a write the tune makes later, are as they were.
+
+Measured with `render_grains` (`--bus lp --bus-cutoff 1024 --bus-res 0 --attack 5`,
+preset amber-haze, 48 kHz, 6 s, the first half second left out, left channel) on a
+scratch trace: one saw held at sustain 15 on voice 1, `$18=$1F`, cutoff 1024,
+resonance 0, and `$17` as in the table. Band: RMS of 5 to 40 Hz, dBFS.
+
+| Chip | `$17` | Mean before | Peak before | Band before | Mean after | Peak after | Band after |
+|------|-------|-------------|-------------|-------------|------------|------------|------------|
+| 6581 | `$00` | -0.0088     | -9.78       | -49.46      | -0.0088    | -9.78      | -49.46     |
+| 6581 | `$01` | -0.1066     | -5.98       | -29.08      | -0.0336    | -8.71      | -40.36     |
+| 6581 | `$07` | -0.2580     | -2.08       | -20.90      | -0.0336    | -8.71      | -40.36     |
+| 8580 | `$00` | -0.0022     | -8.61       | -63.50      | -0.0022    | -8.61      | -63.50     |
+| 8580 | `$01` | +0.0033     | -8.79       | -53.74      | -0.0030    | -8.61      | -60.84     |
+| 8580 | `$07` | +0.0159     | -9.15       | -44.05      | -0.0030    | -8.61      | -60.84     |
+
+What is left on the 6581 (9 dB over the unrouted case) no longer grows with the number
+of routed voices. INFERRED: it is the sounding voice's own offset, a saw's mean above
+`VOICE_ZERO_6581` times its envelope, which the low-pass also handed back inverted and
+which the held write does not know. Not corrected: it would need each waveform's mean.
+Open: whether it matters by ear; the heavier remedy is checkpoints made with the bypass
+in force throughout.
+
+The grain parity test (`a_grain_before_its_window_is_the_tune_edited_from_its_first_sample`)
+holds a bypassed grain to a whole render that makes the same held writes at the branch.

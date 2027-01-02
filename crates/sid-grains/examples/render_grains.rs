@@ -5,7 +5,7 @@
 //!        [--rate HZ] [--model 6581|8580] [--clock pal|ntsc] [--seed N] [--tail FRAMES]
 //!        [--voices 1|2|3] [--pulse N] [--pulse-scatter N] [--hold]
 //!        [--bus follow|lp|bp|hp|notch] [--bus-cutoff 0..2047] [--bus-res 0..15] [--drive X]
-//!        [--twin CENTS] [--place random|voice|pitch] [--split CENTS]
+//!        [--twin CENTS] [--place random|voice|pitch] [--split CENTS] [--attack PERCENT]
 //!
 //! The second and third lines are the settings beyond the prototype's: how many voices
 //! a grain plays, its pulse width moved (signed, in register steps) and scattered, a
@@ -39,7 +39,7 @@ const PRESETS: [(&str, u64, bool, u64, u32, u64, i32, u32, i32); 5] = [
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: render_grains <trace.regstream> <out.wav> [--preset NAME] [--secs N] [--grains N] [--rate HZ] [--model 6581|8580] [--clock pal|ntsc] [--seed N] [--tail FRAMES] [--voices 1|2|3] [--pulse N] [--pulse-scatter N] [--hold] [--bus follow|lp|bp|hp|notch] [--bus-cutoff N] [--bus-res N] [--drive X] [--twin CENTS] [--place random|voice|pitch] [--split CENTS]");
+        eprintln!("usage: render_grains <trace.regstream> <out.wav> [--preset NAME] [--secs N] [--grains N] [--rate HZ] [--model 6581|8580] [--clock pal|ntsc] [--seed N] [--tail FRAMES] [--voices 1|2|3] [--pulse N] [--pulse-scatter N] [--hold] [--bus follow|lp|bp|hp|notch] [--bus-cutoff N] [--bus-res N] [--drive X] [--twin CENTS] [--place random|voice|pitch] [--split CENTS] [--attack PERCENT]");
         std::process::exit(2);
     }
     let option = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str);
@@ -98,7 +98,7 @@ fn main() {
         spread: 0.7,
         place,
         twin_cents: number("--twin", 0) as u32,
-        attack: 0.5,
+        attack: number("--attack", 50).min(100) as f32 / 100.0,
         jitter: 0.0,
         release: 1.0,
         burst: 0,

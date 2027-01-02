@@ -120,8 +120,13 @@ so that a repeated write does not shift twice.
 - Pulse width: an offset added to each voice's 12-bit width, kept between
   `PULSE_LOW` and `PULSE_HIGH` unless the tune's own is outside. Recomputed from
   the unmodified pair when either byte is written.
-- Bypass, under the shared filter: the routing and mode bits cleared (`Slot::enqueue_bypass`),
-  again whenever the tune writes either register.
+- Bypass, under the shared filter: the routing and mode bits cleared (`Slot::bypassed`),
+  again whenever the tune writes either register (`Slot::enqueue_bypass`). At the
+  branch the two writes are held (`SidRunner::write_held`, `Sid::write_held`): the
+  coupling state is moved by the change of the resting level, so the routed voices'
+  DC leaving the filter makes no step under each grain's attack. Always make a write
+  the engine invents to `$17` or `$18` this way; never one the tune makes. Measured
+  2027-01-02 (findings-measurements.md, "A grain's bypass without its step").
 - Held arpeggios and an anchored voice: frequency writes of the tune left out
   (`Capture::in_arpeggio`, `Slot::near_anchor`). What passes is written as both bytes
   from the unmodified pair: the chip may have missed the other.
