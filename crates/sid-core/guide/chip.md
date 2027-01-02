@@ -456,10 +456,12 @@ voice sounds: a click, or, changed thousands of times a second, a sound of its o
 - **Both**: a voice sent through the filter takes its share of that level with it, so
   switching a voice's filter bit moves the output too (measured on the 6581 on one
   tune, Beyond Castle Wolfenstein, whose speech is made that way; provisional in its
-  amount, and the 8580's taken to be the same share). The low-pass hands the share
-  back upside down: with all three voices through it the steady level is its own size
-  the other way up, so samples through the volume register keep their loudness and
-  come out inverted (measured on two tunes, both chips).
+  amount, since on the 6581 one routed voice under the low-pass wants about a quarter
+  while three under LP+BP want slightly over a third; on the 8580 both agree near 0.38,
+  taken as a third on both). The low-pass hands the share back upside down: with all
+  three voices through it the steady level is its own size the other way up, so samples
+  through the volume register keep their loudness and come out inverted (measured on
+  two tunes, both chips).
 - **6581**: voice 3 switched off with `$80` of `$D418`, while it goes past the filter,
   takes its share of that level away with its sound, so setting or clearing the bit
   moves the output (published voltmeter readings of one chip, and one recording). On
@@ -468,12 +470,15 @@ voice sounds: a click, or, changed thousands of times a second, a sound of its o
 - **6581 only**: the sixteen values are not evenly spaced. Volume 8 passes 0.62 of what
   15 does, where an even scale gives 0.53; the steps shrink toward 15 (measured on 13
   recordings of one chip; a second chip shows the same shape). The 8580's are even.
-- **6581 only**: a voice's level is counted from a point three eighths of the way up
-  its waveform, not from the middle. So an open envelope moves that steady level by
-  itself: each note carries its envelope as a low thump, and a voice held at one level
-  under an open envelope changes how loud volume-register samples are. Three voices
-  held at the bottom leave a sixth of the level, one leaves 0.7 (measured). The 8580's
-  point is taken as the middle (not measured).
+- **Both**: a voice's level is not counted from the middle of its waveform. On the 6581
+  the zero sits below mid code (about three eighths of the way up, DAC code 1536); on
+  the 8580 it sits above mid code (about three fifths of the way up, DAC code 2400). So
+  on both chips an open envelope moves the steady level by itself: each note carries
+  its envelope as a low thump (of opposite sign on the two revisions), and a voice held
+  at one level under an open envelope changes how loud volume-register samples are. On
+  the 6581 three voices held at the bottom leave a sixth of the level, one leaves 0.7
+  (measured); on the 8580 opening direct voices boosts volume-register samples because
+  the voice pedestal adds to the chip's negative volume DC (measured).
 
 - Model: yes, at the measured levels. Whether the level's sign is the chip's own or
   the recording equipment's is not known. What voices held at the top add is not

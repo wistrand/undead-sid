@@ -18,6 +18,8 @@
 //! tricks) return live values.
 
 pub mod bank;
+pub mod basic;
+pub mod basic_host;
 pub mod capture;
 pub mod extract;
 pub mod json;
@@ -110,6 +112,9 @@ pub enum Tune {
     Rsid(rsid::RsidPlayer),
     /// Sidplayer music (a `.MUS` file), played by rule: no 6502 runs (mus_host.rs).
     Mus(mus_host::MusHost),
+    /// A BASIC program (an RSID file with the BASIC flag), run by a small BASIC of our
+    /// own: no 6502 and no ROM (basic_host.rs). The simple ones only.
+    Basic(basic_host::BasicHost),
 }
 
 impl Tune {
@@ -129,6 +134,8 @@ impl Tune {
                 return Err(format!("subsong {subsong} out of range (a .MUS file is one song)"));
             }
             Ok(Tune::Mus(mus_host::MusHost::load_as(bytes, video)?))
+        } else if h.basic {
+            Ok(Tune::Basic(basic_host::BasicHost::load_as(bytes, subsong, video)?))
         } else if h.rsid || h.play_address == 0 {
             Ok(Tune::Rsid(rsid::RsidPlayer::load_as(bytes, subsong, video)?))
         } else {
@@ -153,6 +160,7 @@ impl Tune {
             Tune::Psid(p) => p.video,
             Tune::Rsid(p) => p.video(),
             Tune::Mus(p) => p.video(),
+            Tune::Basic(p) => p.video(),
         }
     }
 
@@ -161,6 +169,7 @@ impl Tune {
             Tune::Psid(p) => &p.header,
             Tune::Rsid(p) => &p.header,
             Tune::Mus(p) => &p.header,
+            Tune::Basic(p) => &p.header,
         }
     }
 
@@ -169,6 +178,7 @@ impl Tune {
             Tune::Psid(p) => p.frame_cycles(),
             Tune::Rsid(p) => p.frame_cycles(),
             Tune::Mus(p) => p.frame_cycles(),
+            Tune::Basic(p) => p.frame_cycles(),
         }
     }
 
@@ -177,6 +187,7 @@ impl Tune {
             Tune::Psid(p) => p.machine_time(),
             Tune::Rsid(p) => p.machine_time(),
             Tune::Mus(p) => p.machine_time(),
+            Tune::Basic(p) => p.machine_time(),
         }
     }
 
@@ -185,6 +196,7 @@ impl Tune {
             Tune::Psid(p) => p.play_frame(),
             Tune::Rsid(p) => p.play_frame(),
             Tune::Mus(p) => p.play_frame(),
+            Tune::Basic(p) => p.play_frame(),
         }
     }
 
@@ -194,6 +206,7 @@ impl Tune {
             Tune::Psid(p) => p.take_extra_writes(),
             Tune::Rsid(p) => p.take_extra_writes(),
             Tune::Mus(p) => p.take_extra_writes(),
+            Tune::Basic(_) => Vec::new(),
         }
     }
 
@@ -205,7 +218,7 @@ impl Tune {
             Tune::Psid(p) => p.busy_cycles(),
             Tune::Rsid(p) => p.busy_cycles(),
             // No code runs.
-            Tune::Mus(_) => 0,
+            Tune::Mus(_) | Tune::Basic(_) => 0,
         }
     }
 }

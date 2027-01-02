@@ -143,6 +143,7 @@ impl TuneStream {
                 Tune::Rsid(_) => "rsid",
                 Tune::Mus(_) if head.sids > 1 => "mus, six voices (assumed)",
                 Tune::Mus(_) => "mus",
+                Tune::Basic(_) => "basic",
             },
             // To the nearest whole number: an NTSC frame is 59.83 a second, a Sidplayer
             // call 60.00, and neither is 59.

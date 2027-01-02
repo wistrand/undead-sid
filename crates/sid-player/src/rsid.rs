@@ -643,7 +643,9 @@ impl RsidPlayer {
             return Err(format!("subsong {subsong} out of range (tune has {})", header.songs));
         }
         if header.basic {
-            return Err("RSID with the BASIC flag: the tune is a BASIC program, and there is no BASIC here".into());
+            // [crate::Tune] takes such a file to the BASIC host (basic_host.rs); only a
+            // caller of this host by name gets here.
+            return Err("RSID with the BASIC flag: the tune is a BASIC program, which the BASIC host plays and this one does not".into());
         }
         let mut bus = RsidBus::new(video);
         let start = header.load_address as usize;

@@ -94,29 +94,36 @@ few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
   waveform DAC is measured (steps 2 % short of doubling, 2026-12-28) and no tune's
   distance shows it, so it stays out. State of each part: "The 6581 model" in
   [architecture-chip.md](architecture-chip.md).
-- William Wobbler (ratio 1.39 on the 6581, envelope r 0.57, 2026-12-29) is not diagnosed.
-  The model is 2.0 dB farther from the R4 recording than the R3 recording is, the most
-  of the site's ten tunes ("Two real 6581s on the site's ten tunes" in
-  [findings-measurements.md](findings-measurements.md)).
+- William Wobbler (ratio 1.39 on the 6581, 1.21 on the 8580): diagnosed 2027-01-02 as a
+  capture-driver timing quirk, not a chip or CPU fault (`init` executes `CLI` right
+  before clearing `$CE70..$CE88`; a pending IRQ on a real C64 PSID driver runs `play`
+  call 1 there and wipes v1/v3 vibrato flags while flipping the frame toggle parity;
+  simulating it takes line-held waveform from 0.258 to 0.993 on 8580 and 0.265 to 0.937
+  on 6581). See "Three waveform outliers diagnosed" in
+  [findings-measurements.md](findings-measurements.md).
 - No held-out set: every tune with a recording in the manifest has been scored during
   the fits, and the site says so. Open: a set of tunes fetched and scored once, never
   fitted on, if a claim about unseen tunes is wanted.
-- Parallax (1.58 on the 6581, 1.35 on the 8580) is diagnosed, 2026-12-28: a DC level on
-  each voice that its envelope scales, which the model's centred waveform DAC does not
-  give. An offset tried by hand took it to 1.33 and 1.13. The 6581's is in since
-  2026-12-30 (`VOICE_ZERO_6581`, fitted on other tunes: Parallax 1.58 to 1.32 on that day's
-  build). Left to do: the 8580's, and what is left on Parallax after it.
-  "Parallax: a waveform DAC that is not centred" in
-  [findings-measurements.md](findings-measurements.md).
+- Parallax (was 1.58 on the 6581, 1.35 on the 8580): diagnosed 2026-12-28 as a
+  non-centred waveform DAC zero. Both revisions are now fitted (`VOICE_ZERO_6581 = 1536`
+  on 2026-12-30, ratio 1.32; `VOICE_ZERO_8580 = 2400` on 2027-01-02, ratio 1.11, with
+  every 65 to 123 Hz band below cross). The remaining residual (`145`, `170`, `322 Hz`
+  in `0..15.5 s`, where the tune has no notes below 459 Hz) was checked 2027-01-02:
+  `ac_w` (`3.5` to `10 Hz`, 0.004 dB) and MP3 coding (<= 0.3 dB) are ruled out; both
+  recordings carry a signal-dependent `-84..-93 dB` floor (~50 dB below the sawtooth
+  fundamental) that cancels in `cross` while the model sits at `-97..-106 dB`. See
+  "Parallax: a waveform DAC that is not centred" and "Partial routing and the 8580
+  voice zero" in [findings-measurements.md](findings-measurements.md).
 - Left from the joint fit of 2026-12-30 (ring modulation's sense on both chips, the
   6581's volume steps and voice zero; done, "The joint fit" in
   [findings-measurements.md](findings-measurements.md)):
   what voices held at the top of the DAC add on a 6581 (recordings of one setup give
   1.07 to 1.76 of the idle level, the model 2.4); Delta Run, worse by 0.5 dB on the
   6581 and 0.7 on the 8580 (explained and gone: the filter's sign, the next item);
-  Bionic Commando's rise on the 8580 (suspect: the sign of the band-pass and high-pass
-  taps against the direct path); what besides the ring is the wrong way up in Up the
-  Ante Guys and Bionic Commando; the 8580's voice zero; the level kept when a
+  Bionic Commando's rise on the 8580 (diagnosed 2027-01-02: un-reset voice 1 ring-source
+  phase over 0.958 s at 2851.5 Hz, not a chip or filter sign bug; 180 deg phase shift
+  returns 8580 to 2.887 dB / 0.513 line-held); the 8580's voice zero (done 2027-01-02:
+  `VOICE_ZERO_8580 = 2400`, four independent measurements); the level kept when a
   ring-modulated triangle is switched off (PROVISIONAL, two tunes); why the later
   releases' 8580 recordings play idle sample tunes twelve times as loud as the model.
 - The filter's tap signs (2026-12-30, done): low-pass and high-pass inverted against
@@ -124,12 +131,16 @@ few, never the raw `FilterParams`, whose other fields (`notch_leak`, `lp_leak`,
   and given to the 8580 too. Mean distance of 35 tunes 3.87 to 3.75 dB (6581) and 3.08
   to 2.79 (8580); 37 fall, 6 rise by 0.07 or less. It takes back Delta Run's rise from
   the joint fit. "The filter's sign" in
-  [findings-measurements.md](findings-measurements.md). Left after it: William Wobbler
-  and Mega Apocalypse still read far under their cross pairs with the waveform held to
-  one line (cause unknown; a sign or a delay between voices is the first thing to
-  look for, the way Dazzler's was found); the size of the routed share on the 8580
-  and the level with one or two voices routed under samples (To Be on Top, Great Giana
-  Sisters); the notch leak's sign with all three taps on.
+  [findings-measurements.md](findings-measurements.md). Partial routing checked
+  2027-01-02 ("Partial routing and the 8580 voice zero"): on the 8580, 1 voice under LP
+  (To Be on Top) and 3 under LP+BP (Turbo Outrun) agree at ~0.38, within 0.01 dB of
+  1/3; on the 6581, 0 routed matches `VOLUME_DC_6581`, 1 under LP (To Be on Top, Great
+  Giana Sisters) wants ~0.25, and 3 under LP+BP (Turbo Outrun) wants ~0.37, pointing to
+  a filter-mode DC offset or nonlinear filter bias (both shares kept at 1/3 for now).
+  Still open: 6581 filter-mode DC offsets, and the notch leak's sign with all three
+  taps on. (William Wobbler and Mega Apocalypse were diagnosed 2027-01-02 as
+  host/player timing: `CLI` in `init` and VIC-II bad-line cycle stealing in `rsid.rs`,
+  not chip faults.)
 - Why RoboCop 3's one-frame noise burst after a test-bit frame is silent on the chip:
   open since the drain that explained it was removed.
 - Multi-SID playback (2026-12-21) sums the chips to one channel at `chip_mix_gain`,

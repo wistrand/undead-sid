@@ -3464,3 +3464,239 @@ in force throughout.
 
 The grain parity test (`a_grain_before_its_window_is_the_tune_edited_from_its_first_sample`)
 holds a bypassed grain to a whole render that makes the same held writes at the branch.
+
+## Three waveform outliers diagnosed: William Wobbler, Mega Apocalypse, Bionic Commando (2027-01-02)
+
+No chip or player change. All three tunes left open after the joint fit and the filter
+sign fix of 2026-12-30 (stick v3, 30 s) turned out to be host/player timing or un-reset
+oscillator phase, not chip or filter faults.
+
+### William Wobbler
+
+The worst of the site's ten tunes on the 6581 (ratio 1.395, 4.746 dB; 8580 1.208,
+4.109 dB), with line-held waveform 0.265 / 0.258 against 0.939 for the cross pair and
+6 to 10 dB bass errors on both chips.
+
+Per-voice correlation and chord spectra on all three real recordings (`CSG8580R5`,
+`MOS6581R4`, `MOS6581R3`) show that voices 1 and 3 have no vibrato on the real machines
+(257.73 and 324.68 Hz flat in every 20 ms slice), where our trace alternates `$CF60`
+vibrato (+2 times high byte every other frame, mean 258.73 and 326.03 Hz). Voice 2,
+which turns the same vibrato on at 15.4 s, does vibrate on the recordings (386.2 to
+388.8 Hz), shifted by one frame in parity against our trace.
+
+Cause, in `William_Wobbler.sid`'s `init` (`$5FC0..$5FD9`, relocated to `$CB40..$CB59`):
+`JSR $CC94` sets the voice pointers and clears `$CE70..$CE88`; then `$CB4D` executes
+`CLI` right before a second clear loop over `$CE70..$CE88` (`$CB4E..$CB57`). On a real
+C64 PSID driver whose IRQ is already pending under `SEI`, `CLI` immediately runs `play`
+call 1 between `$CB4D` and `$CB4E`. That first call reads the opening `05 05 01`
+commands for voices 1 and 3 (setting `$CE73 = 1` and `$CE81 = 1`), advances their
+pointers past them, and increments the frame toggle `$CE85`. Returning to `$CB4E` then
+zeroes `$CE70..$CE88`, permanently clearing the vibrato flags for voices 1 and 3 and
+flipping `$CE85`'s parity by one frame while leaving voice 2's later `05 05 01` intact.
+
+Testing that exact trace against the SOASC recordings (stick v3, 30 s):
+
+| Model | Distance before | Distance after | Ratio before | Ratio after | Envelope r       | Line-held waveform | Cross line |
+|-------|-----------------|----------------|--------------|-------------|------------------|--------------------|------------|
+| 8580  | 4.109 dB        | 2.958 dB       | 1.208        | 0.869       | 0.643 to 0.842   | 0.258 to 0.993     | 0.939      |
+| 6581  | 4.746 dB        | 4.110 dB       | 1.395        | 1.208       | 0.630 to 0.877   | 0.265 to 0.937     | 0.939      |
+
+Both chips hit 77 of 77 windows at 0.5 or more. `mos6502` (`ANC #$01`) and `sid-core`
+are not at fault. The PSID host is left unchanged: servicing IRQs during `init` is a
+capture-driver quirk rather than a PSID requirement.
+
+### Mega Apocalypse
+
+An unfiltered RSID tune (`$17` and `fc` never written) with line-held waveform 0.259
+(8580) and 0.257 (6581) against 0.875 for the cross pair, and distance 4.344 / 4.318 dB.
+
+Envelope correlation is 0.956 to 0.995 across 0 to 27 s on a single `+49 ppm` clock
+line, and 1 to 22 s band averages agree within 0.13 dB. Tracking voice 2's 587.3 Hz
+triangle carrier beat by beat shows zero phase drift during melodic frames (`-20, -19,
+-19` samples), followed by a discrete `-10` sample phase jump on each snare hit
+(`1.48 s`, `2.80 s`, ...), wrapping 360 degrees every 4.0 s.
+
+Cause: `Mega_Apocalypse.sid` enables the screen (`$D011 = $1B`) and triggers its raster
+IRQ at `$D012 = $33` (PAL raster line 51, the first bad line). Voice 2 never resets its
+accumulator with the test bit. On snare frames (`fr 76..78`) it switches to `$F0EF` /
+`$F5EF` (3.7 kHz), and the write leaving `$F5EF` (`+442` CPU cycles into the IRQ)
+crosses bad line 59 while the entry write (`+358` cycles) does not. `rsid.rs` does not
+model VIC-II bad-line cycle stealing (~40 to 43 cycles per bad line), so `$F5EF` runs
+~43 cycles shorter than on a real C64 (`43 * ($F5EF - $40EF) / 2^24 = 0.12` cycles, or
+9 to 10 samples at 587 Hz per snare hit).
+
+Mapping intra-frame write offsets through PAL bad-line cycle stealing (lines 51, 59,
+..., 243) removes the 10-sample per-snare jump (`1.0..4.0 s` holds at `-11, -2, -2,
+-2` samples) and moves 30 s scores (pinned lag):
+
+| Bad-line steal | 8580 dB | 8580 waveform (line) | 6581 dB | 6581 waveform (line) |
+|----------------|---------|----------------------|---------|----------------------|
+| none (shipped) | 4.344   | 0.632 (0.259)        | 4.318   | 0.629 (0.257)        |
+| 40 cycles      | 4.119   | 0.717 (0.389)        | 4.181   | 0.713 (0.384)        |
+| 43 cycles      | 4.236   | 0.625 (0.480)        | 4.255   | 0.622 (0.477)        |
+
+The remaining distance is mostly inherent noise-burst variance (0 to 22 s is 4.008 dB
+against cross 3.984 dB, ratio 1.006, across 556 short `$81`/`$80` bursts) plus the
+silent pause at 23.5 to 26.5 s where the recording idles at `-54.5 dBFS` against the
+borrowed `-68.5 dBFS` floor from Katakis.
+
+### Bionic Commando (8580)
+
+After the 2026-12-30 ring-bit turn, Bionic Commando (8580) rose from 2.889 to 3.057 dB
+and its waveform fell from 0.57 (0.51 line) to 0.482 (0.394 line). The 8580 BP/HP tap
+signs were suspected.
+
+Splitting voice 2 by waveform against the 8580 recording (40 ms chunks, aligned on
+voice 3's plain triangle, `line_r = +0.664`): plain triangle (`$11/$10`) matches `+v2`
+(`r(v3+v2) = +0.720` vs `r(v3-v2) = +0.672`, 98/137), while ring-modulated triangle
+(`$15/$14`) matches `-v2` (`+0.537` vs `+0.268`, 331/465).
+
+Cause: voice 2's ring source is voice 1 (`$81`, noise), which is reset with `$08` once
+at cycle 0 and then runs at `$BDAC` (2851.5 Hz, period 345.5 cycles) for 0.958 s before
+switching to `$430F` (1008.1 Hz) and never resetting again. Without VIC-II bad-line
+cycle stealing (~1,000 cycles/frame), the 0.958 s frequency write lands at a different
+phase of voice 1's 345-cycle period, leaving a fixed accumulator offset in voice 1 for
+the whole tune (the two real recordings also differ in initial raster phase, which is
+why their cross-revision line-held correlation is only 0.321).
+
+Sweeping voice 1's accumulator phase at cycle 500 (before its first note, pinned lag):
+
+| `v1` phase shift | 8580 dB | 8580 waveform (line) | 6581 dB | 6581 waveform (line) |
+|------------------|---------|----------------------|---------|----------------------|
+| 0 deg (shipped)  | 3.057   | 0.482 (0.394)        | 3.532   | 0.496 (0.306)        |
+| 135 deg          | 2.944   | 0.572 (0.552)        | 3.585   | 0.465 (0.272)        |
+| 180 deg          | 2.887   | 0.567 (0.513)        | 3.547   | 0.475 (0.292)        |
+| 225 deg          | 2.946   | 0.595 (0.588)        | 3.597   | 0.493 (0.294)        |
+
+At 180 degrees the 8580 distance and waveform return to pre-ring-turn values (2.887 dB,
+0.567 / 0.513), and at 225 degrees line-held correlation reaches 0.588. Both the ring
+bit's sense and the 8580 filter tap signs are vindicated.
+
+## Partial routing and the 8580 voice zero (2027-01-02)
+
+Chip change, 8580 only: `VOICE_ZERO_8580` moved from mid code (`0x800`, PROVISIONAL) to
+`2400` in `crates/sid-core/src/chip.rs`. `VOICE_DC_SHARE_6581` and `VOICE_DC_SHARE_8580`
+were checked under partial routing and kept at `1/3` (PROVISIONAL). Stick v3, 30 s, MP3,
+all sweeps lag-pinned to the unmodified baseline.
+
+### Routed DC share under partial routing (`n=0`, `n=1 LP`, `n=3 LP+BP`)
+
+Under the linear share model, `n` voices routed under LP leave net idle digi DC at
+`(1 - 2 * n * s) * vol_dc` (`+1/3` at `n=1` and `-1` at `n=3` for `s = 1/3`).
+
+6581 (`VOICE_DC_SHARE_6581` swept, pinned dB / line-held waveform):
+
+| Tune                | Routing   | 0.20        | 0.25        | 0.28        | 0.30        | 0.3333      | 0.37        | 0.42        |
+|---------------------|-----------|-------------|-------------|-------------|-------------|-------------|-------------|-------------|
+| To_Be_on_Top        | n=1 LP    | 2.184/0.728 | 2.179/0.710 | 2.257/0.696 | 2.351/0.686 | 2.625/0.662 | 3.160/0.631 | 4.484/0.577 |
+| Great_Giana_Sisters | n=1 LP    | 3.378/0.434 | 3.442/0.422 | 3.500/0.414 | 3.552/0.407 | 3.660/0.396 | 3.802/0.382 | 4.090/0.358 |
+| Turbo_Outrun        | n=3 LP+BP | 6.057/0.778 | 3.753/0.858 | 3.181/0.878 | 2.970/0.887 | 2.754/0.897 | 2.657/0.903 | 2.673/0.907 |
+| Savage              | n=3 LP+BP | 1.671/0.995 | 1.674/0.995 | 1.674/0.995 | 1.674/0.995 | 1.674/0.995 | 1.674/0.995 | 1.674/0.995 |
+| Myth / Hawkeye / Daz| mixed     | unchanged   | unchanged   | unchanged   | unchanged   | unchanged   | unchanged   | unchanged   |
+| 7-tune mean         |           | 3.183/0.771 | 2.863/0.778 | 2.800/0.778 | 2.791/0.777 | 2.814/0.773 | 2.897/0.768 | 3.130/0.757 |
+
+- On the 6581 a single scalar share cannot fit `n=0`, `n=1 LP`, and `n=3 LP+BP` at once:
+  - `n=0` (`Arkanoid`, `Combat_School`, `Digi_Demo_19`): `VOLUME_DC_6581 = 0.9` matches
+    music-to-digi RMS within 1% to 3%.
+  - `n=1 LP` (`To_Be_on_Top`, `Great_Giana_Sisters`): both want `s` near `0.25` (net
+    `+0.50 * vol_dc`, agreeing with Beyond Castle Wolfenstein R4's `0.23` and Hawkeye's
+    3OFF step; `To_Be_on_Top` falls `-0.446 dB` and line rises `0.662 -> 0.710`). The
+    2026-12-30 waveform drop on `To_Be_on_Top` (`0.83 -> 0.66`) came from LP inversion
+    bringing the phase-locked digi stream down to its real level and exposing free-running
+    v1/v2 oscillators after 19 s.
+  - `n=3 LP+BP` (`Turbo_Outrun`): direct RMS (`10..22 s` digi vs `24..28 s` music) and
+    the sweep both want `s` near `0.37` (net `-1.22 * vol_dc`, `2.754 -> 2.657 dB`, line
+    `0.897 -> 0.903`), while `0.25` hurts `Turbo_Outrun` by `+1.00 dB`.
+  - Both `n=1` and `n=3` want a larger digi magnitude than `s = 1/3` gives while `n=0` is
+    already exact, pointing to a filter-side difference on the 6581 (filter-mode/BP DC
+    offset or nonlinear filter bias). Kept at `1/3` until filter-mode offsets are measured.
+
+8580 (`VOICE_DC_SHARE_8580` swept at `VOICE_ZERO_8580 = 2048`, pinned dB / line-held):
+
+| Tune                | Routing   | 0.20        | 0.28        | 0.3333      | 0.38        | 0.42        | 0.46        |
+|---------------------|-----------|-------------|-------------|-------------|-------------|-------------|-------------|
+| To_Be_on_Top        | n=1 LP    | 4.277/0.517 | 3.714/0.514 | 3.433/0.509 | 3.419/0.498 | 3.822/0.476 | 4.851/0.416 |
+| Great_Giana_Sisters | n=1 LP    | 3.335/0.286 | 3.316/0.288 | 3.310/0.289 | 3.312/0.291 | 3.317/0.292 | 3.321/0.293 |
+| Turbo_Outrun        | n=3 LP+BP | 5.969/0.428 | 3.983/0.577 | 3.598/0.614 | 3.547/0.635 | 3.580/0.648 | 3.700/0.657 |
+| 7-tune mean         |           | 3.454/0.698 | 3.087/0.719 | 2.991/0.724 | 2.982/0.725 | 3.045/0.724 | 3.210/0.717 |
+
+- On the 8580, `n=1` (`To_Be_on_Top` idle `10..16 s` direct `d0` projection: `s = 0.376`)
+  and `n=3` (`Turbo_Outrun`: `s = 0.36..0.38`) agree on a single linear share near `0.38`.
+  The 7-tune mean moves by only `0.009 dB` over `1/3` (`0.006 dB` jointly with
+  `VOICE_ZERO_8580 = 2400`), so `VOICE_DC_SHARE_8580` is kept at `1/3`.
+
+### The 8580 voice zero (`VOICE_ZERO_8580 = 2400`)
+
+Four independent measurements on CSG8580R5 recordings converge on a zero above mid code
+(`2380` to `2455`), opposite in sign to the 6581's `1536`:
+
+1. **Parallax sawtooth attack step (7-note average, notes 2 to 8):** peak pedestal at
+   `+8 ms` is `-0.0508` in model units (6581 model at `1536`: `+0.0559`; normalized by
+   sawtooth peak-to-peak `0.3918` vs `0.3446`, this gives `2430` to `2455`).
+2. **Parallax release-cut LFSR wrap (`$04: $20 -> $00`, `$06: $A9 -> $00`):** 34 ms after
+   the cut, when the envelope rate counter wraps and drops the held DAC to zero, the 8580
+   recording jumps `+0.0228` vs `+0.0130` at `2048` (6581: `+0.0097` vs `+0.0083`),
+   matching `~2440`.
+3. **To Be on Top (8580) open-envelope digi boost:** `d0` projects to `-0.020` in model
+   units during `10..16 s` (voices idle, `n=1 LP`), and jumps 4x to `-0.095..-0.105` during
+   `6..8 s` and `16..19 s` when direct voices v1 (noise) and v2 (triangle) open at sustain
+   `$E` (delta `-0.080`). Because `VOLUME_DC_8580 = -0.08` is negative, `VOICE_ZERO_8580 > 2048`
+   adds negative DC per open direct voice, implying `~2420` (and `soasc_compare` minimizes
+   at `2400`).
+4. **Dazzler (8580) ring-modulated voice 3:** `soasc_compare` bottoms at `2400`
+   (`2.099 -> 1.983 dB`, `-0.116 dB`), mirroring Dazzler (6581) bottoming at `1536`.
+
+17-tune lag-pinned sweep on 8580 (pinned dB / line-held waveform):
+
+| Tune                | 2048        | 2250        | 2340        | 2400        | 2450        | 2520        |
+|---------------------|-------------|-------------|-------------|-------------|-------------|-------------|
+| Parallax            | 3.566/0.995 | 2.938/0.995 | 2.928/0.995 | 2.943/0.995 | 2.966/0.995 | 3.012/0.995 |
+| Combat_School       | 3.782/0.822 | 3.683/0.822 | 3.647/0.822 | 3.634/0.821 | 3.630/0.821 | 3.631/0.821 |
+| Dazzler             | 2.099/0.949 | 1.988/0.949 | 1.985/0.949 | 1.983/0.949 | 1.994/0.949 | 2.035/0.949 |
+| Turbo_Outrun        | 3.598/0.614 | 3.533/0.625 | 3.510/0.630 | 3.497/0.633 | 3.495/0.635 | 3.478/0.638 |
+| To_Be_on_Top        | 3.433/0.509 | 3.395/0.511 | 3.372/0.512 | 3.363/0.512 | 3.364/0.512 | 3.364/0.513 |
+| RoboCop_3           | 3.861/0.770 | 3.841/0.770 | 3.837/0.770 | 3.828/0.770 | 3.824/0.770 | 3.821/0.770 |
+| Great_Giana_Sisters | 3.310/0.289 | 3.298/0.290 | 3.294/0.290 | 3.294/0.290 | 3.297/0.290 | 3.304/0.290 |
+| Kentilla            | 1.325/0.979 | 1.317/0.979 | 1.312/0.979 | 1.312/0.979 | 1.314/0.979 | 1.315/0.979 |
+| Myth                | 4.008/0.861 | 4.004/0.861 | 4.001/0.861 | 3.999/0.861 | 3.998/0.861 | 3.997/0.862 |
+| Delta               | 1.200/0.996 | 1.197/0.996 | 1.194/0.996 | 1.193/0.996 | 1.193/0.996 | 1.194/0.996 |
+| Commando            | 2.507/0.730 | 2.495/0.730 | 2.501/0.730 | 2.502/0.730 | 2.507/0.730 | 2.522/0.730 |
+| Digi_Freaks_Digi    | 3.219/0.476 | 3.214/0.475 | 3.213/0.474 | 3.214/0.473 | 3.215/0.473 | 3.218/0.472 |
+| Hawkeye             | 2.316/0.860 | 2.314/0.859 | 2.314/0.859 | 2.313/0.859 | 2.313/0.859 | 2.314/0.859 |
+| Cybernoid_II        | 1.276/0.991 | 1.283/0.991 | 1.282/0.991 | 1.275/0.991 | 1.268/0.991 | 1.264/0.991 |
+| Savage              | 2.172/0.984 | 2.172/0.984 | 2.172/0.984 | 2.172/0.984 | 2.172/0.984 | 2.172/0.984 |
+| Digi_Demo_19        | 2.111/0.960 | 2.107/0.958 | 2.121/0.957 | 2.118/0.956 | 2.119/0.955 | 2.123/0.954 |
+| Arkanoid            | 2.425/0.914 | 2.432/0.912 | 2.445/0.911 | 2.450/0.910 | 2.458/0.910 | 2.473/0.908 |
+| 17-tune mean        | 2.718/0.806 | 2.659/0.806 | 2.655/0.806 | 2.652/0.806 | 2.655/0.806 | 2.661/0.807 |
+
+At `2400`: 14 of 17 fall, 1 stays (`Savage`), 2 rise slightly (`Arkanoid +0.025 dB`,
+`Digi_Demo_19 +0.007 dB`); Bionic Commando (8580, scored separately) also falls from
+`3.057` to `3.005 dB` (line `0.394 -> 0.396`), so every tune in the 7-tune gate set
+improves. The site's ten tunes on 8580 (`docs/index.html`, dated 2027-01-02): Digi Freaks
+Digi `3.21` (0.39), CiaTno `2.70` (0.52), Savage `2.17` (0.74), Dazzler `1.98` (0.49),
+Combat School `3.63` (0.55), Digi Demo 19 `2.12` (0.74), 2000 A.D. `2.07` (0.93), Mega
+Apocalypse `4.34` (1.14), Stairway to Heaven `3.68` (1.15), William Wobbler `4.13`
+(1.22); 8580 mean of ten `3.03` to `3.00 dB`, 6581 bit-identical.
+
+### Parallax's remaining residual (ratio 1.11 on 8580, 1.32 on 6581)
+
+- At `VOICE_ZERO_8580 = 2400`, every band from 65 to 123 Hz on Parallax (8580) drops by
+  2.3 to 2.7 dB and sits below cross (`0.74` to `0.89`).
+- AC coupling (`ac_w`) is ruled out: although the 7-note averaged attack decay fits
+  `tau = 31.5 ms` (`5.1 Hz`) on 8580 and `39.7 ms` (`4.0 Hz`) on 6581 vs `6.5 Hz`,
+  sweeping `ac_w` from `3.5` to `10.0 Hz` moves Parallax by `0.004 dB` on both chips.
+- MP3 coding is ruled out: round-tripping the PCM model through 192 kbps MP3 changes
+  `145`, `170`, and `322 Hz` by `0.3 dB` or less.
+- The remaining error above cross on both chips sits in `145 Hz` (`5.73 / 5.33 dB`),
+  `170 Hz` (`5.61 / 5.25 dB`), and `322 Hz` (`4.24 / 3.09 dB`) during `0..15.5 s`, where
+  the tune plays only 459 to 688 Hz sawtooths (the error drops to 0 dB at `15.5 s` when
+  257 to 351 Hz pulse notes enter). In `0..15.5 s` both recordings carry a signal-dependent
+  floor at `-84..-93 dB` (~50 dB below the `-38 dB` sawtooth and 8 to 15 dB above their
+  own silence floor) that cancels in `cross` (`1.8` to `2.9 dB`) while the clean model
+  sits at `-97..-106 dB` (`--addnoise` only adds the silence floor).
+
+Checks: workspace tests pass in release (`sid-core`, `sid-player`, `sid-instrument`,
+`sid-grains`, `specmetric`, including `tests/guide.rs`); `core_probe golden` is
+bit-identical on every 6581 line and updates only the 8580 lines; `./scripts/verify-wasm.sh`
+agrees on all 20 cases; `./scripts/build-web.sh` rebuilt `docs/sid_web.wasm` and
+`docs/sid_grains.wasm`.

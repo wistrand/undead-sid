@@ -95,6 +95,7 @@ enum Host {
     Psid(PsidPlayer),
     Rsid(crate::rsid::RsidPlayer),
     Mus(crate::mus_host::MusHost),
+    Basic(crate::basic_host::BasicHost),
 }
 
 impl Host {
@@ -106,6 +107,8 @@ impl Host {
         let head = crate::Tune::header_of(bytes)?;
         let host = if head.mus {
             crate::mus_host::MusHost::load_as(bytes, head.video).map(Host::Mus)
+        } else if head.basic {
+            crate::basic_host::BasicHost::load_as(bytes, subsong, head.video).map(Host::Basic)
         } else if head.rsid || head.play_address == 0 {
             crate::rsid::RsidPlayer::load_as(bytes, subsong, head.video).map(Host::Rsid)
         } else {
@@ -119,6 +122,7 @@ impl Host {
             Host::Psid(player) => player.machine_time(),
             Host::Rsid(player) => player.machine_time(),
             Host::Mus(player) => player.machine_time(),
+            Host::Basic(player) => player.machine_time(),
         }
     }
 
@@ -127,6 +131,7 @@ impl Host {
             Host::Psid(player) => player.play_frame(),
             Host::Rsid(player) => player.play_frame(),
             Host::Mus(player) => player.play_frame(),
+            Host::Basic(player) => player.play_frame(),
         }
     }
 
@@ -136,6 +141,7 @@ impl Host {
             Host::Psid(player) => player.take_extra_writes(),
             Host::Rsid(player) => player.take_extra_writes(),
             Host::Mus(player) => player.take_extra_writes(),
+            Host::Basic(_) => Vec::new(),
         }
     }
 
@@ -143,7 +149,7 @@ impl Host {
     /// Empty for a host that calls the player itself: there a frame is a call.
     fn calls(&mut self) -> Vec<u64> {
         match self {
-            Host::Psid(_) | Host::Mus(_) => Vec::new(),
+            Host::Psid(_) | Host::Mus(_) | Host::Basic(_) => Vec::new(),
             Host::Rsid(player) => player.take_irqs(),
         }
     }

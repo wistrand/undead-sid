@@ -188,7 +188,7 @@ recorded so nobody re-litigates them. PROVISIONAL marks what is still a stand-in
 | Waveform select 0       | the DAC keeps its level, without end (PROVISIONAL; below)   | Switchblade and thirteen more tunes, 2026-12-30                             |
 | Ring modulation         | the triangle is turned over while the source's top bit is 0 | waveform correlation on 23 tunes, both chips, 2026-12-30; see below         |
 | 6581 volume register    | sixteen measured steps (`VOLUME_STEPS_6581`), not a line    | each value's level on 13 R4 recordings, to 0.013; the 8580's are even       |
-| 6581 voice zero         | DAC code 1536 (`VOICE_ZERO_6581`); 8580 mid (PROVISIONAL)   | held voices under samples, Parallax, Dazzler: three ways, 2026-12-30        |
+| Voice zero              | 6581: DAC code 1536; 8580: DAC code 2400 (`VOICE_ZERO_*`)   | 6581: three ways, 2026-12-30; 8580: four ways, 2027-01-02                  |
 | Filter tap signs        | low-pass and high-pass inverted, band-pass not; see below   | waveform against 70 recordings, both chips, 2026-12-30                      |
 | Routed voices' DC       | goes through the filter with them, on both chips; see below | Savage, Turbo Outrun: samples upside down otherwise, 2026-12-30             |
 | Voice 3 off, its DC     | 6581: gone with the voice; 8580: kept (PROVISIONAL)         | published voltmeter readings of an R1; Hawkeye at 15.3 s, 2027-01-02        |
@@ -221,12 +221,15 @@ rate-counter phase as a fit knob (physically real power-on unknowable, plumbed a
 `set_env_phase`/`--envphase`, metrically invisible at 32-band resolution), and cutoff
 base 150 (an artifact of pre-fine-alignment fitting on Delta; Delta is indifferent).
 
-Reopened: per-voice DC offsets on the 8580 were listed here as falsified (every value
-made the metric worse, on an earlier stick). On 2026-12-28 the step was measured on
-Parallax and an offset helped it and hurt no tune but one by 0.002; not fitted, not kept
-(the Parallax section named below). The volume DC is a different thing and does
-split by voice on both chips, see `VOICE_DC_SHARE_6581` and `VOICE_DC_SHARE_8580` in
-`chip.rs` and the next paragraph.
+Settled (was listed here as falsified on an earlier stick): per-voice DC offsets on the
+8580 (`VOICE_ZERO_8580 = 2400`, 2027-01-02). On 2026-12-28 the attack step was measured
+on Parallax; on 2027-01-02 four independent measurements on CSG8580R5 recordings
+converged on 2380 to 2455 (Parallax attack step, Parallax release-cut LFSR wrap step,
+To Be on Top open-envelope digi boost, and Dazzler ring-modulated voice 3), and 2400
+minimizes the 17-tune sweep ("Partial routing and the 8580 voice zero" in
+[findings-measurements.md](findings-measurements.md)). The volume DC is a different
+thing and does split by voice on both chips, see `VOICE_DC_SHARE_6581` and
+`VOICE_DC_SHARE_8580` in `chip.rs` and the next paragraph.
 
 The filter's taps have signs (`Filter::clock_biased`, 2026-12-30): low-pass and
 high-pass come out inverted against a voice that goes past the filter, band-pass does
@@ -241,9 +244,15 @@ share a routed voice takes with it goes in with the voice's sign, so the low-pas
 it back turned over: three voices routed under the low-pass leave the volume DC at its
 size the other way up, which is why such a tune's samples keep their level and come
 out inverted, as the recordings have them. Never judge either by a distance alone.
-PROVISIONAL: the 8580's share (the 6581's third, not fitted), the level with one or
-two voices routed, and the notch leak's sign against the band-pass tap
-([findings-measurements.md](findings-measurements.md), "The filter's sign").
+Partial routing checked 2027-01-02 ("Partial routing and the 8580 voice zero"): on the
+8580, 1 voice under LP (To Be on Top, idle) and 3 under LP+BP (Turbo Outrun) both give
+about 0.38, within 0.01 dB mean of 1/3; on the 6581, 0 routed matches `VOLUME_DC_6581`
+within 3 %, 1 under LP (To Be on Top, Great Giana Sisters) wants about 0.25 (matching
+Beyond Castle Wolfenstein R4's 0.23), and 3 under LP+BP (Turbo Outrun) wants about
+0.37, so one scalar share cannot fit both on the 6581 (likely a filter-mode DC offset
+or nonlinear filter bias). PROVISIONAL: both shares kept at 1/3, and the notch leak's
+sign against the band-pass tap ([findings-measurements.md](findings-measurements.md),
+"The filter's sign").
 
 A voice with no waveform selected keeps the level it had, without end
 (`Oscillator::update_output_from`, PROVISIONAL, 2026-12-30). Before, the level fell to
@@ -270,19 +279,23 @@ instead collapses Parallax and Kentilla, so it is the ring alone. Never turn it 
 a distance alone: Noisy Pillars 2015 and CiaTno score worse with it and their waveforms
 do not. Delta Run was worse with it on both chips because of a second fault it
 uncovered, the filter's sign (below), and is better than before both with that changed.
-Bionic Commando (8580) is worse with it by distance and by waveform: open. PROVISIONAL beside it: a write that
+Bionic Commando (8580) was worse with it by distance and by waveform only because of
+un-reset voice 1 ring-source phase over 0.958 s at 2851.5 Hz (diagnosed 2027-01-02;
+"Three waveform outliers diagnosed" in
+[findings-measurements.md](findings-measurements.md)). PROVISIONAL beside it: a write that
 takes waveform and ring bit from such a voice leaves the plain triangle's level on the
 DAC (`Oscillator::set_ctrl`), fitted to two tunes.
 
-The 6581's voice zero and volume steps (`VOICE_ZERO_6581`, `VOLUME_STEPS_6581` in
-`chip.rs`, 2026-12-30): a voice's level is taken from DAC code 1536, so every note
-carries its envelope as a pedestal and a voice held under an open envelope moves the
-level the volume register scales; and the register's sixteen values are not evenly
-spaced. Both measured on volume-register sample tunes found with the `held_scan`
-example. Open: what three voices at the top of the DAC give (the model: 2.4 times the
-idle level; recordings of one setup: 1.07 to 1.76), and the 8580's zero
+The voice zeros and the 6581's volume steps (`VOICE_ZERO_6581 = 1536`,
+`VOICE_ZERO_8580 = 2400`, `VOLUME_STEPS_6581` in `chip.rs`, 2026-12-30 and 2027-01-02):
+neither chip counts a voice's level from mid code, so every note carries its envelope
+as a pedestal (of opposite sign on the two revisions) and a voice held under an open
+envelope moves the level the volume register scales; and the 6581's volume register
+steps are not evenly spaced. Open: what three voices at the top of the DAC give on the
+6581 (the model: 2.4 times the idle level; recordings of one setup: 1.07 to 1.76)
 ([findings-measurements.md](findings-measurements.md), "Held voices under
-volume-register samples" and "The joint fit").
+volume-register samples", "The joint fit", and "Partial routing and the 8580 voice
+zero").
 
 Vindicated under suspicion: hard-sync semantics, the player's write timing (a unison lead
 pair matches the recording nearly cycle-for-cycle), bass-pulse harmonic ratios, and the
@@ -326,7 +339,7 @@ structure, and differ in the parameters below. It is one chip, the SOASC MOS6581
 | `$51`, `$61`, `$71`                | its own table, fitted            | fitted to `$51`; the others by distance on two tunes each (2026-12-28)   |
 | `$31`                              | its own rule, measured           | a run of five sawtooth bits; read off the R4 recording (2026-12-28)      |
 | Noise + pulse                      | the AND, as before               | the 8580's rule scored worse here; two recordings disagree (open)        |
-| Waveform select 0                  | shared, PROVISIONAL              | decays in about 1 ms; the 6581's takes seconds                           |
+| Waveform select 0                  | shared, PROVISIONAL              | DAC keeps its level without end; real chips hold >= 1 s (2026-12-30)     |
 | DAC ladders                        | not modeled                      | waveform DAC measured, steps 2 % short of doubling; see below            |
 
 The waveform DAC was read off a plain sawtooth on the R4 recordings (2026-12-28,

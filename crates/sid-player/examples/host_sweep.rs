@@ -28,6 +28,7 @@ fn main() {
                 Tune::Psid(_) => "psid",
                 Tune::Rsid(_) => "rsid",
                 Tune::Mus(_) => "mus",
+                Tune::Basic(_) => "basic",
             };
             let (mut n, mut vol, mut last, mut gates) = (0u64, 0u64, 0u8, 0u64);
             let mut err = None;
@@ -53,6 +54,11 @@ fn main() {
                     }
                 }
             }
+            // A BASIC program that is no longer running says why.
+            let host = match &t {
+                Tune::Basic(basic) => format!("basic: {}", basic.stopped().unwrap_or("running")),
+                _ => host.to_string(),
+            };
             Ok::<_, String>((host, n, vol, gates, err))
         });
         match run {

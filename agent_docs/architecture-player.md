@@ -14,7 +14,8 @@ implementation from scratch, never an existing player. Timing traps are in
 | loader            | `crates/sid-player/src/psid.rs`               | PSID v1-v4 and RSID headers                                              |
 | PSID host         | `src/lib.rs` (`PsidPlayer`), `src/machine.rs` | flat 64 KB machine, SID trap bus, frame/CIA scheduler                    |
 | RSID host         | `src/rsid.rs` (`RsidPlayer`)                  | enough of a C64 to run tunes that install their own interrupt handlers   |
-| host choice       | `src/lib.rs` (`Tune`)                         | the RSID host for an RSID file or a play address of 0, else the PSID host |
+| host choice       | `src/lib.rs` (`Tune`)                         | the RSID host for an RSID file or a play address of 0, else the PSID host; the BASIC host for a file with the BASIC flag |
+| BASIC host        | `src/basic.rs`, `src/basic_host.rs`           | a BASIC tune's program run by a small BASIC of our own, no 6502: [research-basic-tunes.md](research-basic-tunes.md) |
 | real-time pull    | `src/stream.rs` (`TuneStream`)                | samples on demand, for `sidterm`, the site and the synth. The tune's code runs up to `LOOKAHEAD` ahead of the sound, so `Frame::regs` is ahead too; `envelopes` is the chip at the last sample rendered. Muting, speed and multi-SID: "The stream and the browser ABI" and "Tunes for two or three SIDs" |
 | display decoding  | `src/view.rs`                                 | registers to notes, waveforms, filter state                              |
 | instruments       | `src/patch.rs`, `src/extract.rs`              | `.sidpatch` programs, `PatchSynth`, `extract` and `Extractor`            |
@@ -261,7 +262,9 @@ check and the tools take a `.MUS` file where they take a SID file. No 6502 runs.
 
 ## What does not play
 
-Of the 61,157 files in HVSC 85 (scan of 2026-12-20, 12 s each): the 589 BASIC programs,
+Of the 61,157 files in HVSC 85 (scan of 2026-12-20, 12 s each): the 589 BASIC programs
+(since 2027-01-02 the BASIC host plays 417 of them and refuses the rest by name, with
+an approximate tempo: [research-basic-tunes.md](research-basic-tunes.md)),
 and 12 others, each for its own reason: rips whose play address is an interrupt
 handler, a main loop or a BRK (Blood'n Guts, Jump, Prob2), a call into the KERNAL
 (Floppy Disk Construction Set), code loaded under the I/O area (Elite Squad), and six

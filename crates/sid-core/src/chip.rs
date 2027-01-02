@@ -66,8 +66,15 @@ const VOLUME_DC_8580: f64 = -0.08;
 /// waveform against the recording correlates 0.99 and 0.90 so, 0.30 and 0.34 with the
 /// share handed back the way it went.
 /// PROVISIONAL: the level is from one tune, and the path through the high-pass and
-/// band-pass taps is not measured. With one or two voices routed under the low-pass the
-/// volume DC falls to a third of its size, which no tune has been found to check.
+/// band-pass taps is not measured. Under partial routing (2027-01-02, stick v3, 30 s)
+/// the 6581 does not fit one linear share across 0, 1 and 3 routed voices: with 1 voice
+/// routed under the low-pass (To Be on Top, Great Giana Sisters) both tunes want about
+/// 0.25 (net +0.50 of the volume DC, matching Beyond Castle Wolfenstein's 0.23 on R4),
+/// whereas with 3 voices routed under LP+BP (Turbo Outrun) the recording wants about
+/// 0.37 (net -1.22, while 0.25 hurts Turbo Outrun by 1.0 dB), and 0 routed (Arkanoid,
+/// Combat School, Digi Demo 19) matches 0.9 within 3%. Kept at a third until filter-mode
+/// DC offsets are measured (findings-measurements.md, "Partial routing and the 8580
+/// voice zero").
 const VOICE_DC_SHARE_6581: f64 = 1.0 / 3.0;
 
 /// The same on the 8580, of its much smaller volume DC ([VOLUME_DC_8580]). MEASURED
@@ -75,10 +82,9 @@ const VOICE_DC_SHARE_6581: f64 = 1.0 / 3.0;
 /// Savage's waveform against its 8580 recording correlates 0.98 instead of 0.30 and Turbo
 /// Outrun's 0.61 instead of 0.21, and To Be on Top's distance falls from 5.52 to 3.43 dB
 /// (findings-measurements.md, "The filter's sign"). Until then the 8580 was left whole.
-/// PROVISIONAL: the size is the 6581's, not fitted. With three voices routed under the
-/// low-pass any size turns the DC over; only To Be on Top speaks for this one. The
-/// recording of Beyond Castle Wolfenstein gives no scale for it: its volume-on step
-/// there is a 1 ms spike.
+/// Checked under partial routing 2027-01-02: To Be on Top (1 voice routed under LP, idle
+/// stretch) gives 0.38 and Turbo Outrun (3 voices under LP+BP) gives 0.36 to 0.38; both
+/// minimize at 0.38, within 0.01 dB mean of a third (PROVISIONAL: kept at a third).
 const VOICE_DC_SHARE_8580: f64 = 1.0 / 3.0;
 
 /// On the 6581, voice 3 switched off ($18 bit 7) while it goes past the filter takes its
@@ -97,24 +103,32 @@ const VOICE_DC_SHARE_8580: f64 = 1.0 / 3.0;
 const VOICE_3_OFF_CUTS_DC_6581: bool = true;
 
 /// The three-voice full-scale sum, in the mixer's integer units: three voices swinging
-/// half the waveform DAC's range each way at full envelope. A voice held at the top of
-/// the DAC on the 6581 is further than that from its zero ([VOICE_ZERO_6581]).
+/// half the waveform DAC's range each way at full envelope. A voice held at one end of
+/// the DAC is further than that from its zero ([VOICE_ZERO_6581], [VOICE_ZERO_8580]).
 const FULL_SCALE: f64 = 3.0 * 2048.0 * 255.0;
 
 /// The waveform DAC code at which a voice's envelope has nothing to scale: the zero of
-/// [Sid::voice_level]. Mid code on the 8580. On the 6581 it lies below, so every note
-/// carries its envelope as a pedestal (a thump at each gate) and a voice held at one
-/// level under an open envelope moves the DC the volume register scales. MEASURED
-/// 2026-12-30 on MOS6581R4 recordings, three ways that share nothing: the level of
+/// [Sid::voice_level]. Neither chip sits at mid code: on the 6581 it lies below (1536),
+/// on the 8580 above (2400), so on both chips every note carries its envelope as a
+/// pedestal (a thump at each gate, of opposite sign) and a voice held at one level under
+/// an open envelope moves the DC the volume register scales.
+///
+/// 6581: MEASURED 2026-12-30 on MOS6581R4 recordings, three ways that share nothing:
 /// volume-register samples under three voices held at the bottom of the DAC (0.17 of
-/// the level with the voices idle, which puts the zero at about 1540), the thump at
-/// each note of Parallax (1480 to 1640), and the distance of Dazzler against the zero
-/// of its ring-modulated voice alone (lowest at 1536 of the values tried). What the top
-/// of the DAC adds is not settled: recordings of the same setup differ
-/// (findings-measurements.md, "The joint fit"). The 8580's is not measured:
-/// PROVISIONAL at mid code.
+/// idle, zero about 1540), the thump at each note of Parallax (1480 to 1640), and
+/// Dazzler against the zero of its ring-modulated voice alone (lowest at 1536). What the
+/// top of the DAC adds is not settled: recordings of the same setup differ
+/// (findings-measurements.md, "The joint fit").
+///
+/// 8580: MEASURED 2027-01-02 on CSG8580R5 recordings, four ways that share nothing:
+/// Parallax's seven-note averaged sawtooth attack step (about 2430 to 2455, and harness
+/// distance minimum at 2340 to 2400), Parallax's release-cut jump when the envelope
+/// counter wraps 34 ms after waveform 0 (about 2440), To Be on Top's 4x digi boost when
+/// direct voices open their envelopes (about 2420, minimum at 2400), and Dazzler's
+/// ring-modulated voice 3 (minimum at 2400). 2400 is the minimum of the 17-tune sweep
+/// (findings-measurements.md, "Partial routing and the 8580 voice zero").
 const VOICE_ZERO_6581: i32 = 1536;
-const VOICE_ZERO_8580: i32 = 0x800;
+const VOICE_ZERO_8580: i32 = 2400;
 
 /// What each value of the volume register passes on the 6581, 15 as 1. Not a straight
 /// line: the steps shrink toward the top and the step from 7 to 8 is the largest.
@@ -985,11 +999,13 @@ mod tests {
     }
 
     #[test]
-    fn a_held_voice_moves_the_level_the_6581_volume_scales() {
+    fn a_held_voice_moves_the_level_the_volume_scales() {
         // Pulse at frequency 0 under an open envelope: width $FFF leaves the DAC at the
-        // bottom, width 0 at the top. Then the volume comes on. On the 6581 three voices
-        // at the bottom take most of the step away, since its zero is below mid code; on
-        // the 8580 the zero is mid code and they take three times a voice's half swing.
+        // bottom, width 0 at the top. Then the volume comes on. On the 6581 the zero is
+        // below mid code (1536), so three voices at the bottom take most of the step
+        // away; on the 8580 the zero is above mid code (2400), so a voice at the bottom
+        // takes more than a third of full scale away and an open mid-code voice adds
+        // negative DC.
         let step = |model, voices: usize, width: u16| {
             let mut sid = Sid::new(model);
             for v in 0..voices as u8 {
@@ -1012,7 +1028,8 @@ mod tests {
         assert!((step(ChipModel::Mos6581, 1, 0xFFF) / idle - 0.722).abs() < 0.02, "one at the bottom");
         assert!(step(ChipModel::Mos6581, 1, 0) > idle);
         let idle = step(ChipModel::Mos8580, 0, 0);
-        assert!((step(ChipModel::Mos8580, 1, 0xFFF) - (idle - 1.0 / 3.0)).abs() < 0.01);
+        let one_8580 = VOICE_ZERO_8580 as f64 * 255.0 / FULL_SCALE;
+        assert!((step(ChipModel::Mos8580, 1, 0xFFF) - (idle - one_8580)).abs() < 0.01);
     }
 
     #[test]
