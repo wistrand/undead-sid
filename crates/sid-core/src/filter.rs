@@ -248,6 +248,47 @@ impl FilterParams {
     }
 }
 
+/// Cached knot interval `[lo, hi)` and linear coefficients `(c0, c1)` for the 6581
+/// signal-dependent cutoff (`fc_mod`). Held in its own struct so updating it out-of-line
+/// does not alias `Filter`'s integrators or cached coefficients.
+#[derive(Clone, Copy)]
+struct FcSeg {
+    lo: f64,
+    hi: f64,
+    c0: f64,
+    c1: f64,
+}
+
+impl FcSeg {
+    const INVALID: Self = FcSeg { lo: 1.0, hi: 0.0, c0: 0.0, c1: 0.0 };
+
+    #[cold]
+    #[inline(never)]
+    fn update(&mut self, w_lines: &[(f64, f64); CUTOFF_KNOTS - 1], x: f64) {
+        const _: () = assert!(CUTOFF_KNOTS == 17);
+        if x >= 2047.0 {
+            let (c0, c1) = w_lines[CUTOFF_KNOTS - 2];
+            self.lo = 2047.0;
+            self.hi = 1e300;
+            self.c0 = c0 + c1 * 2047.0;
+            self.c1 = 0.0;
+        } else if x >= 0.0 {
+            let idx = (x as usize) >> 7;
+            let (c0, c1) = w_lines[idx];
+            self.lo = (idx * 128) as f64;
+            self.hi = if idx < CUTOFF_KNOTS - 2 { ((idx + 1) * 128) as f64 } else { 2047.0 };
+            self.c0 = c0;
+            self.c1 = c1;
+        } else {
+            let (c0, c1) = w_lines[0];
+            self.lo = -1e300;
+            self.hi = 0.0;
+            self.c0 = c0 + c1 * 0.0;
+            self.c1 = 0.0;
+        }
+    }
+}
+
 /// The two-integrator loop. State is two integrator values; everything else is
 /// combinational in (params, fc, res).
 #[derive(Clone)]
@@ -255,18 +296,23 @@ pub struct Filter {
     params: FilterParams,
     lp: f64,
     bp: f64,
-    // Coefficient cache: `w` and `damp` depend only on (params, fc, res), which change on
-    // register writes, not per cycle. Recomputed with the SAME expressions when the key
-    // changes, so the output bits are identical to evaluating them every cycle. Derived
-    // data, never serialized.
+    // Coefficient and tap-mode cache: `w`, `damp`, `fc_f64`, and `tap_mode` depend only on
+    // (params, fc, res, mode), which change on register writes, not per cycle. Recomputed
+    // with the SAME expressions when the key changes, so the output bits are identical to
+    // evaluating them every cycle. Derived data, never serialized.
     coef_valid: bool,
     coef_fc: u16,
     coef_res: u8,
+    coef_mode: u8,
+    tap_mode: u8,
+    has_fc_mod: bool,
+    fc_f64: f64,
     w: f64,
     damp: f64,
     // Derived from params alone (see FilterParams::w_lines); used when fc_mod is set.
     w_lines: [(f64, f64); CUTOFF_KNOTS - 1],
     fc_mod_norm: f64,
+    fc_seg: FcSeg,
     // Chip cycles per second: what turns a cutoff in Hz into a coefficient per cycle.
     clock: f64,
 }
@@ -278,7 +324,34 @@ impl Filter {
 
     /// A filter on a chip clocked at `clock_hz`: the cutoff is in Hz whatever the clock.
     pub fn with_clock(params: FilterParams, clock_hz: u32) -> Self {
-        let mut f = Filter { params, lp: 0.0, bp: 0.0, coef_valid: false, coef_fc: 0, coef_res: 0, w: 0.0, damp: 0.0, w_lines: [(0.0, 0.0); CUTOFF_KNOTS - 1], fc_mod_norm: 0.0, clock: clock_hz.max(1) as f64 };
+        let mut f = Self::unsynced(params, clock_hz);
+        f.sync_registers(0, 0, 0);
+        f
+    }
+
+    /// A filter whose register-derived values are not yet set: the caller must call
+    /// [Self::sync_registers] before clocking it. For a restore, which knows the
+    /// registers only after it has read the integrators, and would otherwise compute the
+    /// coefficients twice.
+    pub(crate) fn unsynced(params: FilterParams, clock_hz: u32) -> Self {
+        let mut f = Filter {
+            params,
+            lp: 0.0,
+            bp: 0.0,
+            coef_valid: false,
+            coef_fc: 0,
+            coef_res: 0,
+            coef_mode: 0,
+            tap_mode: 0,
+            has_fc_mod: false,
+            fc_f64: 0.0,
+            w: 0.0,
+            damp: 0.0,
+            w_lines: [(0.0, 0.0); CUTOFF_KNOTS - 1],
+            fc_mod_norm: 0.0,
+            fc_seg: FcSeg::INVALID,
+            clock: clock_hz.max(1) as f64,
+        };
         f.derive();
         f
     }
@@ -287,6 +360,66 @@ impl Filter {
         self.w_lines = self.params.w_lines(self.clock);
         // fc_mod is per unit of the three-voice full scale (3 * 2048 * 255).
         self.fc_mod_norm = self.params.fc_mod * (1.0 / 1_566_720.0);
+        self.has_fc_mod = self.params.fc_mod != 0.0;
+        self.tap_mode = Self::encode_tap_mode(self.coef_mode, self.params.lp_leak == 0.0);
+        self.fc_seg = FcSeg::INVALID;
+    }
+
+    /// Encode the `$18` filter mode bits (and whether `lp_leak` is zero) into a dense
+    /// tag for [Self::clock_cached]. Each arm reproduces the exact arithmetic order of
+    /// the bit checks in [Self::clock_biased].
+    fn encode_tap_mode(mode: u8, zero_lp_leak: bool) -> u8 {
+        match (mode & MODE_LP != 0, mode & MODE_BP != 0, mode & MODE_HP != 0) {
+            (false, false, false) => 0,
+            (true, false, false) => if zero_lp_leak { 1 } else { 2 },
+            (false, true, false) => 3,
+            (true, true, false) => if zero_lp_leak { 4 } else { 5 },
+            (false, false, true) => 6,
+            (true, false, true) => 7,
+            (false, true, true) => 8,
+            (true, true, true) => 9,
+        }
+    }
+
+    /// Refresh all cached register-derived values at once (construction, restore, param change).
+    pub(crate) fn sync_registers(&mut self, fc: u16, res: u8, mode: u8) {
+        self.coef_fc = fc;
+        self.fc_f64 = fc as f64;
+        self.w = core::f64::consts::TAU * self.params.cutoff_hz(fc) / self.clock;
+        self.coef_res = res;
+        self.damp = self.params.damping(res);
+        self.coef_mode = mode & (MODE_LP | MODE_BP | MODE_HP);
+        self.tap_mode = Self::encode_tap_mode(self.coef_mode, self.params.lp_leak == 0.0);
+        self.coef_valid = true;
+    }
+
+    /// Update cached cutoff values on a `$15`/`$16` write.
+    #[inline]
+    pub(crate) fn set_fc(&mut self, fc: u16) {
+        self.coef_fc = fc;
+        self.fc_f64 = fc as f64;
+        if !self.has_fc_mod {
+            self.w = core::f64::consts::TAU * self.params.cutoff_hz(fc) / self.clock;
+        }
+    }
+
+    /// Update cached resonance damping on a `$17` write.
+    #[inline]
+    pub(crate) fn set_res(&mut self, res: u8) {
+        if res != self.coef_res {
+            self.coef_res = res;
+            self.damp = self.params.damping(res);
+        }
+    }
+
+    /// Update cached tap selection on a `$18` write.
+    #[inline]
+    pub(crate) fn set_mode(&mut self, mode: u8) {
+        let m = mode & (MODE_LP | MODE_BP | MODE_HP);
+        if m != self.coef_mode {
+            self.coef_mode = m;
+            self.tap_mode = Self::encode_tap_mode(m, self.params.lp_leak == 0.0);
+        }
     }
 
     /// Both integrators at exactly zero: with a zero input [Filter::clock] then changes
@@ -300,8 +433,8 @@ impl Filter {
     /// coefficient cache; integrator state is kept.
     pub fn set_params(&mut self, params: FilterParams) {
         self.params = params;
-        self.coef_valid = false;
         self.derive();
+        self.sync_registers(self.coef_fc, self.coef_res, self.coef_mode);
     }
 
     /// Advance one chip cycle: `input` is the summed routed voices (voice units), `fc`
@@ -330,69 +463,63 @@ impl Filter {
     /// (findings-measurements.md, "The filter's sign").
     #[inline(always)]
     pub fn clock_biased(&mut self, input: f64, bias: f64, fc: u16, res: u8, mode: u8) -> f64 {
+        let m = mode & (MODE_LP | MODE_BP | MODE_HP);
+        if !self.coef_valid || fc != self.coef_fc || res != self.coef_res || m != self.coef_mode {
+            self.sync_registers(fc, res, m);
+        }
+        self.clock_cached(input, bias)
+    }
+
+    /// Advance one chip cycle using the cached register state set by [Self::set_fc],
+    /// [Self::set_res], [Self::set_mode] or [Self::sync_registers].
+    #[inline(always)]
+    pub(crate) fn clock_cached(&mut self, input: f64, bias: f64) -> f64 {
         // Input-stage distortion (see FilterParams::input_a2); the constant is the
         // full-scale of the summed routed voices (3 * 2048 * 255). Plain f64 mul only:
-        // no libm on this path (determinism law).
+        // no libm on this path (determinism law). Multiplying by -0.5 changes only sign
+        // and exponent (no mantissa rounding for normal values), so reusing `a2 * xn * xn`
+        // is bit-identical to `xn + a2*xn*xn - 0.5*a2*xn*xn*xn`.
         let xn = input * (1.0 / 1_566_720.0);
-        let a2 = self.params.input_a2;
-        let input = (xn + a2 * xn * xn - 0.5 * a2 * xn * xn * xn) * 1_566_720.0 + bias;
-        // Integrator coefficient and loop damping, refreshed only when their inputs move.
-        if !self.coef_valid || fc != self.coef_fc || res != self.coef_res {
-            self.w = core::f64::consts::TAU * self.params.cutoff_hz(fc) / self.clock;
-            self.damp = self.params.damping(res);
-            self.coef_fc = fc;
-            self.coef_res = res;
-            self.coef_valid = true;
-        }
-        let w = self.w;
+        let t2 = self.params.input_a2 * xn * xn;
+        let input = (xn + t2 + (-0.5 * t2) * xn) * 1_566_720.0 + bias;
         let hp = input - self.lp - self.damp * self.bp;
-        if self.params.fc_mod == 0.0 {
-            self.bp += w * hp;
-            self.lp += w * self.bp;
+        let w = if !self.has_fc_mod {
+            self.w
         } else {
             // The cutoff follows the signal: the integrator coefficient is read off the
-            // cutoff curve at the register value shifted by the band-pass node.
-            let x = fc as f64 + self.fc_mod_norm * self.bp;
-            let x = if x < 0.0 { 0.0 } else if x > 2047.0 { 2047.0 } else { x };
-            const PER_SEG: f64 = (CUTOFF_KNOTS - 1) as f64 / 2048.0;
-            let (c0, c1) = self.w_lines[(x * PER_SEG) as usize];
-            let w = c0 + c1 * x;
-            self.bp += w * hp;
-            self.lp += w * self.bp;
-        }
+            // cutoff curve at the register value shifted by the band-pass node. While `x`
+            // stays within the cached 128-step interval `[lo, hi)` (most cycles),
+            // no float-to-int cast or table lookup is needed.
+            let x = self.fc_f64 + self.fc_mod_norm * self.bp;
+            if !(x >= self.fc_seg.lo && x < self.fc_seg.hi) {
+                self.fc_seg.update(&self.w_lines, x);
+            }
+            self.fc_seg.c0 + self.fc_seg.c1 * x
+        };
+        self.bp += w * hp;
+        self.lp += w * self.bp;
         if self.bp.abs() < TINY {
             self.bp = 0.0;
         }
         if self.lp.abs() < TINY {
             self.lp = 0.0;
         }
-        let mut out = 0.0;
         // The loop above is the textbook one, all three nodes the same way up as the
         // input. The taps are read as the circuit has them: low-pass and high-pass
-        // inverted, band-pass not (see [Filter::clock]).
-        if mode & MODE_LP != 0 {
-            out -= self.lp;
+        // inverted, band-pass not (see [Filter::clock]). Each arm keeps the exact
+        // operation order of the bit checks.
+        match self.tap_mode {
+            0 => 0.0,
+            1 => 0.0 - self.lp,
+            2 => (0.0 - self.lp) + self.params.lp_leak * hp,
+            3 => self.bp,
+            4 => (0.0 - self.lp) + self.bp,
+            5 => ((0.0 - self.lp) + self.bp) + self.params.lp_leak * hp,
+            6 => 0.0 - self.params.hp_gain * hp,
+            7 => ((0.0 - self.lp) - self.params.hp_gain * hp) - self.params.notch_leak * self.bp,
+            8 => self.bp - self.params.hp_gain * hp,
+            _ => (((0.0 - self.lp) + self.bp) - self.params.hp_gain * hp) - self.params.notch_leak * self.bp,
         }
-        if mode & MODE_BP != 0 {
-            out += self.bp;
-        }
-        if mode & MODE_HP != 0 {
-            out -= self.params.hp_gain * hp;
-        }
-        // Imperfect analog summing: LP+HP never nulls exactly on the chip; the residue
-        // is BP-phased. Only observable in notch mode, so only applied there. It turns
-        // with the two taps it belongs to, so the notch is what it was fitted as, to
-        // the bit, the other way up. PROVISIONAL: its sign against the band-pass tap,
-        // which shows only with all three taps on, is not measured.
-        if mode & MODE_LP != 0 && mode & MODE_HP != 0 {
-            out -= self.params.notch_leak * self.bp;
-        } else if mode & MODE_LP != 0 {
-            // Against the low-pass tap's own sign: LP and HP are in antiphase, so the
-            // leak with the tap's sign would carve a notch at f0 / sqrt(leak) instead
-            // of a floor.
-            out += self.params.lp_leak * hp;
-        }
-        out
     }
 
     /// Fixed-layout state serialization for the runner snapshot.
@@ -580,6 +707,83 @@ mod tests {
                     let drawn = params.response(fc, res, mode, hz);
                     assert!((measured / drawn - 1.0).abs() < 1e-3, "mode {mode:02x} fc {fc} res {res}: {measured} {drawn}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_filter_matches_direct_reference_bit_for_bit() {
+        // Direct textbook reference of the pre-shortcut Filter::clock_biased: verifies
+        // the input-distortion reuse, cached register updates, tap_mode encoding, and
+        // 6581 fc_mod segment cache across all 8 modes, knot crossings, and clamps.
+        let mut seed = 0x5EED_F117u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for params in [FilterParams::mos6581(), FilterParams::mos8580()] {
+            let mut cached = Filter::new(params);
+            let mut lp = 0.0f64;
+            let mut bp = 0.0f64;
+            let w_lines = params.w_lines(PAL_CLOCK_HZ as f64);
+            let fc_mod_norm = params.fc_mod * (1.0 / 1_566_720.0);
+            let mut fc = 0u16;
+            let mut res = 0u8;
+            let mut mode = 0u8;
+            cached.sync_registers(fc, res, mode);
+            for step in 0..80_000 {
+                if step % 97 == 0 {
+                    // Hit endpoints (0, 2047), knot edges (128*k), and random cutoffs.
+                    fc = match next() % 6 {
+                        0 => 0,
+                        1 => 2047,
+                        2 => ((next() % 16) as u16) * 128,
+                        _ => (next() & 0x7FF) as u16,
+                    };
+                    res = (next() & 0x0F) as u8;
+                    mode = ((next() & 0x07) as u8) << 4;
+                    cached.set_fc(fc);
+                    cached.set_res(res);
+                    cached.set_mode(mode);
+                }
+                // Large swings (including zero and extreme inputs) force fc_mod across
+                // every segment boundary and past both [0, 2047] clamps.
+                let raw = if step % 17 == 0 { 0 } else { next() as i32 % 1_900_000 } as f64;
+                let bias = if params.fc_mod != 0.0 { 470_016.0 } else { 0.0 };
+                let got = cached.clock_cached(raw, bias);
+
+                // Uncached reference expression.
+                let xn = raw * (1.0 / 1_566_720.0);
+                let a2 = params.input_a2;
+                let input = (xn + a2 * xn * xn - 0.5 * a2 * xn * xn * xn) * 1_566_720.0 + bias;
+                let w_lin = core::f64::consts::TAU * params.cutoff_hz(fc) / PAL_CLOCK_HZ as f64;
+                let damp = params.damping(res);
+                let hp = input - lp - damp * bp;
+                let w = if params.fc_mod == 0.0 {
+                    w_lin
+                } else {
+                    let x = fc as f64 + fc_mod_norm * bp;
+                    let x = if x < 0.0 { 0.0 } else if x > 2047.0 { 2047.0 } else { x };
+                    const PER_SEG: f64 = (CUTOFF_KNOTS - 1) as f64 / 2048.0;
+                    let (c0, c1) = w_lines[(x * PER_SEG) as usize];
+                    c0 + c1 * x
+                };
+                bp += w * hp;
+                lp += w * bp;
+                if bp.abs() < TINY { bp = 0.0; }
+                if lp.abs() < TINY { lp = 0.0; }
+                let mut want = 0.0;
+                if mode & MODE_LP != 0 { want -= lp; }
+                if mode & MODE_BP != 0 { want += bp; }
+                if mode & MODE_HP != 0 { want -= params.hp_gain * hp; }
+                if mode & MODE_LP != 0 && mode & MODE_HP != 0 {
+                    want -= params.notch_leak * bp;
+                } else if mode & MODE_LP != 0 {
+                    want += params.lp_leak * hp;
+                }
+                assert_eq!(got.to_bits(), want.to_bits(), "step {step} fc {fc} res {res} mode {mode:#04x}");
             }
         }
     }

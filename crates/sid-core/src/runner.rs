@@ -263,6 +263,7 @@ impl SidRunner {
     /// bookkeeping in callers still holds. Only the audio is later, by the filters'
     /// constant group delay (module docs).
     pub fn process(&mut self, out: &mut [f32]) {
+        const _: () = assert!(P.is_power_of_two());
         let (clk, sr) = (self.clock, self.sample_rate as u64);
         let den = sr * D;
         let (step_i, step_rem) = (clk / den, clk % den);
@@ -270,9 +271,6 @@ impl SidRunner {
         let wide = self.sample_rate >= WIDE_MIN_RATE;
         let taps = stage2_taps(self.sample_rate);
         for slot in out.iter_mut() {
-            // This sample sits at pos_i + pos_rem / den intermediate samples. One
-            // division yields the stage-2 phase `p`, its lerp remainder, and the cycle to
-            // clock to.
             let (i, rem) = (self.pos_i, self.pos_rem);
             let t = rem * PHASES_PER_CYCLE;
             let (p, ur) = (t / sr, t % sr);
@@ -305,14 +303,9 @@ impl SidRunner {
                     break;
                 }
             }
-            // Stage 2. `cycle >= end` guarantees intermediate sample i - 1 exists; the
-            // window is samples i - taps ..= i - 1, oldest at slot `i % taps`, and the
-            // table rows are stored in that same order. The lerp between the two phase
-            // rows is applied to their outputs (one dot product per row), not to every
-            // coefficient.
-            let p = p as usize;
+            let pu = (p as usize) & (P as usize - 1);
             let (ra, rb): (&[f32], &[f32]) =
-                if wide { (&STAGE2_WIDE[p], &STAGE2_WIDE[p + 1]) } else { (&STAGE2_NARROW[p], &STAGE2_NARROW[p + 1]) };
+                if wide { (&STAGE2_WIDE[pu], &STAGE2_WIDE[pu + 1]) } else { (&STAGE2_NARROW[pu], &STAGE2_NARROW[pu + 1]) };
             let o = (i & (taps as u64 - 1)) as usize;
             let w = &self.hist2[o..o + taps];
             let (ya, yb) = (dot8(w, ra), dot8(w, rb));
@@ -370,11 +363,9 @@ impl SidRunner {
         // Past this the sample clock below overflows, and [Self::process] may never catch
         // up with it. At 48 kHz it is over ten years of chip time: a corrupt blob.
         let samples_by_clock = cycle.checked_mul(self.sample_rate as u64).filter(|n| n.checked_add(self.clock).is_some()).ok_or("invalid snapshot (cycle count)")?;
-        let mut sid = Sid::with_clock(self.sid.model, self.clock as u32);
-        sid.load(&mut r).ok_or("short or invalid snapshot (chip state)")?;
+        let sid = Sid::load_with_clock(&mut r, self.clock as u32, self.hiss, self.muted)
+            .ok_or("short or invalid snapshot (chip state)")?;
         self.sid = sid;
-        self.set_noise_floor(self.hiss);
-        self.set_muted(self.muted);
         self.cycle = cycle;
         self.sample = samples_by_clock / self.clock;
         self.realign();

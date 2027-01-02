@@ -3305,3 +3305,68 @@ committed build.
 
 The site's ten: Savage 1.67 and 2.17, CiaTno 2.90 and 2.69, Dazzler 2.69 and 2.10,
 William Wobbler 4.75 and 4.11; the other six do not move. 6581 mean of ten 3.3 dB.
+
+## Cross-platform cycle pass (2027-01-01)
+
+A second pass over `sid-core` using only portable, safe Rust (no architecture-specific
+intrinsics, no `unsafe`), holding output bit for bit (`core_probe golden`: all 80 lines
+identical; `./scripts/verify-wasm.sh`: all 20 cases identical).
+
+What changed:
+
+- `filter.rs`: moved coefficient caching (`w`, `damp`, `fc_f64`) and tap-mode encoding
+  (`tap_mode`, skipping the dead `0.0 * hp` multiply on 8580 LP) to register writes via
+  `Filter::clock_cached`; reused `a2 * xn * xn` in input distortion (multiplying by `-0.5`
+  changes only sign and exponent); cached the active 128-step `fc_mod` knot interval in
+  `FcSeg` so 6581 filtered cycles skip the clamp, float-to-int cast and `w_lines` lookup
+  while `x` stays inside the interval.
+- `oscillator.rs`: left-aligned the 24-bit accumulator into bits `31..8` (`freq_step`,
+  `pw_thresh`) so wraparound needs no mask, pulse needs no shift and triangle MSB is bit 31;
+  pre-encoded `wave_mode` on `set_ctrl`/`load` (splitting plain vs ring triangle and
+  test-forced pulse, skipping redundant `wave_out` write on mode 0); outlined `tick_all_noise`
+  as `#[cold] #[inline(never)]`; deduplicated per-model combined tables into one
+  `&'static WaveTables`.
+- `chip.rs`: moved envelope sync before oscillators and split it to `&mut self.env` alone
+  so `update_output_from` returns `wave_out` straight to the mixer in registers; narrowed
+  the mixer (`voice_zero`, `direct_sel`, `routed_sel`, sums) from `i64` to `i32`; loaded
+  snapshots directly via `Sid::load_with_clock`.
+- `envelope.rs`: closed-form O(1) `advance` for settled envelopes and raised
+  `SETTLED_STRIDE` from `1024` to `1 << 30`, eliminating settled wakeups and halving
+  snapshot cost.
+- `runner.rs`: masked Stage-2 phase `p` to `0..P` to drop table bounds checks.
+
+Nanoseconds for each chip cycle (`core_probe bench` 8M cycles, Intel Core Ultra X7 358H;
+wasm32 via `sid_core.wasm` in Node at 48 kHz; before to after):
+
+| What the chip is doing              | native chip alone | native 48 kHz  | wasm32 48 kHz  |
+|-------------------------------------|-------------------|----------------|----------------|
+| 8580 silent, volume 0               | 5.04 to 3.86      | 6.57 to 5.45   | 9.12 to 7.66   |
+| 8580 three saws, no filter          | 5.66 to 4.57      | 7.25 to 6.31   | 10.02 to 8.81  |
+| 8580 three pulses, no filter        | 6.13 to 5.01      | 7.81 to 6.79   | 10.70 to 9.21  |
+| 8580 three triangles, no filter     | 7.11 to 5.07      | 8.71 to 6.79   | 11.36 to 9.29  |
+| 8580 three noises, no filter        | 5.55 to 4.54      | 7.24 to 6.43   | 9.81 to 8.60   |
+| 8580 saw pulse tri, filtered LP     | 10.02 to 8.64     | 11.29 to 9.71  | 15.04 to 13.03 |
+| 6581 saw pulse tri, filtered LP     | 12.61 to 9.51     | 13.47 to 10.47 | 16.71 to 13.75 |
+| 6581 saw filtered, pulse+tri direct | 12.88 to 9.43     | 13.72 to 10.43 | not taken      |
+| 8580 sync and ring                  | 6.76 to 5.56      | 8.25 to 7.06   | 11.00 to 9.97  |
+| 8580 releasing notes                | 6.23 to 4.86      | 7.75 to 6.60   | 10.58 to 9.08  |
+
+`runner_cost crates/sid-core/fixtures/filter.regstream 5` (% of real time per chip, 4 to
+32 chips, before to after):
+
+| Model | 44.1 kHz      | 48 kHz        |
+|-------|---------------|---------------|
+| 6581  | 1.35 to 0.99  | 1.31 to 0.96  |
+| 8580  | 1.06 to 0.92  | 1.04 to 0.89  |
+
+Snapshot cost on the same machine: 112 to 60 ns to take, 116 to 111 ns to restore.
+After that (2027-01-01, same machine): a restore no longer computes the filter's
+coefficients for zeroed registers before the real ones (`Filter::unsynced`), 117 to
+between 99 and 108 ns over two runs.
+
+Tried and not kept in this pass (both exact):
+
+| Change                                                                 | Result                                                               |
+|------------------------------------------------------------------------|----------------------------------------------------------------------|
+| fused Stage-2 `dot8_pair(w, ra, rb)`                                   | LLVM SLP emitted heavy `shufps` de-interleaving across 8 XMM accumulators |
+| division-free `(pos_i, pos_p, pos_ur)` sample clock in `SidRunner::process` | +0.8 to 0.95 ns/cycle native from extra live state across the inner loop |

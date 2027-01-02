@@ -10,6 +10,13 @@ use crate::chip::SYNC_SRC;
 pub(crate) const ACC_MASK: u32 = 0xFF_FFFF;
 pub(crate) const BIT19: u32 = 1 << 19;
 pub(crate) const BIT23: u32 = 1 << 23;
+// Internal accumulator layout: the 24-bit phase accumulator sits in bits 31..8 so that
+// 24-bit wraparound is free (plain wrapping u32 add), MSB is bit 31 (the sign bit), and
+// the noise-clock bit (bit 19) is bit 27.
+const ACC_SHIFT: u32 = 8;
+const BIT19_SHIFTED: u32 = BIT19 << ACC_SHIFT;
+const BIT23_SHIFTED: u32 = BIT23 << ACC_SHIFT;
+const PW_SHIFT: u32 = 20;
 
 /// All-ones seed. A zero register would lock the LFSR (feedback of a zero state is
 /// zero); the literature documents the register filling with ones under the test bit.
@@ -29,31 +36,47 @@ pub const CTRL_SAW: u8 = 0x20;
 pub const CTRL_PULSE: u8 = 0x40;
 pub const CTRL_NOISE: u8 = 0x80;
 
+struct WaveTables {
+    pulse_tri: &'static [u16; 4096],
+    saw_tri: &'static [u16; 4096],
+    tabled: u16,
+    saw_tabled: u16,
+    writeback: bool,
+}
+
+static TABLES_8580: WaveTables = WaveTables {
+    pulse_tri: &PULSE_TRI_8580,
+    saw_tri: &SAW_TRI_8580,
+    tabled: TABLED_8580,
+    saw_tabled: SAW_TABLED_8580,
+    writeback: true,
+};
+
+static TABLES_6581: WaveTables = WaveTables {
+    pulse_tri: &PULSE_TRI_6581,
+    saw_tri: &SAW_TRI_6581,
+    tabled: TABLED_6581,
+    saw_tabled: SAW_TABLED_6581,
+    writeback: false,
+};
+
 #[derive(Clone)]
 pub struct Oscillator {
-    pub(crate) acc: u32,      // 24-bit phase accumulator
-    pub(crate) prev_acc: u32, // value before this cycle's add, for edge detection
-    pub(crate) freq: u16,
-    pub(crate) pw: u16, // 12-bit pulse width
-    pub(crate) ctrl: u8,
-    lfsr: u32,     // 23-bit noise shift register
-    wave_out: u16, // latest 12-bit waveform DAC input
+    pub(crate) acc: u32,      // 24-bit phase accumulator stored in bits 31..8
+    pub(crate) prev_acc: u32, // value before this cycle's add (bits 31..8), for edge detection
+    freq_step: u32,           // freq << 8: added directly to `acc` with wrapping_add
+    pw_thresh: u32,           // pw << 20: compared directly against `acc` for pulse
+    lfsr: u32,                // 23-bit noise shift register
+    wave_out: u16,            // latest 12-bit waveform DAC input
     // [noise_out] of `lfsr`, kept with it: the noise waveform is then one read a cycle
     // where it was eight shifts. Derived, never serialized. Every write of `lfsr` sets it.
     noise: u16,
-    // The chip's pulse + triangle table ([pulse_tri_table]). Set by the model, never
-    // serialized.
-    pulse_tri: &'static [u16; 4096],
-    // Whether a low pulse empties the noise register ([Oscillator::pulse_empties_noise]):
-    // on the 8580 only. Set by the model, never serialized.
-    writeback: bool,
-    // The selections (a bit for each value of the control register's top four bits) that
-    // read the table. Set by the model, never serialized.
-    tabled: u16,
-    // The chip's triangle + sawtooth table, read with the sawtooth alone, and the
-    // selections that read it (as `tabled`). Set by the model, never serialized.
-    saw_tri: &'static [u16; 4096],
-    saw_tabled: u16,
+    pub(crate) ctrl: u8,
+    // Derived from `ctrl` (see [Oscillator::encode_wave_mode]): splits single waveforms,
+    // plain vs ring triangle, and test-forced pulse so the cycle skips redundant checks.
+    wave_mode: u8,
+    // The chip model's combined-waveform tables and writeback rule. Never serialized.
+    tables: &'static WaveTables,
 }
 
 /// Pulse + triangle on the shared waveform-DAC input nodes, while the pulse is high: what
@@ -179,23 +202,66 @@ const NOISE_OF_SEED: u16 = noise_out(LFSR_SEED);
 
 impl Oscillator {
     pub fn new() -> Self {
-        Self { acc: 0, prev_acc: 0, freq: 0, pw: 0, ctrl: 0, lfsr: LFSR_SEED, wave_out: 0, noise: NOISE_OF_SEED, pulse_tri: &PULSE_TRI_8580, writeback: true, tabled: TABLED_8580, saw_tri: &SAW_TRI_8580, saw_tabled: SAW_TABLED_8580 }
+        Self {
+            acc: 0,
+            prev_acc: 0,
+            freq_step: 0,
+            pw_thresh: 0,
+            lfsr: LFSR_SEED,
+            wave_out: 0,
+            noise: NOISE_OF_SEED,
+            ctrl: 0,
+            wave_mode: 0,
+            tables: &TABLES_8580,
+        }
+    }
+
+    fn encode_wave_mode(ctrl: u8) -> u8 {
+        match ctrl >> 4 {
+            0 => 0,
+            1 => if ctrl & CTRL_RING == 0 { 1 } else { 3 },
+            2 => 2,
+            4 => if ctrl & CTRL_TEST == 0 { 4 } else { 5 },
+            8 => 6,
+            _ => 7,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_acc(&mut self, acc24: u32) {
+        self.acc = (acc24 & ACC_MASK) << ACC_SHIFT;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_freq(&mut self, freq: u16) {
+        self.freq_step = (freq as u32) << ACC_SHIFT;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_pw(&mut self, pw: u16) {
+        self.pw_thresh = ((pw & 0xFFF) as u32) << PW_SHIFT;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn acc24(&self) -> u32 {
+        self.acc >> ACC_SHIFT
+    }
+
+    #[cfg(test)]
+    pub(crate) fn freq(&self) -> u16 {
+        (self.freq_step >> ACC_SHIFT) as u16
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pw(&self) -> u16 {
+        (self.pw_thresh >> PW_SHIFT) as u16
     }
 
     /// The chip this oscillator is part of: the two differ in their combined waveforms.
     pub(crate) fn set_model(&mut self, model: crate::chip::ChipModel) {
-        self.pulse_tri = match model {
-            crate::chip::ChipModel::Mos6581 => &PULSE_TRI_6581,
-            crate::chip::ChipModel::Mos8580 => &PULSE_TRI_8580,
-        };
-        self.writeback = model == crate::chip::ChipModel::Mos8580;
-        (self.saw_tri, self.saw_tabled) = match model {
-            crate::chip::ChipModel::Mos6581 => (&SAW_TRI_6581, SAW_TABLED_6581),
-            crate::chip::ChipModel::Mos8580 => (&SAW_TRI_8580, SAW_TABLED_8580),
-        };
-        self.tabled = match model {
-            crate::chip::ChipModel::Mos6581 => TABLED_6581,
-            crate::chip::ChipModel::Mos8580 => TABLED_8580,
+        self.tables = match model {
+            crate::chip::ChipModel::Mos6581 => &TABLES_6581,
+            crate::chip::ChipModel::Mos8580 => &TABLES_8580,
         };
     }
 
@@ -209,19 +275,20 @@ impl Oscillator {
         // recordings; with this one by 0.4 and 0.7 (findings-measurements.md, "The joint
         // fit"). Read as the ring bit letting go before the selection does.
         if v >> 4 == 0 && v & CTRL_RING == 0 && self.ctrl >> 4 == CTRL_TRI >> 4 && self.ctrl & CTRL_RING != 0 {
-            self.wave_out = self.triangle_from(BIT23);
+            self.wave_out = self.plain_triangle();
         }
         self.ctrl = v;
+        self.wave_mode = Self::encode_wave_mode(v);
     }
 
     /// Write one of the voice's first five registers.
     #[inline]
     pub(crate) fn write(&mut self, reg: u8, val: u8) {
         match reg {
-            0 => self.freq = (self.freq & 0xFF00) | val as u16,
-            1 => self.freq = (self.freq & 0x00FF) | ((val as u16) << 8),
-            2 => self.pw = (self.pw & 0x0F00) | val as u16,
-            3 => self.pw = (self.pw & 0x00FF) | (((val & 0x0F) as u16) << 8),
+            0 => self.freq_step = (self.freq_step & 0x00FF_0000) | ((val as u32) << ACC_SHIFT),
+            1 => self.freq_step = (self.freq_step & 0x0000_FF00) | ((val as u32) << (ACC_SHIFT + 8)),
+            2 => self.pw_thresh = (self.pw_thresh & 0xF000_0000) | ((val as u32) << PW_SHIFT),
+            3 => self.pw_thresh = (self.pw_thresh & 0x0FF0_0000) | (((val & 0x0F) as u32) << (PW_SHIFT + 8)),
             _ => self.set_ctrl(val),
         }
     }
@@ -231,10 +298,10 @@ impl Oscillator {
     pub(crate) fn tick_all(osc: &mut [Oscillator; 3]) {
         if (osc[0].ctrl | osc[1].ctrl | osc[2].ctrl) & (CTRL_TEST | CTRL_SYNC) == 0 {
             // No voice holds its test bit or is synced, as in most cycles of most tunes:
-            // the three accumulators only count.
+            // the three accumulators only count (24-bit wraparound is free in bits 31..8).
             for o in osc.iter_mut() {
                 o.prev_acc = o.acc;
-                o.acc = (o.acc + o.freq as u32) & ACC_MASK;
+                o.acc = o.acc.wrapping_add(o.freq_step);
             }
         } else {
             for o in osc.iter_mut() {
@@ -249,23 +316,33 @@ impl Oscillator {
                 }
             }
         }
-        // The noise registers: bit 19 of an accumulator rises once in 2^20 counts, so one
-        // test for the three of them stands before the three.
+        // The noise registers: bit 19 (bit 27 in shifted layout) of an accumulator rises
+        // once in 2^20 counts, so one test for the three of them stands before an
+        // out-of-line cold helper.
         let rose19 = (osc[0].acc & !osc[0].prev_acc) | (osc[1].acc & !osc[1].prev_acc) | (osc[2].acc & !osc[2].prev_acc);
-        if rose19 & BIT19 != 0 {
-            for o in osc.iter_mut() {
-                o.tick_noise();
-            }
+        if rose19 & BIT19_SHIFTED != 0 {
+            Self::tick_all_noise(osc);
+        }
+    }
+
+    /// Out-of-line noise-register clock for all three voices (runs < 1 % of cycles).
+    #[cold]
+    #[inline(never)]
+    fn tick_all_noise(osc: &mut [Oscillator; 3]) {
+        for o in osc.iter_mut() {
+            o.tick_noise();
         }
     }
 
     /// Cycles until the accumulator's MSB next rises, at least 1. None if it never does.
     pub(crate) fn cycles_to_msb_rise(&self) -> Option<u64> {
-        if self.test() || self.freq == 0 {
+        let freq = self.freq_step >> ACC_SHIFT;
+        if self.test() || freq == 0 {
             return None;
         }
-        let to = if self.acc & BIT23 == 0 { BIT23 } else { BIT23 + ACC_MASK + 1 };
-        Some(((to - self.acc) as u64).div_ceil(self.freq as u64))
+        let acc = self.acc >> ACC_SHIFT;
+        let to = if acc & BIT23 == 0 { BIT23 } else { BIT23 + ACC_MASK + 1 };
+        Some(((to - acc) as u64).div_ceil(freq as u64))
     }
 
     /// [Oscillator::tick] and, with `noise`, [Oscillator::tick_noise], `cycles` times over.
@@ -280,26 +357,30 @@ impl Oscillator {
             self.noise = NOISE_OF_SEED;
             return;
         }
-        let to = self.acc as u64 + self.freq as u64 * cycles;
+        let (from, freq) = ((self.acc >> ACC_SHIFT) as u64, (self.freq_step >> ACC_SHIFT) as u64);
+        let to = from + freq * cycles;
         if noise {
             // Bit 19 rises once in every 2^20 counts, and no step is long enough to pass it.
             let rises = |count: u64| (count + BIT19 as u64) >> 20;
-            let (from, freq) = (self.acc as u64, self.freq as u64);
+            let empties = self.pulse_empties_noise();
+            let pw = (self.pw_thresh >> PW_SHIFT) as u16;
+            let mut lfsr = self.lfsr;
             for rise in rises(from)..rises(to) {
-                if self.pulse_empties_noise() {
+                if empties {
                     // The accumulator on the cycle of this rise, as [Oscillator::tick_noise]
                     // sees it: the first count at or past the one where bit 19 rises.
                     let boundary = ((rise + 1) << 20) - BIT19 as u64;
                     let at = from + (boundary - from).div_ceil(freq) * freq;
-                    if (((at & ACC_MASK as u64) >> 12) as u16) < self.pw {
-                        self.lfsr &= !NOISE_TAPS;
+                    if (((at & ACC_MASK as u64) >> 12) as u16) < pw {
+                        lfsr &= !NOISE_TAPS;
                     }
                 }
-                self.lfsr = lfsr_step(self.lfsr);
+                lfsr = lfsr_step(lfsr);
             }
-            self.noise = noise_out(self.lfsr);
+            self.lfsr = lfsr;
+            self.noise = noise_out(lfsr);
         }
-        self.acc = (to & ACC_MASK as u64) as u32;
+        self.acc = ((to & ACC_MASK as u64) as u32) << ACC_SHIFT;
     }
 
     #[inline(always)]
@@ -312,16 +393,16 @@ impl Oscillator {
         self.ctrl & CTRL_SYNC != 0
     }
 
-    /// Current accumulator MSB (bit 23): the hard-sync and ring-mod source signal.
+    /// Current accumulator MSB (bit 23, stored at bit 31): the hard-sync and ring-mod source signal.
     #[inline(always)]
     pub(crate) fn msb(&self) -> bool {
-        self.acc & BIT23 != 0
+        self.acc & BIT23_SHIFTED != 0
     }
 
     /// MSB rose on this cycle's accumulator update (evaluated post-add, pre-sync-reset).
     #[inline(always)]
     pub(crate) fn msb_rose(&self) -> bool {
-        self.prev_acc & BIT23 == 0 && self.acc & BIT23 != 0
+        self.prev_acc & BIT23_SHIFTED == 0 && self.acc & BIT23_SHIFTED != 0
     }
 
     /// Phase-accumulator update for one chip cycle. Sync resets and noise clocking are
@@ -336,7 +417,7 @@ impl Oscillator {
             self.lfsr = LFSR_SEED;
             self.noise = NOISE_OF_SEED;
         } else {
-            self.acc = (self.acc + self.freq as u32) & ACC_MASK;
+            self.acc = self.acc.wrapping_add(self.freq_step);
         }
     }
 
@@ -350,8 +431,8 @@ impl Oscillator {
     /// reset that clears bit 19 suppresses the edge).
     #[inline(always)]
     pub(crate) fn tick_noise(&mut self) {
-        if self.acc & BIT19 != 0 && self.prev_acc & BIT19 == 0 {
-            if self.pulse_empties_noise() && ((self.acc >> 12) as u16) < self.pw {
+        if self.acc & BIT19_SHIFTED != 0 && self.prev_acc & BIT19_SHIFTED == 0 {
+            if self.pulse_empties_noise() && self.acc < self.pw_thresh {
                 self.lfsr &= !NOISE_TAPS;
             }
             self.lfsr = lfsr_step(self.lfsr);
@@ -374,21 +455,22 @@ impl Oscillator {
     /// triangle or sawtooth is left as it was on both.
     #[inline(always)]
     fn pulse_empties_noise(&self) -> bool {
-        self.writeback && self.ctrl & (CTRL_NOISE | CTRL_PULSE | CTRL_TEST) == CTRL_NOISE | CTRL_PULSE
+        self.tables.writeback && self.ctrl & (CTRL_NOISE | CTRL_PULSE | CTRL_TEST) == CTRL_NOISE | CTRL_PULSE
     }
 
     /// Recompute the 12-bit waveform output. `ring_msb` is the ring-mod source's MSB.
     pub(crate) fn update_output(&mut self, ring_msb: bool) {
-        self.update_output_from(if ring_msb { BIT23 } else { 0 });
+        self.update_output_from(if ring_msb { BIT23_SHIFTED } else { 0 });
     }
 
-    /// [Oscillator::update_output], given the ring-mod source's accumulator. One waveform
-    /// alone, which is nearly every cycle of every tune, is read straight off: ANDed with
-    /// the all-ones start of the general rule it is itself, and that rule's pull-down
-    /// applies to combinations only.
+    /// [Oscillator::update_output], given the ring-mod source's shifted accumulator. One
+    /// waveform alone, which is nearly every cycle of every tune, is read straight off:
+    /// ANDed with the all-ones start of the general rule it is itself, and that rule's
+    /// pull-down applies to combinations only. Returns the new 12-bit output so the chip
+    /// can mix it directly from a register without reloading `self.wave_out`.
     #[inline(always)]
-    pub(crate) fn update_output_from(&mut self, ring_acc: u32) {
-        self.wave_out = match self.ctrl >> 4 {
+    pub(crate) fn update_output_from(&mut self, ring_acc: u32) -> u16 {
+        let out = match self.wave_mode {
             // No waveform selected: the DAC input floats, and keeps what it last had.
             // PROVISIONAL: kept without end. On a chip it drains away, and how fast is
             // not measured. Until 2026-12-30 it fell to zero here in about 1 ms, which
@@ -400,23 +482,27 @@ impl Oscillator {
             // tunes found by scanning for this put it at a second or longer on both
             // chips, with no upper bound ("No waveform under an open envelope"). A hold
             // with an end needs a counter for each voice, new state in the snapshot.
-            0 => self.wave_out,
-            1 => self.triangle_from(ring_acc),
+            0 => return self.wave_out,
+            1 => self.plain_triangle(),
             2 => self.saw(),
-            4 => self.pulse(),
-            8 => self.noise,
-            _ => self.combined(ring_acc & BIT23 != 0),
+            3 => self.ring_triangle(ring_acc),
+            4 => if self.acc >= self.pw_thresh { 0xFFF } else { 0 },
+            5 => 0xFFF,
+            6 => self.noise,
+            _ => self.combined(ring_acc & BIT23_SHIFTED != 0),
         };
+        self.wave_out = out;
+        out
     }
 
     /// Two or more waveforms selected at once.
     #[inline(never)]
     fn combined(&self, ring_msb: bool) -> u16 {
-        if self.saw_tabled >> (self.ctrl >> 4) & 1 != 0 {
+        if self.tables.saw_tabled >> (self.ctrl >> 4) & 1 != 0 {
             // Triangle + sawtooth: the chip's table, read with the sawtooth alone. With
             // the pulse selected too, nothing while the pulse is low.
             let low = self.ctrl & CTRL_PULSE != 0 && self.pulse() == 0;
-            return if low { 0 } else { self.saw_tri[self.saw() as usize] };
+            return if low { 0 } else { self.tables.saw_tri[self.saw() as usize] };
         }
         let mut out = 0xFFFu16;
         if self.ctrl & CTRL_TRI != 0 {
@@ -431,10 +517,10 @@ impl Oscillator {
         if self.ctrl & CTRL_NOISE != 0 {
             out &= self.noise();
         }
-        if self.tabled >> (self.ctrl >> 4) & 1 != 0 {
+        if self.tables.tabled >> (self.ctrl >> 4) & 1 != 0 {
             // The fitted table, read with what the selected waveforms leave high. A low
             // pulse leaves nothing, and the table's first entry is zero.
-            return self.pulse_tri[out as usize];
+            return self.tables.pulse_tri[out as usize];
         }
         let sel = self.ctrl & 0xF0;
         if sel & (sel.wrapping_sub(0x10)) != 0 {
@@ -458,37 +544,38 @@ impl Oscillator {
         self.wave_out
     }
 
+    /// Plain triangle (no ring modulation): accumulator bits 22..12 (30..20 in shifted
+    /// layout) shifted up one (LSB grounded, peak 0xFFE), folded by bit 31.
+    #[inline(always)]
+    fn plain_triangle(&self) -> u16 {
+        let flip = ((self.acc as i32) >> 31) as u32;
+        (((self.acc ^ flip) >> 19) & 0xFFE) as u16
+    }
+
+    /// Ring-modulated triangle: fold control is bit 31 XORed with the inverse of the
+    /// source's bit 31 (see [Oscillator::triangle_from]).
+    #[inline(always)]
+    fn ring_triangle(&self, ring_acc: u32) -> u16 {
+        let fold = self.acc ^ !ring_acc;
+        let flip = ((fold as i32) >> 31) as u32;
+        (((self.acc ^ flip) >> 19) & 0xFFE) as u16
+    }
+
     /// Triangle: accumulator bits 22..12 shifted up one (LSB grounded, so 11-bit
     /// resolution, peak 0xFFE), folded by the MSB. Ring mod XORs the inverse of the source
     /// MSB into the fold control ([Oscillator::triangle_from]).
     fn triangle(&self, ring_msb: bool) -> u16 {
-        self.triangle_from(if ring_msb { BIT23 } else { 0 })
+        if self.ctrl & CTRL_RING != 0 {
+            self.ring_triangle(if ring_msb { BIT23_SHIFTED } else { 0 })
+        } else {
+            self.plain_triangle()
+        }
     }
 
-    /// [Oscillator::triangle], given the ring-mod source's accumulator. The fold control
-    /// is bit 23 of the accumulator, XORed with the inverse of the source's when the ring
-    /// bit is set (that bit, shifted to bit 23, is the mask); spread over the word it
-    /// inverts the accumulator or leaves it.
-    ///
-    /// The inverse: a ring-modulated triangle is turned over while its source's MSB is
-    /// LOW. MEASURED 2026-12-30 on recordings of both chips, where the published
-    /// descriptions (block level, none from the die) say the opposite or do not say. A
-    /// voice that is both synced to and ring-modulated by its source restarts at the
-    /// bottom of the triangle, not at the top: on Dazzler the model's waveform correlates
-    /// with the MOS6581R4 recording at 0.64 this way and 0.32 the other, 0.57 against
-    /// 0.29 on the CSG8580R5 one. Alone, without sync, the two differ only in the sign of
-    /// the voice (findings-measurements.md, "The joint fit").
+    /// Sawtooth: accumulator top 12 bits (bits 31..20 in shifted layout).
     #[inline(always)]
-    fn triangle_from(&self, ring_acc: u32) -> u16 {
-        const _: () = assert!((CTRL_RING as u32) << 21 == BIT23);
-        let fold = self.acc ^ (!ring_acc & ((self.ctrl & CTRL_RING) as u32) << 21);
-        let flip = (((fold << 8) as i32) >> 31) as u32;
-        (((self.acc ^ flip) >> 11) & 0xFFE) as u16
-    }
-
-    /// Sawtooth: accumulator top 12 bits.
     fn saw(&self) -> u16 {
-        (self.acc >> 12) as u16
+        (self.acc >> 20) as u16
     }
 
     /// Pulse: comparator between accumulator top 12 bits and the pulse-width register:
@@ -497,8 +584,9 @@ impl Oscillator {
     /// Kentilla's `51` arps are audible on the real 8580 recording and collapse to
     /// silence under the opposite polarity (SOASC ratio 0.80 -> 5.67). Matches the
     /// datasheet's "0 = constant DC" and the test-bit-forces-high trick.
+    #[inline(always)]
     fn pulse(&self) -> u16 {
-        if self.test() || (self.acc >> 12) as u16 >= self.pw {
+        if self.test() || self.acc >= self.pw_thresh {
             0xFFF
         } else {
             0
@@ -511,21 +599,22 @@ impl Oscillator {
 
     /// Fixed-layout state serialization (little-endian), for the runner snapshot.
     pub(crate) fn save(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.acc.to_le_bytes());
-        out.extend_from_slice(&self.prev_acc.to_le_bytes());
-        out.extend_from_slice(&self.freq.to_le_bytes());
-        out.extend_from_slice(&self.pw.to_le_bytes());
+        out.extend_from_slice(&(self.acc >> ACC_SHIFT).to_le_bytes());
+        out.extend_from_slice(&(self.prev_acc >> ACC_SHIFT).to_le_bytes());
+        out.extend_from_slice(&((self.freq_step >> ACC_SHIFT) as u16).to_le_bytes());
+        out.extend_from_slice(&((self.pw_thresh >> PW_SHIFT) as u16).to_le_bytes());
         out.push(self.ctrl);
         out.extend_from_slice(&self.lfsr.to_le_bytes());
         out.extend_from_slice(&self.wave_out.to_le_bytes());
     }
 
     pub(crate) fn load(&mut self, r: &mut crate::snap::Reader) -> Option<()> {
-        self.acc = r.u32()? & ACC_MASK;
-        self.prev_acc = r.u32()? & ACC_MASK;
-        self.freq = r.u16()?;
-        self.pw = r.u16()? & 0xFFF;
+        self.acc = (r.u32()? & ACC_MASK) << ACC_SHIFT;
+        self.prev_acc = (r.u32()? & ACC_MASK) << ACC_SHIFT;
+        self.freq_step = (r.u16()? as u32) << ACC_SHIFT;
+        self.pw_thresh = ((r.u16()? & 0xFFF) as u32) << PW_SHIFT;
         self.ctrl = r.u8()?;
+        self.wave_mode = Self::encode_wave_mode(self.ctrl);
         self.lfsr = r.u32()? & 0x7F_FFFF;
         self.noise = noise_out(self.lfsr);
         self.wave_out = r.u16()? & 0xFFF;
@@ -608,40 +697,40 @@ mod tests {
     #[test]
     fn accumulator_adds_and_wraps() {
         let mut o = Oscillator::new();
-        o.freq = 0x1234;
+        o.set_freq(0x1234);
         for _ in 0..100 {
             o.tick();
         }
-        assert_eq!(o.acc, (100 * 0x1234u32) & ACC_MASK);
-        o.acc = ACC_MASK;
+        assert_eq!(o.acc24(), (100 * 0x1234u32) & ACC_MASK);
+        o.set_acc(ACC_MASK);
         o.tick();
-        assert_eq!(o.acc, 0x1234 - 1);
+        assert_eq!(o.acc24(), 0x1234 - 1);
     }
 
     #[test]
     fn test_bit_holds_accumulator_and_reseeds_lfsr() {
         let mut o = Oscillator::new();
-        o.freq = 0x4000;
+        o.set_freq(0x4000);
         for _ in 0..10 {
             o.tick();
         }
-        assert_ne!(o.acc, 0);
+        assert_ne!(o.acc24(), 0);
         o.lfsr = 0x1234;
         o.noise = noise_out(o.lfsr);
         o.set_ctrl(CTRL_TEST | CTRL_SAW);
         o.tick();
-        assert_eq!(o.acc, 0);
+        assert_eq!(o.acc24(), 0);
         assert_eq!(o.lfsr, LFSR_SEED);
         o.set_ctrl(CTRL_SAW);
         o.tick();
-        assert_eq!(o.acc, 0x4000);
+        assert_eq!(o.acc24(), 0x4000);
     }
 
     #[test]
     fn saw_is_top_12_bits() {
         let mut o = Oscillator::new();
         o.set_ctrl(CTRL_SAW);
-        o.acc = 0xABC_DEF;
+        o.set_acc(0xABC_DEF);
         o.update_output(false);
         assert_eq!(o.output(), 0xABC);
     }
@@ -659,7 +748,7 @@ mod tests {
             (0xFFF_FFF, 0x000),
         ];
         for (acc, want) in cases {
-            o.acc = acc;
+            o.set_acc(acc);
             o.update_output(false);
             assert_eq!(o.output(), want, "acc={acc:#08x}");
         }
@@ -669,7 +758,7 @@ mod tests {
     fn ring_mod_inverts_fold_when_source_msb_low() {
         let mut o = Oscillator::new();
         o.set_ctrl(CTRL_TRI | CTRL_RING);
-        o.acc = 0x400_000; // rising half
+        o.set_acc(0x400_000); // rising half
         o.update_output(true);
         let plain = o.output();
         o.update_output(false); // source MSB low -> fold inverted
@@ -682,7 +771,7 @@ mod tests {
     fn a_ring_triangle_switched_off_keeps_the_plain_triangle() {
         let mut o = Oscillator::new();
         o.set_ctrl(CTRL_TRI | CTRL_RING);
-        o.acc = 0x200_000;
+        o.set_acc(0x200_000);
         o.update_output(false); // source MSB low: turned over
         assert_eq!(o.output(), 0xFFE - 0x400);
         o.set_ctrl(CTRL_TEST);
@@ -692,7 +781,7 @@ mod tests {
         for (before, after, kept) in [(CTRL_TRI | CTRL_RING, CTRL_RING, 0xFFE - 0x400), (CTRL_TRI, 0, 0x400), (CTRL_SAW | CTRL_RING, 0, 0x200)] {
             let mut o = Oscillator::new();
             o.set_ctrl(before);
-            o.acc = 0x200_000;
+            o.set_acc(0x200_000);
             o.update_output(false);
             o.set_ctrl(after);
             o.update_output(false);
@@ -704,10 +793,10 @@ mod tests {
     fn pulse_duty_matches_width() {
         let mut o = Oscillator::new();
         o.set_ctrl(CTRL_PULSE);
-        o.pw = 0x800;
+        o.set_pw(0x800);
         let mut high = 0u32;
         for top in 0..4096u32 {
-            o.acc = top << 12;
+            o.set_acc(top << 12);
             o.update_output(false);
             if o.output() == 0xFFF {
                 high += 1;
@@ -715,8 +804,8 @@ mod tests {
         }
         assert_eq!(high, 2048);
         // pw = 0 is constant DC (datasheet).
-        o.pw = 0;
-        o.acc = 0;
+        o.set_pw(0);
+        o.set_acc(0);
         o.update_output(false);
         assert_eq!(o.output(), 0xFFF);
     }
@@ -725,11 +814,11 @@ mod tests {
     fn no_waveform_keeps_what_the_dac_last_had() {
         let mut o = Oscillator::new();
         o.set_ctrl(CTRL_SAW);
-        o.acc = 0x555_000;
+        o.set_acc(0x555_000);
         o.update_output(false);
         assert_eq!(o.output(), 0x555);
         o.set_ctrl(0);
-        o.acc = 0x123_000;
+        o.set_acc(0x123_000);
         // Whatever the accumulator does, and for as long as nothing is selected.
         for _ in 0..200_000 {
             o.update_output(false);
@@ -751,11 +840,16 @@ mod tests {
 
     fn any(seed: &mut u32) -> Oscillator {
         let mut o = Oscillator::new();
-        o.acc = next(seed) & ACC_MASK;
-        o.prev_acc = next(seed) & ACC_MASK;
-        o.freq = next(seed) as u16;
+        o.set_acc(next(seed));
+        o.prev_acc = (next(seed) & ACC_MASK) << ACC_SHIFT;
+        o.set_freq(next(seed) as u16);
         // A pulse width near the accumulator's top bits half the time: the comparator's edge.
-        o.pw = if next(seed) & 1 == 0 { next(seed) as u16 & 0xFFF } else { ((o.acc >> 12) as u16).wrapping_add((next(seed) % 3) as u16).wrapping_sub(1) & 0xFFF };
+        let pw = if next(seed) & 1 == 0 {
+            next(seed) as u16 & 0xFFF
+        } else {
+            ((o.acc24() >> 12) as u16).wrapping_add((next(seed) % 3) as u16).wrapping_sub(1) & 0xFFF
+        };
+        o.set_pw(pw);
         o.lfsr = next(seed) & 0x7F_FFFF;
         o.noise = noise_out(o.lfsr);
         o.wave_out = next(seed) as u16 & 0xFFF;
@@ -766,18 +860,19 @@ mod tests {
     fn one_waveform_alone_reads_as_the_rule_for_any_selection_does() {
         // The triangle as its doc comment has it, spelled out apart from the code.
         let folded = |o: &Oscillator, ring_msb: bool| {
-            let msb = (o.acc & BIT23 != 0) ^ (o.ctrl & CTRL_RING != 0 && !ring_msb);
-            let v = if msb { !o.acc & ACC_MASK } else { o.acc };
+            let acc = o.acc24();
+            let msb = (acc & BIT23 != 0) ^ (o.ctrl & CTRL_RING != 0 && !ring_msb);
+            let v = if msb { !acc & ACC_MASK } else { acc };
             (((v >> 12) & 0x7FF) << 1) as u16
         };
         let mut seed = 0x5EED_0001;
         for _ in 0..200_000 {
             let mut o = any(&mut seed);
-            let ring_acc = next(&mut seed) & ACC_MASK;
-            let ring_msb = ring_acc & BIT23 != 0;
+            let ring_acc = (next(&mut seed) & ACC_MASK) << ACC_SHIFT;
+            let ring_msb = ring_acc & BIT23_SHIFTED != 0;
             let flags = next(&mut seed) as u8 & 0x0F;
             for sel in [CTRL_TRI, CTRL_SAW, CTRL_PULSE, CTRL_NOISE] {
-                o.ctrl = sel | flags;
+                o.set_ctrl(sel | flags);
                 assert_eq!(o.triangle(ring_msb), folded(&o, ring_msb));
                 o.update_output_from(ring_acc);
                 assert_eq!(o.wave_out, o.combined(ring_msb), "ctrl {:#04x}", o.ctrl);
@@ -794,7 +889,9 @@ mod tests {
     #[test]
     fn triangle_and_sawtooth_follow_the_sawtooth_alone() {
         fn at(o: &mut Oscillator, ctrl: u8, saw: u32) -> u16 {
-            (o.ctrl, o.acc, o.pw) = (ctrl, saw << 12, 0x800);
+            o.set_ctrl(ctrl);
+            o.set_acc(saw << 12);
+            o.set_pw(0x800);
             o.update_output(false);
             o.wave_out
         }
@@ -821,7 +918,8 @@ mod tests {
     #[test]
     fn a_low_pulse_empties_the_noise_register_until_the_test_bit() {
         let mut o = Oscillator::new();
-        (o.freq, o.pw) = (0x4580, 0x630);
+        o.set_freq(0x4580);
+        o.set_pw(0x630);
         let run = |o: &mut Oscillator, cycles: u32| {
             for _ in 0..cycles {
                 o.tick();
@@ -830,21 +928,21 @@ mod tests {
             }
         };
         // Noise alone runs on, and so does pulse alone.
-        o.ctrl = CTRL_NOISE;
+        o.set_ctrl(CTRL_NOISE);
         run(&mut o, 50_000);
         assert_ne!(o.lfsr, 0);
         // With the pulse it is empty within two periods of the oscillator, and silent.
-        o.ctrl = CTRL_NOISE | CTRL_PULSE;
+        o.set_ctrl(CTRL_NOISE | CTRL_PULSE);
         run(&mut o, 2_000);
         assert_eq!((o.lfsr, o.noise, o.wave_out), (0, 0, 0));
         // Noise alone is then silent too.
-        o.ctrl = CTRL_NOISE;
+        o.set_ctrl(CTRL_NOISE);
         run(&mut o, 50_000);
         assert_eq!((o.lfsr, o.wave_out), (0, 0));
         // The test bit fills the register again.
-        o.ctrl = CTRL_NOISE | CTRL_TEST;
+        o.set_ctrl(CTRL_NOISE | CTRL_TEST);
         run(&mut o, 1);
-        o.ctrl = CTRL_NOISE;
+        o.set_ctrl(CTRL_NOISE);
         run(&mut o, 50_000);
         assert_ne!(o.lfsr, 0);
     }
@@ -856,7 +954,7 @@ mod tests {
         for _ in 0..200_000 {
             match next(&mut seed) % 64 {
                 0 => o.set_ctrl(next(&mut seed) as u8),
-                1 => o.freq = next(&mut seed) as u16,
+                1 => o.set_freq(next(&mut seed) as u16),
                 2 => o.advance((next(&mut seed) % 5_000) as u64, next(&mut seed) & 1 != 0),
                 _ => {
                     o.tick();
@@ -874,10 +972,11 @@ mod tests {
         for round in 0..200_000 {
             let mut osc = [any(&mut seed), any(&mut seed), any(&mut seed)];
             for o in &mut osc {
-                o.ctrl = next(&mut seed) as u8 & !(CTRL_TEST | CTRL_SYNC);
+                o.set_ctrl(next(&mut seed) as u8 & !(CTRL_TEST | CTRL_SYNC));
                 if round % 4 == 0 {
                     // About to raise bit 19: the noise register's clock.
-                    o.acc = (o.acc & !0xF_FFFF) | (BIT19 - 1 - next(&mut seed) % 0x1_0000);
+                    let acc24 = (o.acc24() & !0xF_FFFF) | (BIT19 - 1 - next(&mut seed) % 0x1_0000);
+                    o.set_acc(acc24);
                 }
             }
             let mut each = osc.clone();

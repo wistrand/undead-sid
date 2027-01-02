@@ -38,9 +38,10 @@ pub const fn rate_period(rate: u8) -> u16 {
 /// Where the rate counter wraps: 15 bits.
 pub const RATE_COUNTER_WRAP: u16 = 0x8000;
 
-/// How long a settled envelope is left unclocked at the least ([Envelope::cycles_to_event]).
-/// It bounds the matches one [Envelope::advance] then has to run at the fastest rate.
-const SETTLED_STRIDE: u32 = 1024;
+/// How long a settled envelope can be left unclocked ([Envelope::cycles_to_event]).
+/// [Envelope::advance] handles settled envelopes in O(1), so this only prevents `env_lag`
+/// from overflowing `u32`.
+const SETTLED_STRIDE: u32 = 1 << 30;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
@@ -213,7 +214,30 @@ impl Envelope {
     }
 
     /// [Envelope::clock] `cycles` times over, from one rate-counter match to the next.
+    /// Settled envelopes (holding sustain or at zero) advance in O(1).
     pub(crate) fn advance(&mut self, mut cycles: u64) {
+        if cycles == 0 {
+            return;
+        }
+        if self.settled() {
+            let period = self.period() as u64;
+            let to_match = (period.wrapping_sub(self.rate_counter as u64 + 1) & 0x7FFF) + 1;
+            if cycles < to_match {
+                self.rate_counter = ((self.rate_counter as u64 + cycles) & 0x7FFF) as u16;
+                return;
+            }
+            let rem = cycles - to_match;
+            let matches = 1 + rem / period;
+            self.rate_counter = (rem % period) as u16;
+            let to_exp = self.exp_period.wrapping_sub(self.exp_counter.wrapping_add(1)) as u64 + 1;
+            if matches < to_exp {
+                self.exp_counter = self.exp_counter.wrapping_add(matches as u8);
+            } else {
+                let exp_mod = if self.exp_period == 0 { 256u64 } else { self.exp_period as u64 };
+                self.exp_counter = ((matches - to_exp) % exp_mod) as u8;
+            }
+            return;
+        }
         while cycles > 0 {
             let nibble = match self.state {
                 State::Attack => self.attack,
@@ -228,6 +252,10 @@ impl Envelope {
             if cycles > 0 {
                 self.clock();
                 cycles -= 1;
+                if cycles > 0 && self.settled() {
+                    self.advance(cycles);
+                    return;
+                }
             }
         }
     }
@@ -506,11 +534,52 @@ mod tests {
             let due = e.cycles_to_event();
             assert!(due >= 1);
             let mut left = e.clone();
-            for cycle in 1..due {
+            // More than a full 15-bit rate-counter wrap covers every settled state;
+            // unsettled envelopes always have due <= 32768 so they are checked in full.
+            for cycle in 1..due.min(40_000) {
                 left.clock();
                 assert_eq!(left.value(), e.value(), "cycle {cycle} of {due}");
             }
             run(&mut e, (next(&mut seed) % 20_000) as u64);
+        }
+    }
+
+    #[test]
+    fn settled_advance_matches_clocking_for_long_stretches_and_arbitrary_counters() {
+        let mut seed = 0x5EED_E001u32;
+        for case in 0..200 {
+            let mut e = Envelope::new();
+            e.set_ad(next(&mut seed) as u8);
+            e.set_sr(next(&mut seed) as u8);
+            // Force a settled state: either Release at 0 or DecaySustain at sustain.
+            if case % 2 == 0 {
+                e.state = State::Release;
+                e.env = 0;
+            } else {
+                e.state = State::DecaySustain;
+                e.gate = true;
+                e.env = e.sustain_level();
+            }
+            e.rate_counter = (next(&mut seed) as u16) & 0x7FFF;
+            // Include arbitrary exp_counter / exp_period combinations (e.g. from snapshots).
+            e.exp_counter = next(&mut seed) as u8;
+            e.exp_period = match case % 5 {
+                0 => 0,
+                1 => 1,
+                2 => 30,
+                _ => (next(&mut seed) & 0x1F) as u8,
+            };
+            assert!(e.settled());
+            let cycles = match case % 4 {
+                0 => 0,
+                1 => 1 + (next(&mut seed) % 50) as u64,
+                2 => 32_768 + (next(&mut seed) % 40_000) as u64,
+                _ => 200_000 + (next(&mut seed) % 200_000) as u64,
+            };
+            let mut skipped = e.clone();
+            skipped.advance(cycles);
+            run(&mut e, cycles);
+            assert_eq!(state(&skipped), state(&e), "case {case}, {cycles} cycles");
         }
     }
 }

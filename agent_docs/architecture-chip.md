@@ -87,10 +87,15 @@ leaves out, and the rule that keeps each shortcut exact:
 
 | Shortcut                                  | Where                                                             | The rule                                                                                               |
 |-------------------------------------------|-------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------|
-| envelopes clocked only when one is due    | `Sid::env_lag`, `env_due`; `Envelope::cycles_to_event`, `advance` | always `flush_envelopes` before an envelope's registers or counters change, `retime_envelopes` after   |
-| the mix's terms worked out at the write   | `Sid::derive_mix`                                                 | always call it after `$17`, `$18`, the muted voices or a DC level change                               |
+| envelopes clocked only when one is due    | `Sid::env_lag`, `env_due`; `Envelope::cycles_to_event`, `advance` | always `flush_envelopes` before an envelope's registers or counters change, `retime_envelopes` after; settled envelopes advance in O(1) |
+| the mix's terms worked out at the write   | `Sid::derive_mix` (`i32` masks and `voice_zero`)                  | always call it after `$17`, `$18`, the muted voices or a DC level change                               |
+| filter coefficients and taps at the write | `Filter::set_fc`, `set_res`, `set_mode`, `sync_registers`, `clock_cached` | always sync after `$15`-`$18`, `set_params` or a restore; `clock_biased` still checks its own cache |
+| 6581 `fc_mod` knot interval cached        | `Filter::fc_seg` (`FcSeg::update`)                                | always invalidate in `Filter::derive`; exact over `[lo, hi)` (128-step intervals) and clamped ends     |
+| input distortion reuses `a2 * xn * xn`    | `Filter::clock_cached`                                            | multiplying by `-0.5` changes only sign and exponent (exact for normal `f64`)                          |
+| accumulators left-aligned in bits `31..8` | `Oscillator::acc`, `freq_step`, `pw_thresh`                       | shift back in `save`, `load`, `cycles_to_msb_rise`, `advance`; wraparound is a plain `wrapping_add`    |
+| waveform dispatch pre-encoded on write    | `Oscillator::wave_mode`, `encode_wave_mode`                       | always update in `set_ctrl` and `load`; splits plain vs ring triangle and test-forced pulse            |
 | the noise output kept beside its register | `Oscillator::noise`                                               | always set it where `lfsr` is written                                                                  |
-| test bit and hard sync looked at when set | `Oscillator::tick_all`                                            | the short path is the long one with no test bit and no sync; one joint test for the three noise clocks |
+| test bit and hard sync looked at when set | `Oscillator::tick_all`, `tick_all_noise`                          | the short path is the long one with no test bit and no sync; one joint test calls `tick_all_noise` cold |
 | one waveform alone read straight off      | `Oscillator::update_output_from`                                  | `combined` holds the rule for any selection; the single ones must read as it does                      |
 | the fitted table read with the AND word   | `Oscillator::combined`, `pulse_tri_table`                         | a low pulse leaves nothing high: the table's first entry must be zero (a test holds it)                |
 | the table read with the sawtooth alone    | `Oscillator::combined`, `saw_tri`                                 | returns before the AND; a low pulse is zero by the code, not by a table                                |
@@ -103,14 +108,17 @@ leaves out, and the rule that keeps each shortcut exact:
   `Sid::env` directly: `Sid::caught_up` gives an envelope with the cycles it is owed,
   as `envelope_rate_counter` and the snapshot use.
 - A settled envelope (holding at its sustain level, or at zero) is left for
-  `SETTLED_STRIDE` cycles at a time; `Envelope::advance` then runs its counters
-  through the matches it missed. A snapshot or a restore costs a little more for it.
+  `SETTLED_STRIDE` (`1 << 30`) cycles at a time; `Envelope::advance` computes the missed
+  rate-counter and exponential-divider matches in O(1), so `sync_envelopes_inner` does not
+  wake during holds or silence and snapshots stay cheap.
 - None of it is in the snapshot or the `ev_*` ABI: every such field is derived, and
-  `Sid::load` works them out again.
+  `Sid::load_with_clock` works them out again.
 - Always check a change here with `core_probe golden` before and after (the text must
   be the same) and the tests that hold each rule: `the_envelopes_are_never_late`,
   `the_value_holds_for_the_cycles_the_envelope_says_it_can_be_left`,
   `advancing_is_clocking_that_many_times`,
+  `settled_advance_matches_clocking_for_long_stretches_and_arbitrary_counters`,
+  `cached_filter_matches_direct_reference_bit_for_bit`,
   `one_waveform_alone_reads_as_the_rule_for_any_selection_does`,
   `the_noise_output_is_kept_with_the_register`,
   `the_three_count_alike_with_and_without_the_rare_bits_looked_at`.

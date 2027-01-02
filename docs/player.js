@@ -20,7 +20,7 @@ const CHIP_MARK = ['', ' ╌', ' ┈'];
 
 // Changed whenever player.js, sid-worklet.js or sid_web.wasm change together, so a browser
 // or a host that caches them never pairs a new script with an old worklet or wasm.
-const BUILD = '20261230e';
+const BUILD = '20270101a';
 const EXTRA_BYTES = 50;      // a second and third chip's registers per frame, from the wasm
 const PAL_CLOCK = 985248;
 let chipClock = PAL_CLOCK;   // chip cycles per second of the loaded tune's machine (the wasm reports it)
@@ -132,7 +132,10 @@ function waitForGesture() {
   document.addEventListener('keydown', go, true);
 }
 
-async function load(subsong) {
+// play false: the tune is loaded and left paused, and the context is not started (the
+// tune opened with the page, before any gesture). Play starts it.
+let startPlaying = true;
+async function load(subsong, play = true) {
   if (!sid) return;
   try {
     await audio();
@@ -140,11 +143,14 @@ async function load(subsong) {
   // Waited for a moment only: a browser that does not count the drop of a file as a
   // gesture leaves the context suspended and this promise open until the next click,
   // and the tune did not load until a second try.
-  await Promise.race([ctx.resume().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 300))]);
-  if (ctx.state === 'running') setStatus('');
-  else waitForGesture();
+  if (play) {
+    await Promise.race([ctx.resume().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 300))]);
+    if (ctx.state === 'running') setStatus('');
+    else waitForGesture();
+  }
+  startPlaying = play;
   // The worklet gets its own copy; the original stays here for song and chip changes.
-  node.port.postMessage({ type: 'load', bytes: sid.slice(0), subsong, model: Number(el.model.value), clock: Number(el.clock.value), play: true });
+  node.port.postMessage({ type: 'load', bytes: sid.slice(0), subsong, model: Number(el.model.value), clock: Number(el.clock.value), play });
 }
 
 function onWorklet(m) {
@@ -172,7 +178,7 @@ function onWorklet(m) {
     el.time.textContent = '0:00';
     roll = []; now = 0;
     clock = { seconds: 0, at: ctx.currentTime, rate: Number(el.speed.value) / 100 };
-    setPlaying(true);
+    setPlaying(startPlaying);
     updateButtons();
     // A file for two or three chips: all are played, summed to one channel.
     setChips(Number(chipCount) || 1);
@@ -456,13 +462,15 @@ async function openFile(f) {
 }
 
 // The bundled demo tunes: written for this project, so they can be shipped.
-async function openDemo(path) {
+async function openDemo(path, play = true) {
   try {
     const r = await fetch(path + '?v=' + BUILD);
     if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+    // The page's own tune came after the visitor opened one: theirs stays.
+    if (!play && sid) return;
     fileName = path.split('/').pop();
     sid = await r.arrayBuffer();
-    load(-1);
+    load(-1, play);
   } catch (e) {
     setStatus('Cannot fetch ' + path + ': ' + e.message);
   }
@@ -536,3 +544,6 @@ document.addEventListener('keydown', (e) => {
 if (location.protocol === 'file:') {
   setStatus('Opened from disk. The player needs http: run "node scripts/serve.mjs" and open the address it prints.');
 }
+
+// The page opens with a tune loaded and paused, so Play works at once.
+if (location.protocol !== 'file:') openDemo('tunes/clean_room.sid', false);
