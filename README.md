@@ -5,10 +5,10 @@ external dependencies. It plays `.sid` files from the High Voltage SID Collectio
 running the tune's own 6502 code on our CPU core and rendering the register writes through
 our chip model.
 
-Of the 61,157 files in HVSC 85, all play except the 589 that are BASIC programs (417
-of those play since 2027-01-02, by a small BASIC of the player's own and at an
-approximate tempo) and a
-dozen rips that do not fit what a player can call (scan of 2026-12-20, 12 s each).
+Of the 61,157 files in HVSC 85, all play except 172 of the 589 BASIC programs and a
+dozen rips that do not fit what a player can call (scan of 2026-12-20, 12 s each). The
+other 417 BASIC programs are run by a small BASIC of the player's own, at an
+approximate tempo (2027-01-02).
 That scan tests the player, not the sound: a file passes when its code runs for the 12
 seconds without an error and writes to the chip. How close the sound is to a real chip is
 measured on the tunes of `scripts/soasc-manifest.tsv`; the numbers and how to read them

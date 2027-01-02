@@ -3700,3 +3700,37 @@ Checks: workspace tests pass in release (`sid-core`, `sid-player`, `sid-instrume
 bit-identical on every 6581 line and updates only the 8580 lines; `./scripts/verify-wasm.sh`
 agrees on all 20 cases; `./scripts/build-web.sh` rebuilt `docs/sid_web.wasm` and
 `docs/sid_grains.wasm`.
+
+## The 8580 voice zero under a grain's bypass (2027-01-02)
+
+The 8580 rows of "A grain's bypass without its step" were measured with
+`VOICE_ZERO_8580` at mid code. At its value since "Partial routing and the 8580 voice
+zero" a routed voice leaves a residue on the 8580 as it does on the 6581.
+
+Measured again, the same `render_grains` settings and band as there (5 to 40 Hz RMS,
+dBFS), on a new scratch trace (not the one of that section, so its 6581 rows differ
+from that table by a few dB): one saw at `$01=$1D`, sustain 15, `$18=$1F`, cutoff
+1024, resonance 0. Before: a copy of the source with the zero put back to `0x800`.
+
+| Chip | `$17` | Band, zero at `0x800` | Band, zero at 2400 |
+|------|-------|-----------------------|--------------------|
+| 6581 | `$00` | -44.53                | -44.53             |
+| 6581 | `$01` | -38.76                | -38.76             |
+| 6581 | `$07` | -38.76                | -38.76             |
+| 8580 | `$00` | -60.55                | -60.55             |
+| 8580 | `$01` | -59.60                | -47.35             |
+| 8580 | `$07` | -59.60                | -47.35             |
+
+A saw an octave lower (`$01=$0E`) gives the same picture: 8580 routed -58.69 to -47.50,
+unrouted -62.24 both times.
+
+- The 8580's routed case is 12 dB up and, like the 6581's, does not grow with the number
+  of routed voices. The unrouted case does not move.
+- INFERRED, as for the 6581 there: it is the sounding voice's own offset, a saw's mean
+  against the voice zero times its envelope, which was nothing on the 8580 while the
+  zero sat at the saw's mean. The held write does not know it.
+- The plugin's measurement of the same day agrees: its 8580 grain script reads -45.9
+  dBFS routed (was -60.0) and -59.2 unrouted.
+- Not corrected, and not a reason to move the zero: four recordings stand behind it.
+  Open as on the 6581: whether it matters by ear, and the remedy of checkpoints made
+  with the bypass in force throughout.

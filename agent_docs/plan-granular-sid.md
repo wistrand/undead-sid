@@ -126,7 +126,10 @@ so that a repeated write does not shift twice.
   coupling state is moved by the change of the resting level, so the routed voices'
   DC leaving the filter makes no step under each grain's attack. Always make a write
   the engine invents to `$17` or `$18` this way; never one the tune makes. Measured
-  2027-01-02 (findings-measurements.md, "A grain's bypass without its step").
+  2027-01-02 (findings-measurements.md, "A grain's bypass without its step"). What is
+  left on both chips is the sounding voice's own offset from its voice zero, 6 to 15 dB
+  over an unrouted grain in 5 to 40 Hz on the traces measured (the same file, "The
+  8580 voice zero under a grain's bypass"); not corrected.
 - Held arpeggios and an anchored voice: frequency writes of the tune left out
   (`Capture::in_arpeggio`, `Slot::near_anchor`). What passes is written as both bytes
   from the unmodified pair: the chip may have missed the other.

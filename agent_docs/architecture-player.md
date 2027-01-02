@@ -106,7 +106,7 @@ implementation from scratch, never an existing player. Timing traps are in
 `src/rsid.rs`: both CIAs (timers, ICR, time-of-day clock), the VIC as an interrupt source,
 `$01` banking, the SID trap, and KERNAL stand-ins (hardware vectors, the IRQ entry through
 `$0314`, the exits at `$EA31`/`$EA81`/`$FEBC`, RTS elsewhere), never the ROM. No sprites, no
-badlines, no keyboard, no BASIC. The stage-1 design and the sweeps are in
+badlines, no keyboard, no BASIC (a BASIC tune goes to the BASIC host). The stage-1 design and the sweeps are in
 [findings-measurements.md](findings-measurements.md), "RSID host and digi playback, stage
 1" and the sections after it; what it runs now is in the dated sections of 2026-12-19
 and 2026-12-20.
