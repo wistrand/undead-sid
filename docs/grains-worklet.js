@@ -66,7 +66,7 @@ class GrainProcessor extends AudioWorkletProcessor {
         // Checked here: a longer file would be written over what lies after the buffer.
         if (file.length > this.x.gr_in_cap()) {
           this.x = null;
-          this.port.postMessage({ type: 'loaded', ok: false, text: 'the file is too large to be a tune (' + file.length + ' bytes)' });
+          this.port.postMessage({ type: 'loaded', ok: false, text: 'File is too large (' + file.length + ' bytes).' });
           return;
         }
         new Uint8Array(this.x.memory.buffer, this.x.gr_in_ptr(), file.length).set(file);
@@ -79,7 +79,7 @@ class GrainProcessor extends AudioWorkletProcessor {
         if (ok) this.peaks();
       } catch (err) {
         this.x = null;
-        this.port.postMessage({ type: 'loaded', ok: false, text: 'the capture stopped: ' + err.message });
+        this.port.postMessage({ type: 'loaded', ok: false, text: 'Capture failed: ' + err.message });
       }
     } else if (m.type === 'instruments') {
       if (!this.x) return;
@@ -88,7 +88,7 @@ class GrainProcessor extends AudioWorkletProcessor {
         const count = this.x.gr_instruments();
         this.port.postMessage({ type: 'instruments', count, text: this.text(), ms: now() - began });
       } catch (err) {
-        this.port.postMessage({ type: 'instruments', count: 0, text: 'the extraction stopped: ' + err.message, ms: 0 });
+        this.port.postMessage({ type: 'instruments', count: 0, text: 'Extraction failed: ' + err.message, ms: 0 });
       }
     } else if (m.type === 'instrument') {
       if (!this.x) return;
@@ -103,7 +103,7 @@ class GrainProcessor extends AudioWorkletProcessor {
         if (ok) this.peaks();
       } catch (err) {
         this.x = null;
-        this.port.postMessage({ type: 'loaded', ok: false, text: 'the capture stopped: ' + err.message });
+        this.port.postMessage({ type: 'loaded', ok: false, text: 'Capture failed: ' + err.message });
       }
     } else if (m.type === 'overview') {
       if (!this.x) return;
@@ -160,7 +160,7 @@ class GrainProcessor extends AudioWorkletProcessor {
     } catch (err) {
       this.x = null;
       this.playing = false;
-      this.port.postMessage({ type: 'stopped', text: 'the engine stopped: ' + err.message });
+      this.port.postMessage({ type: 'stopped', text: 'Engine stopped: ' + err.message });
       return true;
     }
     const took = now() - began;

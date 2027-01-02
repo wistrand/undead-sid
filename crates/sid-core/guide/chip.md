@@ -1,8 +1,7 @@
 # The SID chip, as this model has it
 
-How the MOS 6581 and 8580 behave, part by part, and what the chip model in `sid-core`
-does of each. Written for a reader who explains it to someone else. The second part,
-`techniques`, says what people do with these behaviors.
+How the MOS 6581 and 8580 behave, part by part, and how `sid-core` models each
+behavior. The companion guide, `techniques`, covers how composers use these behaviors.
 
 Every statement has one of these behind it:
 
@@ -67,7 +66,7 @@ register sounds about 65 cents higher on an NTSC machine, whose clock is faster.
 The waveforms are read off the accumulator's top bits, as a 12-bit number:
 
 - **Sawtooth**: the top 12 bits as they are. Rises, then drops.
-- **Triangle**: the next 11 bits, turned round when the top bit is set. It has half
+- **Triangle**: the next 11 bits, bitwise-inverted when the top bit is set. It has half
   the sawtooth's steps and no sharp edge, so it is soft and quieter in its overtones.
 - **Pulse**: high while the top 12 bits are at or above the pulse width register, low
   below it. See "Pulse width".
@@ -145,7 +144,7 @@ bit fills it again. See "Two waveforms at once" for how that happens.
 
 More than one waveform bit set does not add the waveforms. They share the lines that
 feed the output's converter, and a line that one waveform holds low pulls its
-neighbours down. The result is thinner and quieter than either, and is not the same on
+neighbors down. The result is thinner and quieter than either, and is not the same on
 the two chips.
 
 | Control                      | What the model plays                                                                                  | Behind it                                                                                                                                  |
@@ -160,8 +159,8 @@ the two chips.
 What $31 sounds like: on the 8580 nearly silent until the last eighth of the period,
 then a short rise to full height. On the 6581 a few narrow spikes: quiet and thin.
 
-- Why: the shared lines are published; the tables are not. A plain "bits both have
-  high" rule was tried for $51 and did not match either chip.
+- Why: the shared lines are published; the tables are not. A plain bitwise AND rule
+  was tried for $51 and did not match either chip.
 - Model: in part, as the table says.
 - Chips: differ, and two 6581s may differ from each other (one chip measured).
 
@@ -184,8 +183,8 @@ Look for: on the 8580 the voice stops moving once the attack is over and stays a
 ### No waveform
 
 With no waveform bit set the converter's input is left with what it last had. On a chip
-that drains away in time. In the model the voice stays at the level it had: a level, not
-a sound, and it still follows the envelope.
+that drains away in time. In the model the voice holds its last DC level (no oscillation,
+still scaled by the envelope).
 
 - Why: published that it floats and drains. Measured on fourteen tunes that leave their
   voices like this with the envelope up, most for a frame at a time: the recordings of
@@ -244,15 +243,15 @@ waveform, gate off, or voice 3 switched off).
   accumulator is set to 0. The pitch heard is then the other voice's, and this voice's
   frequency register changes the tone: sweeping it gives the tearing sound sync is
   known for.
-- **Ring modulation** ($04): the triangle is turned round by the other voice's top
+- **Ring modulation** ($04): the triangle is inverted by the other voice's top
   bit as well as its own. That gives sums and differences of the two pitches: bells
   and metal. It acts on the triangle only; with another waveform the bit does nothing.
-  The triangle is turned over while the other voice's top bit is 0. Alone that is only
+  The triangle is inverted while the other voice's top bit is 0. Alone that is only
   the sign of the voice; with sync from the same voice it decides that each restart
   begins at the bottom of the triangle.
 
 - Why: published, except the sense of the ring bit: descriptions say the triangle is
-  turned over while the other bit is 1, and recordings of both chips show the opposite
+  inverted while the other bit is 1, and recordings of both chips show the opposite
   (measured on 23 tunes).
 - Model: yes, bit for bit. Of two syncs in the same cycle, one triggering the other,
   each is taken from the oscillators as they stood before either was set back (a
@@ -318,7 +317,7 @@ about three times as long as the attack at the same rate.
 
 - Why: published (datasheet times; the counters from the die analyses).
 - Model: yes, step for step. The chip's counter has 32767 states where the model's has
-  32768, so a wait for it to come round is one cycle longer here.
+  32768, so waiting for it to wrap around is one cycle longer here.
 - Chips: the same on both.
 
 **Example `envelope`** (either chip)
@@ -360,8 +359,8 @@ Look for: the level holds at 68 until cycle 50000, then falls to 0 within 5000 c
 
 The pace counter is never set back by the gate or by a write. It only starts again
 when it **equals** the number of the rate in use. If the rate is changed to one whose
-number is already behind the counter, the counter has to run on to its top, 32768, and
-come round: up to 33 ms in which the envelope does nothing.
+number is already behind the counter, the counter has to run to its maximum, 32768, and
+wrap around: up to 33 ms in which the envelope does nothing.
 
 It happens most at a new note: the old note was in a slow decay or release, its
 counter somewhere in the thousands, and the new attack's number is 9 or 32. The note
@@ -418,10 +417,10 @@ The cutoff register is 11 bits. What frequency a value means is where the chips 
   the 8580's (fitted, the resonance weakly).
 - **Both**: a loud signal is bent a little at the filter's input, which adds overtones
   a clean filter would not (fitted on the 8580, the same value borrowed for the 6581).
-- **Both**: the low-pass and high-pass outputs come out upside down against a voice
-  that goes past the filter; the band-pass does not (measured on recordings of both
-  chips). A filtered voice alone sounds the same either way. It is heard where a
-  filtered voice and an unfiltered one share a note: what would add cancels.
+- **Both**: the low-pass and high-pass outputs are polarity-inverted relative to an
+  unfiltered voice; the band-pass is not (measured on recordings of both chips). A
+  filtered voice alone sounds the same either way. It is heard where a filtered voice
+  and an unfiltered one share a note: what would add cancels.
 
 - Why: the filter's layout is published; every number is measured or fitted.
 - Model: in part. Inside what the recordings of these two chips show, not exact, and
@@ -451,21 +450,21 @@ voice sounds: a click, or, changed thousands of times a second, a sound of its o
 
 - **6581**: that level is large, bigger than the music (measured: the step when a
   tune first sets the volume, on three recordings).
-- **8580**: about a tenth of that and the other way (measured the same way on two).
+- **8580**: about a tenth of that, with opposite polarity (measured the same way on two).
   The same writes are about 21 dB quieter.
 - **Both**: a voice sent through the filter takes its share of that level with it, so
   switching a voice's filter bit moves the output too (measured on the 6581 on one
   tune, Beyond Castle Wolfenstein, whose speech is made that way; provisional in its
   amount, since on the 6581 one routed voice under the low-pass wants about a quarter
   while three under LP+BP want slightly over a third; on the 8580 both agree near 0.38,
-  taken as a third on both). The low-pass hands the share back upside down: with all
-  three voices through it the steady level is its own size the other way up, so samples
-  through the volume register keep their loudness and come out inverted (measured on
-  two tunes, both chips).
+  taken as a third on both). The low-pass output inverts that share: with all three
+  voices routed through it, the DC offset has the same magnitude with opposite polarity,
+  so samples through the volume register keep their loudness and come out inverted
+  (measured on two tunes, both chips).
 - **6581**: voice 3 switched off with `$80` of `$D418`, while it goes past the filter,
   takes its share of that level away with its sound, so setting or clearing the bit
   moves the output (published voltmeter readings of one chip, and one recording). On
-  the 8580 the share is taken to stay (provisional).
+  the 8580 the DC share is assumed to remain (provisional).
 
 - **6581 only**: the sixteen values are not evenly spaced. Volume 8 passes 0.62 of what
   15 does, where an even scale gives 0.53; the steps shrink toward 15 (measured on 13

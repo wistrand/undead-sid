@@ -53,7 +53,7 @@ class SidProcessor extends AudioWorkletProcessor {
         this.playing = !!ok && m.play;
       } catch (err) {
         this.x = null;
-        this.port.postMessage({ type: 'loaded', ok: false, text: 'the tune host stopped while loading: ' + err.message });
+        this.port.postMessage({ type: 'loaded', ok: false, text: 'Player stopped while loading: ' + err.message });
       }
     } else if (m.type === 'play') {
       this.playing = !!this.x && m.on;
@@ -82,7 +82,7 @@ class SidProcessor extends AudioWorkletProcessor {
     } catch (err) {
       // A trap is a bug in the tune host: what a tune does wrong comes back as text, below.
       this.x = null;
-      this.stop('the tune host stopped: ' + err.message);
+      this.stop('Player stopped: ' + err.message);
       return true;
     }
     if (got < n) {

@@ -14,8 +14,8 @@
 //!   there are more), and the number of SID chips the file is written for (1 to 3). All
 //!   of them are played, summed into the one channel; the frames and `web_osc3_env3`
 //!   show the first chip only. With `model` 2 each chip is the model the header names
-//!   for it, otherwise all are the model asked for. An eleventh field is a line for the
-//!   person about what was loaded, empty for a tune. New fields are only ever added at
+//!   for it, otherwise all are the model asked for. An eleventh field is a human-readable
+//!   status note about what was loaded, empty for a plain tune. New fields are only ever added at
 //!   the end. On failure the buffer holds the error.
 //!
 //!   A file that is JSON is taken for a song (`.sidsong`, `docs/sidsong.md`): it is
@@ -157,14 +157,14 @@ fn song_file(input: &[u8]) -> Option<Result<(Vec<u8>, String), String>> {
     }
     let json = sid_player::json::parse(core::str::from_utf8(text).ok()?).ok()?;
     let read = || {
-        let song = SidSong::from_json(&json).map_err(|e| format!("not a song this player reads: {e}"))?;
+        let song = SidSong::from_json(&json).map_err(|e| format!("Not a readable .sidsong file: {e}"))?;
         // The chips' part is what this player has; the tracks are named as left out.
         let plain = |text: &str| text.chars().take(60).filter(|c| !c.is_control()).collect::<String>();
         let tracks = song.tracks_with_notes();
-        let left_out = tracks.first().map(|first| format!(" Not played: {} track(s) that an instrument plays and no chip ({}, for {}).", tracks.len(), plain(first), song.track(first).map_or(String::new(), |track| plain(&track.instrument))));
+        let left_out = tracks.first().map(|first| format!(" Skipped {} non-chip track(s) ({}, for {}).", tracks.len(), plain(first), song.track(first).map_or(String::new(), |track| plain(&track.instrument))));
         let song = song.without_tracks();
-        let written = songsid::write(&song).map_err(|e| format!("the song cannot be played as a .sid file: {e}"))?;
-        let mut about = format!("A song, played as a .sid file of {} bytes made from it.", written.bytes.len());
+        let written = songsid::write(&song).map_err(|e| format!("Cannot compile song to a .sid file: {e}"))?;
+        let mut about = format!("Loaded .sidsong as a {}-byte .sid file.", written.bytes.len());
         about.extend(left_out);
         if let Some(first) = song.remarks.first() {
             let first: String = first.chars().take(160).filter(|c| !c.is_control()).collect();
@@ -173,7 +173,7 @@ fn song_file(input: &[u8]) -> Option<Result<(Vec<u8>, String), String>> {
                 true => format!("more than {}", sid_player::sidsong::REMARKS_MAX),
                 false => song.remarks.len().to_string(),
             };
-            about.push_str(&format!(" Left out by the reader: {count} ({first})."));
+            about.push_str(&format!(" Reader skipped {count} item(s) ({first})."));
         }
         Ok((written.bytes, about))
     };

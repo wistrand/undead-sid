@@ -15,14 +15,14 @@ checked, it says so.
 **The problem**: a new note can start up to 33 ms late, and not by the same amount
 each time ("The delay after a change of rate" in `chip`). The old note's envelope is
 part-way down, its pace counter is high, and the new attack has to wait for the
-counter to come round.
+counter to wrap around.
 
 **What players do**: get the envelope and its counter into a known state before the
 next note, so that the attack starts at once. One way, shown below: two frames before
 the note, clear the gate and write 0 to both envelope registers. The fastest rate has
 the smallest number, so the counter is caught soonest, and the level is at 0 by the
-time the note comes. One frame ahead is not enough: the counter may need 33 ms to come
-round before the fast release even begins.
+time the note comes. One frame ahead is not enough: the counter may need 33 ms to wrap
+around before the fast release even begins.
 
 A second way, seen in this project's tunes: a frame with the test bit and the gate set
 and no waveform before each note (RoboCop 3 does it on nearly every note). The envelope
@@ -88,10 +88,10 @@ Look for: during the first frame the voice gives no tone, while the level rises 
 
 ## Arpeggios in place of chords
 
-Three voices are few. A chord is played on one voice by stepping through its notes, a
-new one each frame or two: too fast to hear as a melody, so it is heard as a chord with
-a buzz of its own. Only the frequency registers are written; the gate stays on, so the
-envelope runs through as for one note.
+With only three voices available, a chord is played on one voice by stepping through its
+notes, a new one each frame or two: too fast to hear as a melody, so it is heard as a
+chord with a buzz of its own. Only the frequency registers are written; the gate stays
+on, so the envelope runs through as for one note.
 
 - Rests on: the oscillator takes a new frequency at once, with no break in the wave.
 - Seen in this project's tunes: major and minor triads, four-note chords with the

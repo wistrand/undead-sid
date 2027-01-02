@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "A .sidsong file, version 1 (DRAFT)",
-  "description": "A song for one to three SID chips: notes, patterns of notes and where they are played, the bank they are played with, the song's filter and volume, and tracks that an instrument plays and no chip. docs/sidsong.md is the authority.",
+  "description": "A song for one to three SID chips: notes, patterns of notes and where they are played, the bank they are played with, the song's filter and volume, and non-chip instrument tracks. docs/sidsong.md is the authority.",
   "type": "object",
   "required": [
     "sidsong",

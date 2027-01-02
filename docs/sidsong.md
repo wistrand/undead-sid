@@ -13,9 +13,9 @@ filter that moves with the song, the volume). The instruments are a `.sidpatch` 
 version 1, as [sidpatch.md](sidpatch.md) describes it; this page says nothing about what a
 patch is, only when its notes start and end.
 
-A song may also have tracks: parts that an instrument plays and no chip, with that
-instrument's own sound ("Tracks"). This page says when their notes are and nothing of
-how they sound.
+A song may also have tracks: parts played by a named non-chip instrument, using that
+instrument's own sound settings ("Tracks"). This page defines when their notes occur and
+nothing about how they sound.
 
 The schema is [sidsong-1.schema.json](sidsong-1.schema.json) (JSON Schema draft 2020-12).
 This page is the authority where they differ.
@@ -25,7 +25,7 @@ The format may be implemented by anyone, in any program, under any license.
 ## The file
 
 One JSON document (RFC 8259), UTF-8, no byte order mark. The extension is `.sidsong`.
-Every number this page gives a meaning is a whole number.
+Every number defined in this format is an integer.
 
 ```json
 {
@@ -82,10 +82,10 @@ the first call being 0. Nothing in a song happens between two calls.
 | `loop`     | integer           | no       | the call the song goes on at after its last, below `calls`; absent: the song ends                  |
 | `filter`   | array of moves    | no       | the filter where it is the song's ("The song's filter")                                            |
 | `volume`   | array of moves    | no       | the volume of each chip; without one for a chip it is 15 from the start                            |
-| `tracks`   | array of tracks   | no       | the parts an instrument plays and no chip ("Tracks")                                               |
+| `tracks`   | array of tracks   | no       | parts played by a named non-chip instrument ("Tracks")                                             |
 | `mix`      | array of places   | no       | a level and a place between left and right for each chip ("Level and place")                       |
-| `beat`     | integer           | no       | calls a beat, 1 to 65535: for whoever shows or edits the song                                      |
-| `tempo`    | array of changes  | no       | how long a beat is where `beat` cannot say it: for whoever shows or edits the song                 |
+| `beat`     | integer           | no       | calls a beat, 1 to 65535: for display and editing                                                  |
+| `tempo`    | array of changes  | no       | how long a beat is where `beat` cannot say it: for display and editing                             |
 | `notice`   | string            | no       | who holds the rights to what the song was made from; writers of tune-derived songs always write it |
 | `title`    | string            | no       | of the song                                                                                        |
 | `author`   | string            | no       | likewise                                                                                           |
@@ -99,8 +99,8 @@ the chips or to warn, and a writer of a `.sid` file to say in the file's header 
 chip is. It names every chip or is absent, which means not known. The bank's `model` is
 the same hint for instruments taken out of the song.
 
-`beat`, `tempo`, `title`, `author`, `released` and `tool` are for people. Readers may show
-them and never act on them.
+`beat`, `tempo`, `title`, `author`, `released` and `tool` are informational metadata.
+Readers may display them and must not change playback based on them.
 
 `beat` says a beat that is a whole number of calls, the same throughout. `tempo` says
 every other: a list of `{"at": N, "cycles": C}`, each saying that from call N, below
@@ -136,7 +136,7 @@ plays as it does in it.
 | `tie`    | string  | no       | `pitch`, `program` or `strike`: how it joins the note the voice holds      |
 | `chord`  | integer | no       | which of its patch's chords it plays, 0 to 255, the first being 0; default 0 |
 | `slide`  | integer | no       | on a note tied by `pitch` or `program`: calls its pitch takes to get there, 1 to 65535 |
-| `label`  | string  | no       | a name for the part the note belongs to; for people                        |
+| `label`  | string  | no       | display name for the part the note belongs to                               |
 
 A voice is a voice of a chip, and a note says both. The three voices of a chip share its
 filter, and ring modulation and sync couple them: a reader never moves a note to another
@@ -177,7 +177,7 @@ A play:
 | `times`     | integer | no         | how many times in a row, 1 to 65535; default 1                                              |
 | `transpose` | integer | no         | semitones added to the `note` of every note, -127 to 127; default 0                         |
 | `patch`     | string  | no         | the patch of the pattern's notes that name none                                             |
-| `label`     | string  | no         | likewise their label; for people                                                            |
+| `label`     | string  | no         | default display label for notes in the pattern that have none                               |
 
 A play names a voice or a track, never both. What follows is a play on a voice; one on
 a track is in "Tracks".
@@ -248,18 +248,17 @@ not counted.
 
 ### Tracks
 
-A song may have parts that no chip of it plays. A **track** is one: notes for an
-instrument that is named, with that instrument's own sound. It is there for an
-instrument that is more than a voice of a chip (several chips under one key, grains of a
-chip's sound) and that plays beside the song's chips or without them. `tracks` may be
-absent.
+A song may include parts not played by any SID chip. A **track** holds notes for a named
+external instrument along with that instrument's sound settings, for instruments that are
+more than a single chip voice (several chips under one key, grains of a chip's sound) and
+play alongside the song's chips or on their own. `tracks` may be absent.
 
 | Key          | Type                 | Required | Meaning                                                                                  |
 |--------------|----------------------|----------|------------------------------------------------------------------------------------------|
 | `id`         | string               | yes      | what its plays name it by; 1 to 64 characters, and no two tracks of a song have the same |
-| `name`       | string               | no       | for people                                                                               |
+| `name`       | string               | no       | display name                                                                             |
 | `instrument` | string               | yes      | what plays the track, by the name its maker gave it; not empty                           |
-| `sound`      | object               | yes      | the track's sound as that instrument has it; nothing in it is this page's                |
+| `sound`      | object               | yes      | the track's sound settings, defined by that instrument                                   |
 | `level`      | integer              | no       | 0 to 200; default 100 ("Level and place")                                                |
 | `pan`        | integer              | no       | -100 to 100; default 0                                                                   |
 | `notes`      | array of track notes | no       | the track's notes outside any pattern                                                    |
@@ -322,13 +321,13 @@ the track `bass` are:
 ]
 ```
 
-**How a track sounds is not this page's.** `instrument` says what plays it, and `sound`
-is that instrument's to define, on a page of its maker's. What this page says is when:
-call N begins N × `rate` cycles of the clock after the song starts, and a track's note
-starts and is let go at those times, as near as its instrument comes. In a song that
-goes round the tracks go round with the chips: a note with `at` of `loop` or more is
-there again in every round, and a note held over the seam is held until `length` calls
-after its start.
+**Track sound synthesis is outside this specification.** `instrument` names what plays
+it, and `sound` is defined by that instrument's own documentation. What this page defines
+is timing: call N begins N × `rate` cycles of the clock after the song starts, and a
+track's note starts and is released at those times, as closely as its instrument allows.
+In a looping song, tracks loop along with the chips: a note with `at` of `loop` or more
+repeats in every loop iteration, and a note held across the seam stays held until `length`
+calls after its start.
 
 A reader that is not a track's instrument keeps the track and does not play it:
 
@@ -381,8 +380,8 @@ A move may also have `"to": G, "over": L`, the two together: the cutoff then goe
 to G (0 to 2047) in a line over L calls (1 to 16777215). In call N + k it is
 F + (G - F) × k / L, rounded to the nearest whole value and a half upward, for k from 0 to
 L, and G from then on. The resonance and the modes are the move's throughout. The chip's
-next move ends the line wherever it stands. A line goes on whether the filter is the
-song's or the notes' ("Whose the filter is"); it is written only where it is the song's.
+next move ends the line wherever it stands. A line continues whether the filter is owned
+by the song or by the notes ("Filter ownership"); it is written only when owned by the song.
 This is how a filter that sweeps is said once and not a move a call.
 
 A volume move is `{"at": N, "chip": C, "volume": V}`: from call N the chip's volume is V,
@@ -398,7 +397,7 @@ Both lists are in the order of `at`.
 - A `bank` that "What a reader does" in [sidpatch.md](sidpatch.md) does not read: the
   song is not read. A patch of it that is a placeholder there is one here.
 - A note or a move with a member missing, of the wrong type or out of its range, a note
-  that names a patch the bank has not, a filter move with `to` and no `over` or the
+  that names a patch not present in the bank, a filter move with `to` and no `over` or the
   other way round: left out, and reported.
 - A pattern without an `id` of 1 to 64 characters, with the `id` of one kept before it,
   without a list of `notes`, or with a `length` out of its range: left out, and reported. A note of a pattern that
@@ -411,8 +410,7 @@ Both lists are in the order of `at`.
   out of the track, and reported. A `name` that is not a string: ignored, and reported.
 - A play with a member missing, of the wrong type or out of its range, one with neither
   `voice` nor `track`, one with `track` and any of `voice`, `chip` and `patch`, one that
-  names a track or a pattern the song has not (or no longer has) or a patch the bank
-  has not, one whose
+  names a missing track, pattern, or patch, one whose
   `transpose` takes a note of its pattern outside 0 to 127, one that takes the plays past
   the notes they may write out: left out, and reported.
 - Notes, plays, moves or changes of tempo that are not in the order of `at`, in the
@@ -450,10 +448,10 @@ the registers of a song are those of the same song without its tracks.
 Each chip is played on its own. In call N, for one chip, in this order:
 
 1. **Note-offs.** A note with `at` + `length` = N gets its note-off ("After the note-off"
-   in [sidpatch.md](sidpatch.md)) if its voice still holds it, unless the next note of
-   its voice has a `tie`: a note that is tied on from has no end of its own. The voice
-   takes its later call of this call (step 5) before the note-off, unless a note starts
-   on it in this call; the calls after the note-off are counted from call N + 1.
+   in [sidpatch.md](sidpatch.md)) if its voice still holds it, unless the next note on
+   its voice has a `tie` (a note tied into the next note gets no note-off of its own).
+   The voice advances one step (step 5) before the note-off unless a new note starts on
+   it in this call; the calls after the note-off are counted from call N + 1.
 2. **The volume.** The low four bits of $D418 are the volume of the last move so far,
    or 15.
 3. **Notes.** Each note with `at` = N, in the order of the file, by its `tie`:
@@ -462,9 +460,9 @@ Each chip is played on its own. In call N, for one chip, in this order:
    - `pitch`: the note the voice holds moves to this note's pitch. Every program of the
      held note runs on, its pitch program included, now from this pitch. A slide that the
      held note's pitch table had ended in stops, and what it had added is dropped.
-   - `program`: as `pitch`, and the pitch program is this note's patch's, with this
-     note's `chord`; this call is its call 0. Envelope, waveform, pulse width and filter
-     run on as the held note's patch has them.
+   - `program`: as `pitch`, and the pitch program switches to the one from this note's
+     patch, with this note's `chord`; this call is its call 0. Envelope, waveform, pulse
+     width and filter run on as the held note's patch has them.
    - `strike`: call 0 of its patch, as for a note without a tie. The voice holds a note,
      so there was no note-off: the gate stays up and the chip's envelope runs on.
 
@@ -489,8 +487,8 @@ Each chip is played on its own. In call N, for one chip, in this order:
    in this call takes one later call of its patch ("Later calls, while the note is
    held", "After the note-off"). A tied note's new pitch is written here.
 
-The next note of a voice is the next in the file that is played; in a song that goes
-round, after the last it is the first of the round.
+The next note of a voice is the next played note in the file; in a looping song, after
+the last note it wraps to the first note of the loop.
 
 ### The gate
 
@@ -500,7 +498,7 @@ envelope starts again. This is the one place where the order of two writes withi
 is part of the format, and it is what the registers after the call do not show.
 
 A note started on a voice that still holds one, because the earlier note ends later or
-is tied on from, gets no note-off first. Its control register is written once, the gate
+is tied into it, gets no note-off first. Its control register is written once, the gate
 stays up, and the envelope runs on, as with `strike`. A writer that wants the envelope
 to start again ends the earlier note in the call the next starts in, or sooner.
 
@@ -513,36 +511,36 @@ Two players agree if the 25 registers $D400 to $D418 of every chip are the same 
 every call, and the gate is written as "The gate" says. Any other order of writes within
 a call is the player's.
 
-### A song that goes round
+### Looping
 
-With `loop` = L, the call after the last is not the end. The calls L to `calls` - 1 are a
-round of `calls` - L calls, and the song goes on as if the file held that round again and
-again: every note and every move with `at` of L or more is there once more in each later
-round, that many calls on, in the file's order. A note that a play writes out is such a
-note: of a play that straddles L, the notes from L on are in every round.
+With `loop` = L, the call after the last is not the end. Calls L to `calls` - 1 form a
+loop of `calls` - L calls, and the song continues as if that span repeated indefinitely:
+every note and every move with `at` of L or more recurs in each loop iteration, offset by
+the loop length, in file order. Notes expanded from a play behave the same way: if a play
+straddles L, its notes from L onward recur in every iteration.
 
-Nothing is put back at the seam. A note held over it is held until its own note-off, so
-many calls after its start, or until a note of the next round takes its voice or ties on
-to it; the filter stays whose it was, and the volume what it was, until something in the
-round changes them. A filter move's line and a note's slide that are under way go on
-over the seam. The second round can therefore differ from the first where the first
-began from what came before L. A writer that wants every round the same starts the round
-with a note on every voice it uses and a move of everything it moves.
+State is not reset at the loop seam. A note held across the seam stays held until its own
+note-off (or until a note in the next iteration takes its voice or ties onto it); filter
+ownership and volume stay as they were until changed. Any filter sweep or note slide in
+progress continues across the seam. The second iteration can therefore differ from the
+first where the first inherited state from before L. A writer that wants identical
+iterations starts the loop with a note on every active voice and explicit moves for any
+parameter it changes.
 
-A song that goes round has no end. `calls` is then where the round ends, and how long to
-play is the player's choice.
+A looping song has no end. `calls` marks the end of the loop, and total playback duration
+is left to the player.
 
-### Whose the filter is
+### Filter ownership
 
-A chip's filter is the song's or the notes'. At the start it is the notes'. A note that
-starts in a call (one without a tie, or with `strike`) decides it for its chip, the last
-such note of the call counting:
+A chip's filter is owned either by the song or by the notes. At the start it is owned by
+the notes. A note that starts in a call (without a tie, or with `strike`) decides ownership
+for its chip, with the last such note in the call winning:
 
-- a patch whose filter is of kind `routed`: the song's, from this call on;
-- a patch with a filter of another kind: the notes', as [sidpatch.md](sidpatch.md) has it;
-- a patch without a filter: as it was.
+- a patch whose filter is of kind `routed`: owned by the song, from this call on;
+- a patch with a filter of another kind: owned by the notes, as [sidpatch.md](sidpatch.md) has it;
+- a patch without a filter: unchanged.
 
-While the filter is the song's, no note's filter program writes the cutoff.
+While the filter is owned by the song, no note's filter program writes the cutoff.
 
 ## Test vectors
 
@@ -568,10 +566,10 @@ registers of every chip are those the song has there, and a gate that the song c
 and sets in a call is written twice. The writer plays every file it makes and gives
 none out that differs.
 
-- A song that goes round is a file that goes round. It holds the song up to the first
-  round that begins as an earlier one did, and goes back to that one; a song whose
-  rounds never come to repeat is refused, and so is one whose rounds hold more notes
-  than the writer will go through to find out (`NOTES_MOST` in `songsid.rs`).
+- A looping song produces a looping `.sid` file. It unfolds the song up to the first
+  iteration that starts in the same state as an earlier one, and jumps back there; a song
+  whose state never repeats is refused, as is one that exceeds the writer's note limit
+  (`NOTES_MOST` in `songsid.rs`).
 - A song that ends is a file that, after its last call, clears every waveform and gate
   and sets the volume to 0. The song says nothing about what follows its last call.
 - A song with a track that has a note is refused: a file holds what chips play, and
@@ -583,10 +581,10 @@ none out that differs.
   called more often than the file's player can keep up with, or is longer than the
   writer will play to make a file (`CALLS_MOST` in `songsid.rs`, far past what fits).
 
-The player on this project's site takes a song the same way: a `.sidsong` file dropped
-on it is written as a `.sid` file in the browser and that file is played. A song that
-is refused is not played, and the page says why. Of a song with tracks it plays the
-chips' part and says how many tracks it did not play, naming the first.
+The player on this project's site handles `.sidsong` files the same way: a dropped
+`.sidsong` is compiled to a `.sid` file in the browser and played. Refused songs are not
+played, and the page shows the reason. For a song with tracks, it plays the chip parts and
+reports how many tracks were skipped, naming the first.
 
 ## Open
 

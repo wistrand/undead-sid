@@ -7,8 +7,8 @@ held to the vectors. Readers go on reading version 0, the one-line text form des
 plan for the change, with every decision and its reason, is in
 [agent_docs/plan-sidpatch-v1.md](../agent_docs/plan-sidpatch-v1.md).
 
-A `.sidpatch` file is a bank of instruments for the MOS 6581/8580 SID chip. An instrument
-is not a sound. It is the register program that a C64 music player writes for each note:
+A `.sidpatch` file is a bank of instruments for the MOS 6581/8580 SID chip. Each
+instrument is the register program that a C64 music player writes for a note:
 an envelope, a waveform program, a pulse-width program, a pitch program, and optional
 filter settings, stepped once per call of the player. Most instruments in the classic
 repertoire are this shape; the measurements behind that claim are in
@@ -72,8 +72,8 @@ values.
 `model` changes nothing a patch plays. A cutoff value is another frequency on a 6581 than
 on an 8580, so a reader may use it to pick the chip or to warn. Absent means not known.
 
-`title`, `author`, `released`, `subsong`, `seconds` and `tool` are for people. Readers may
-show them and never act on them.
+`title`, `author`, `released`, `subsong`, `seconds` and `tool` are informational metadata.
+Readers may display them and must not change playback based on them.
 
 A bank holds instruments and nothing of the chip's own settings: the master volume, the
 bit that silences voice 3, and the external input through the filter belong to whatever
@@ -97,9 +97,9 @@ plays the song. A patch never writes them ("Call 0").
 | `rate`      | integer             | no       | the call rate of this patch; default the file's                              |
 
 An `id` is 1 to 64 characters, compared exactly, character by character, with
-no folding of case and no normalization. Of two patches with one id the first keeps it,
-and the later one is a patch no song can name; the reader reports it. Names need not be
-unique. A character is a Unicode code point.
+no folding of case and no normalization. If two patches share an id, the first keeps it
+and the later one cannot be referenced by a song; the reader reports the duplicate. Names
+need not be unique. A character is a Unicode code point.
 
 `clock` and `rate` on a patch let one bank hold instruments from tunes that differ in
 them. A `rate` is always in cycles of the clock of the patch it applies to. The file's `rate` applies to the patches on the file's clock. A patch that
@@ -187,13 +187,13 @@ One of, by `kind`:
   |------------|--------------------|-------------------------------------------------------------------------------------------------------------|
   | `hold`     |                    | stays on the last step                                                                                      |
   | `loop`     | `from` (default 0) | goes back to step `from`, which is below the number of steps                                               |
-  | `slide`    | `step`, `frames`   | adds `step` (-32768 to 32767) to the frequency register each call, from the last step's value, wrapping at either end, for `frames` calls (0 to 65535; 0 for without end), then stays |
+  | `slide`    | `step`, `frames`   | adds `step` (-32768 to 32767) to the frequency register each call, from the last step's value, wrapping at either end, for `frames` calls (0 to 65535; 0 for no limit), then stays |
 
 - `{"kind": "chords", "chords": [{"steps": [...], "end": {...}}, ...]}`: 1 to 64 tables,
   each with the `steps` and `end` of kind `table`. An instrument that steps through a
   chord (an arpeggio) holds every chord it plays, and a note plays one of them: the song
-  says which, counted from 0, and a note that says nothing, or names one the patch has
-  not, plays the first. Writers put the most used first. How a song says it is the
+  says which, counted from 0, and a note that specifies none, or names an index the patch
+  does not have, plays the first. Writers put the most used first. How a song says it is the
   song's format, and this one names none: the MIDI files written by this project do
   not say it, and their banks have no patch of this kind.
 - `{"kind": "swell", ...}`: a vibrato that grows, which no table can hold. Keys, all
@@ -221,8 +221,8 @@ call.
 `modes` may be empty. A voice routed through a filter with no mode is silent on
 the chip, which tunes use to silence a voice.
 
-A cutoff that moves with the song and not with the note is no patch's. A patch of a voice
-that only passes through such a filter is `routed`. What the modes, the resonance and the
+A cutoff that moves with the song rather than with individual notes does not belong to any
+patch. A patch of a voice that only passes through such a filter is `routed`. What the modes, the resonance and the
 cutoff are before any patch has written them is the player's business, as the volume is:
 a bank whose filters are all `routed` needs a song that sets them, and a voice routed
 through a filter with no mode set is silent.
@@ -286,7 +286,7 @@ A placeholder keeps the patch's `id`, so that a song still finds something to pl
 named after the patch with `?` appended (`unreadable?` if the name itself cannot be read),
 and plays as `{"envelope": {"kind": "fixed", "attack": 0, "decay": 0, "sustain": 0,
 "release": 0}, "wave": [{"control": ["gate", "pulse"]}]}`. A patch whose `id` cannot be
-read is a patch no song can name.
+read cannot be referenced by a song.
 
 Writers never rely on a reader ignoring a key to change what a patch plays: a new key
 that changes the sound of a patch a reader already accepts needs a new value of
@@ -295,8 +295,8 @@ plays a placeholder rather than the wrong sound. So is a new form of pitch step.
 `envelope`, `pulse`, `pitch`, `filter`, `cut` and the modulator's `pitch` each have a
 `kind` for that reason.
 
-Where JSON itself leaves a reader free: of two equal keys in one object the
-last counts; a reader accepts values nested at least 16 deep and files of at least 4 MiB.
+Where JSON itself leaves a reader free: if a key appears twice in one object, the
+last occurrence wins; a reader accepts values nested at least 16 deep and files of at least 4 MiB.
 Writers never write a key twice.
 
 ## Playing a patch
@@ -332,8 +332,8 @@ moved by c cents is 100 times n plus c. For a pitch of t cents on a clock:
 1. Write t as 1200 times o plus r, with r from 0 to 1199. o is negative for a negative
    t: -1 and 1100 for -100.
 2. Multiply `base[clock]` by `cents[r]`. The product needs 49 bits.
-3. Divide by 2 to the (40 - o), to the nearest integer, a half going up: add 2 to the
-   (39 - o), then shift right by 40 - o.
+3. Divide by 2^(40 - o), rounding to the nearest integer (half up): add 2^(39 - o),
+   then shift right by 40 - o.
 4. The register is that, at most 65535. For o below -10 it is 0.
 
 `cents[r]` is 2 to the r/1200 times 2^24, to the nearest integer. `base[clock]` is the
@@ -414,7 +414,7 @@ times size, held between 0 and 65535.
 
 ### Another clock
 
-A patch is played in its own clock's terms: its note registers from `notes` for its
+A patch is played in its own clock's terms: its note registers from `base` and `cents` for its
 clock, its offsets, slides and swell as written. A reader whose chip runs on another
 clock changes two things and nothing else:
 
@@ -470,7 +470,7 @@ as follows.
 The two gate rules. Version 0 set the gate at call 0 whatever its first step said, and
 held it for the whole note if no step had it. Version 1 plays what is written, so the
 converter writes it: `gate` is added to step 0, and to every step of a program that has
-it in none. One case needs a step more: a program that has `gate` in some step, not in
+no `gate` bit at all. One case needs a step more: a program that has `gate` in some step, not in
 step 0, and loops back to step 0. Version 0 set the gate the first time only, so the
 converter puts a copy of step 0 with `gate` before the program and adds 1 to `wave_loop`.
 A version 0 file read by a version 1 reader plays as it always did.

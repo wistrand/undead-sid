@@ -5,7 +5,7 @@
 
 // Changed whenever grains.js, grains-worklet.js or sid_grains.wasm change together, with
 // the ?v= in grains.html.
-const BUILD = '20270102e';
+const BUILD = '20270102f';
 const statsLine = document.createElement('span');
 // Chips made for the pool. "grains at once" picks how many of them are used.
 const POOL = 64;
@@ -57,7 +57,7 @@ let playing = false;
 let state = { grains: new Uint32Array(0), count: 0, cursor: 0, started: 0, dropped: 0, load: 0, longest: -1, peak: 0 };
 let peakHold = 0, loadHold = 0, captures = 0;
 let resumes = 0, resuming = false;   // the asks to start the sound counted, so a late answer to an old one is dropped
-const NEED_CLICK = 'press Play to start the sound';
+const NEED_CLICK = 'Press Play to start the sound.';
 let quiet = false;          // the next capture does not start playing (a file brought back on a reload)
 let stateAt = 0;            // performance.now() when the last report came
 
@@ -167,7 +167,7 @@ function captureInstrument() {
   const index = Number(el.source.value);
   if (index < 0) { capture(); return; }
   setPlaying(false);
-  setStatus('capturing instrument ' + (index + 1) + ' ...');
+  setStatus('Capturing instrument ' + (index + 1) + '...');
   el.playBtn.disabled = true;
   node.port.postMessage({ type: 'instrument', index, midi: -1, seconds: Number(el.note.value) || 4 });
 }
@@ -177,7 +177,7 @@ async function capture() {
   await audio();
   setPlaying(false);
   el.source.value = '-1';
-  setStatus('capturing ' + fileName + ' ...');
+  setStatus('Capturing ' + fileName + '...');
   el.playBtn.disabled = true;
   node.port.postMessage({
     type: 'load', bytes: fileBytes.slice(0), subsong, model: Number(el.model.value), clock: Number(el.clock.value),
@@ -245,7 +245,7 @@ function onWorklet(m) {
     const chip = Number(el.chip.value);
     el.chip.replaceChildren(...Array.from({ length: tune.sids }, (_, i) => new Option('chip ' + (i + 1), String(i), false, i === chip)));
     el.playBtn.disabled = false;
-    setStatus(tune.stopped ? 'the tune stopped early: ' + tune.stopped : '');
+    setStatus(tune.stopped ? 'Tune stopped early: ' + tune.stopped : '');
     state = { grains: new Uint32Array(0), count: 0, cursor: 0, started: 0, dropped: 0, load: 0, longest: -1, peak: 0 };
     overview = null; pending = null; peaks = null; outWave.fill(0); outPart = [0, 0, 0];
     tune.id = ++captures;
@@ -253,7 +253,7 @@ function onWorklet(m) {
     panned = false;
     // The tune's instruments, once for each capture of the tune.
     if (!alone) {
-      el.source.replaceChildren(new Option('the whole tune', '-1'));
+      el.source.replaceChildren(new Option('whole tune', '-1'));
       el.source.disabled = true;
       node.port.postMessage({ type: 'instruments' });
     }
@@ -264,7 +264,7 @@ function onWorklet(m) {
     setPlaying(!quiet);
     quiet = false;
   } else if (m.type === 'instruments') {
-    if (!m.count) { if (m.text) setStatus('no instruments: ' + m.text); return; }
+    if (!m.count) { if (m.text) setStatus('No instruments found: ' + m.text); return; }
     const lines = m.text.split('\n').filter(Boolean);
     el.source.append(...lines.map((line, i) => {
       const [uses, root, name] = line.split('\t');
@@ -469,7 +469,7 @@ function draw() {
   g.textAlign = 'left';
   g.fillText('GRAINS', 10 * dpr, topH + 12 * dpr);
   g.textAlign = 'right';
-  g.fillText(state.count + ' sounding', w - 10 * dpr, topH + 12 * dpr);
+  g.fillText(state.count + ' active', w - 10 * dpr, topH + 12 * dpr);
   g.fillStyle = c.wave;
   g.globalAlpha = 0.12;
   g.fillRect(zx(cursor - scatter), paneTop, zx(cursor + scatter) - zx(cursor - scatter), paneH);
@@ -641,7 +641,7 @@ for (const b of document.querySelectorAll('.demo')) {
   b.addEventListener('click', async () => {
     const path = b.dataset.tune;
     const r = await fetch(path + '?v=' + BUILD);
-    if (!r.ok) { setStatus(path + ' not found'); return; }
+    if (!r.ok) { setStatus('File not found: ' + path); return; }
     open(await r.arrayBuffer(), path.split('/').pop());
   });
 }

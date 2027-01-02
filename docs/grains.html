@@ -9,9 +9,9 @@
 <meta name="theme-color" content="#0e0d1a">
 <meta name="theme-color" content="#f6f5fb" media="(prefers-color-scheme: light)">
 <meta name="color-scheme" content="dark light">
-<link rel="stylesheet" href="style.css?v=20270102e">
+<link rel="stylesheet" href="style.css?v=20270102f">
 <style>
-  .lab .row { display: grid; grid-template-columns: 9.5em 1fr 7.5em; gap: 10px; align-items: center; margin: 5px 0; }
+  .lab .row { display: grid; grid-template-columns: 11em 1fr 7.5em; gap: 10px; align-items: center; margin: 5px 0; }
   .lab .row label { font-family: var(--mono); font-size: 0.8rem; color: var(--muted); }
   .lab .row output { font-family: var(--mono); font-size: 0.8rem; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .lab .row input[type=range] { width: 100%; }
@@ -30,6 +30,10 @@
   .piano button.down { background: var(--accent); color: #fff; }
   #source { max-width: 16em; }
   .lab .presets { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .lab .guide { margin-top: 16px; font-size: 0.88rem; color: var(--muted); }
+  .lab .guide h3 { font-size: 0.85rem; margin: 14px 0 6px; color: var(--text); }
+  .lab .guide ul { margin: 0 0 10px 18px; max-width: none; }
+  .lab .guide li { margin-bottom: 4px; }
 </style>
 </head>
 <body>
@@ -71,7 +75,7 @@
 
       <div class="meta" aria-live="polite">
         <div class="title" id="title">No tune captured</div>
-        <div class="by" id="by">Files are used locally and are not uploaded. The last one is kept in this browser for a reload.</div>
+        <div class="by" id="by">Files stay local and are not uploaded. The last file is cached in your browser across reloads.</div>
         <div class="tags" id="tags"></div>
       </div>
 
@@ -83,35 +87,35 @@
           <button id="nextBtn" disabled aria-label="Next song">&gt;</button>
         </div>
         <div class="group">
-          <label for="model">chip</label>
+          <label for="model">model</label>
           <select id="model">
-            <option value="2">the file's chip</option>
+            <option value="2">from file</option>
             <option value="1">MOS 6581</option>
             <option value="0">MOS 8580</option>
           </select>
         </div>
         <div class="group">
-          <label for="chip">of</label>
+          <label for="chip">chip</label>
           <select id="chip"><option value="0">chip 1</option></select>
         </div>
         <div class="group">
           <label for="clock">machine</label>
           <select id="clock">
-            <option value="0">as the file says</option>
+            <option value="0">from file</option>
             <option value="1">PAL</option>
             <option value="2">NTSC</option>
           </select>
         </div>
         <div class="group">
-          <label for="seconds">capture, s</label>
+          <label for="seconds">capture (s)</label>
           <input type="number" id="seconds" min="1" max="1200" step="1" value="60">
         </div>
         <div class="group">
           <label for="source">source</label>
-          <select id="source" disabled><option value="-1">the whole tune</option></select>
+          <select id="source" disabled><option value="-1">whole tune</option></select>
         </div>
         <div class="group">
-          <label for="note">note, s</label>
+          <label for="note">note (s)</label>
           <input type="number" id="note" min="0.5" max="30" step="0.5" value="4">
         </div>
         <div class="group vol">
@@ -120,7 +124,7 @@
         </div>
       </div>
 
-      <canvas id="map" width="800" height="340" role="img" aria-label="The captured tune's three voices over time with the cursor, and below it a bar for each grain that sounds"></canvas>
+      <canvas id="map" width="800" height="340" role="img" aria-label="Piano roll of the captured tune's three voices with the playback cursor, and active grains below"></canvas>
       <div class="stats" id="stats">&nbsp;</div>
 
       <div class="presets">
@@ -133,15 +137,15 @@
         <button data-preset="deep">Deep pad</button>
         <button data-preset="single">Single grain</button>
         <label class="check"><input type="checkbox" id="frozen"> freeze (f)</label>
-        <label class="check"><input type="checkbox" id="auto" checked> level follows overlap</label>
-        <label class="check"><input type="checkbox" id="skip" checked> keep out of silence</label>
+        <label class="check"><input type="checkbox" id="auto" checked> auto level</label>
+        <label class="check"><input type="checkbox" id="skip" checked> skip silence</label>
         <label class="check"><input type="checkbox" id="hold"> hold arpeggios</label>
-        <label class="check"><input type="checkbox" id="keys"> notes from keys (k)</label>
-        <label class="check"><input type="checkbox" id="abs" checked> one voice on the note</label>
-        <label class="check">voices <select id="voices"><option value="3">all three</option><option value="2">two of them</option><option value="1">one of them</option></select></label>
-        <label class="check">place <select id="place"><option value="0">by chance</option><option value="1">by voice</option><option value="2">by note</option></select></label>
-        <label class="check">filter <select id="filter"><option value="manual" selected>shared, set here</option><option value="follow">shared, as the tune's</option><option value="own">each grain's own</option></select></label>
-        <label class="check">kind <select id="fmode"><option value="16">low pass</option><option value="32">band pass</option><option value="64">high pass</option><option value="80">notch</option></select></label>
+        <label class="check"><input type="checkbox" id="keys"> play from keys (k)</label>
+        <label class="check"><input type="checkbox" id="abs" checked> lock voice to key</label>
+        <label class="check">voices <select id="voices"><option value="3">all 3</option><option value="2">2</option><option value="1">1</option></select></label>
+        <label class="check">pan <select id="place"><option value="0">random</option><option value="1">by voice</option><option value="2">by note</option></select></label>
+        <label class="check">filter <select id="filter"><option value="manual" selected>shared (manual)</option><option value="follow">shared (follow tune)</option><option value="own">per grain</option></select></label>
+        <label class="check">mode <select id="fmode"><option value="16">low pass</option><option value="32">band pass</option><option value="64">high pass</option><option value="80">notch</option></select></label>
       </div>
 
       <div class="piano" id="piano" hidden></div>
@@ -150,13 +154,13 @@
         <div>
           <div class="row"><label for="scan">scan speed</label><input type="range" id="scan" min="0" max="2" step="0.01" value="0.25"><output for="scan"></output></div>
           <div class="row"><label for="length">grain length</label><input type="range" id="length" min="5" max="1500" step="5" value="360"><output for="length"></output></div>
-          <div class="row"><label for="density">grains a second</label><input type="range" id="density" min="0.5" max="60" step="0.5" value="24"><output for="density"></output></div>
+          <div class="row"><label for="density">density</label><input type="range" id="density" min="0.5" max="60" step="0.5" value="24"><output for="density"></output></div>
           <div class="row"><label for="scatter">scatter</label><input type="range" id="scatter" min="0" max="2000" step="5" value="240"><output for="scatter"></output></div>
           <div class="row"><label for="attack">attack</label><input type="range" id="attack" min="0" max="100" step="1" value="50"><output for="attack"></output></div>
           <div class="row"><label for="jitter">jitter</label><input type="range" id="jitter" min="0" max="100" step="1" value="35"><output for="jitter"></output></div>
           <div class="row"><label for="pw">pulse width</label><input type="range" id="pw" min="-2000" max="2000" step="10" value="0"><output for="pw"></output></div>
-          <div class="row"><label for="pws">pulse width, each</label><input type="range" id="pws" min="0" max="2000" step="10" value="0"><output for="pws"></output></div>
-          <div class="row"><label for="max">grains at once</label><input type="range" id="max" min="1" max="64" step="1" value="24"><output for="max"></output></div>
+          <div class="row"><label for="pws">pw scatter</label><input type="range" id="pws" min="0" max="2000" step="10" value="0"><output for="pws"></output></div>
+          <div class="row"><label for="max">max grains</label><input type="range" id="max" min="1" max="64" step="1" value="24"><output for="max"></output></div>
         </div>
         <div>
           <div class="row"><label for="pitch">pitch</label><input type="range" id="pitch" min="-24" max="24" step="0.1" value="0"><output for="pitch"></output></div>
@@ -166,51 +170,49 @@
           <div class="row"><label for="twin">twin grains</label><input type="range" id="twin" min="0" max="60" step="1" value="0"><output for="twin"></output></div>
           <div class="row"><label for="fcut">shared cutoff</label><input type="range" id="fcut" min="0" max="2047" step="1" value="1024"><output for="fcut"></output></div>
           <div class="row"><label for="fres">shared resonance</label><input type="range" id="fres" min="0" max="15" step="1" value="8"><output for="fres"></output></div>
-          <div class="row"><label for="split">shared cutoff, apart</label><input type="range" id="split" min="0" max="2400" step="50" value="0"><output for="split"></output></div>
+          <div class="row"><label for="split">cutoff stereo split</label><input type="range" id="split" min="0" max="2400" step="50" value="0"><output for="split"></output></div>
           <div class="row"><label for="drive">shared drive</label><input type="range" id="drive" min="0.1" max="8" step="0.05" value="1"><output for="drive"></output></div>
           <div class="row"><label for="level">level</label><input type="range" id="level" min="0" max="1.5" step="0.01" value="0.8"><output for="level"></output></div>
         </div>
       </div>
 
       <div class="status" id="status" role="status"></div>
-      <p class="hint">
-        Above is the capture as a piano roll of its three voices, with its waveform small
-        under it; below, a closer view round the cursor with a bar for each grain that sounds: where it
-        started and how far it has played, and under them the last seconds of what comes out. The roll moves with the cursor only when the cursor would leave it. Click in the roll
-        to move the cursor, drag to move the roll (dragged off the cursor it stays there until the cursor is moved), drag with shift held to drag the cursor, turn the wheel to zoom, double-click to go between all
-        of the capture and the close view. Space plays and stops. The source is the whole tune, or one of its instruments alone: one note of it,
-        held for most of "note, s" and let go, at the pitch the tune first plays it, and
-        cut where its sound ends: many instruments are over in a fraction of a second. With "notes from keys", grains start only while a note is
-        held, at the note's pitch from the marked key: on the two rows from Z and from Q
-        (a key is the note itself and Q middle C; over a whole tune, with "one voice on the note", each grain of a note plays one
-        voice of the three, moved onto the note and kept there while the tune goes on; without it a key is an interval,
-        Q the tune's own pitch, and all three voices move together), on the keys drawn, or on a MIDI keyboard. A change
-        applies to the grains that start after it. "attack" is the share of a grain its
-        window takes to rise: 50 % is the even window, a few percent makes a note from
-        the keys start at once. "keep out of silence" starts a grain where the tune sounds
-        nearest, within the scatter, when it would have started in a gap between notes.
-        "hold arpeggios" keeps a voice that plays an arpeggio on one note of it in each grain, until the
-        arpeggio is over: stepping the pitch many times a second makes the cloud flutter, and held, the
-        grains give the chord. The other voices follow the tune as before.
-        "voices" lets each grain play only one or two of the chip's three voices, picked for each grain,
-        so a chord comes apart over the grains. "pulse width" moves the width of every pulse wave, and
-        "pulse width, each" gives each grain a width of its own within that range. With the filter
-        "shared", the grains' voices go past their own filters and meet in one filter of the chip's kind
-        on each side, so that they distort against each other as the voices of one chip do: its cutoff,
-        resonance and kind are the tune's own where the cursor is (the cutoff slider then moves that one;
-        where the tune uses no filter, nothing is filtered), or the three set here. "shared drive" is how hard
-        the filter is driven, with the level put back after it; above 1 it is an effect and no chip.
-        "stereo spread" is how far from the middle a grain may sit, and "place" what puts it there: chance,
-        the voice it plays (with one or two voices in a grain: the first voice left, the third right), or its
-        note from the keys (low notes left, high right). "twin grains" makes each grain two chips, one on
-        each side, that many cents apart: they drift against each other, which is wider than any placing,
-        and each grain then takes two of the grains at once. "shared cutoff, apart" opens the shared filter
-        further on the right than on the left.
-        "jitter" makes the gaps between grains uneven: at 0 they
-        come as a steady pulse, which is heard as a pitch of its own. The cutoff is only heard where the
-        tune routes a voice through the filter. Each grain is a chip of its own: watch
-        the audio thread's load when raising the grains at once.
-      </p>
+      <div class="guide">
+        <h3>Display and navigation</h3>
+        <p>
+          The top pane shows the captured tune as a piano roll of its three voices, with its
+          waveform underneath. The bottom pane zooms in around the cursor: each bar is an
+          active grain showing where it started and how far it has played, with the live
+          output waveform below.
+        </p>
+        <ul>
+          <li>Click in the piano roll to move the cursor, drag to pan the view, or Shift-drag to scrub the cursor.</li>
+          <li>Scroll to zoom; double-click to toggle between the full capture and the zoomed view.</li>
+          <li>Space toggles playback, F toggles freeze, and K toggles keyboard mode.</li>
+        </ul>
+
+        <h3>Source and keyboard mode</h3>
+        <ul>
+          <li><strong>source:</strong> capture the whole tune, or isolate a single extracted instrument played at its first pitch in the tune for up to <code>note (s)</code> seconds (trimmed where the sound ends).</li>
+          <li><strong>play from keys (k):</strong> grains spawn only while a note is held via the on-screen keyboard, MIDI input, or computer keys (Z row and Q row, with Q as middle C).</li>
+          <li><strong>lock voice to key:</strong> on a whole tune, each grain isolates one voice and retunes it to the played note. Turning this off treats keys as pitch intervals relative to the tune (with Q as unison) and transposes all three voices together.</li>
+        </ul>
+
+        <h3>Grains, filter, and stereo</h3>
+        <ul>
+          <li>Settings apply to newly spawned grains. Each grain runs its own SID chip instance, so watch the audio thread load when raising <strong>max grains</strong>.</li>
+          <li><strong>attack:</strong> fraction of the grain window spent fading in (50% is symmetric; a few percent gives an immediate attack for keyboard play).</li>
+          <li><strong>jitter:</strong> randomizes spacing between grain starts. At 0%, steady spacing can produce an audible buzz pitch.</li>
+          <li><strong>skip silence:</strong> nudges a grain that would start in a silent gap to the nearest sounding point within the scatter range.</li>
+          <li><strong>hold arpeggios:</strong> locks an arpeggiating voice to one chord tone per grain until the arpeggio ends, turning rapid pitch steps into a steady chord cloud.</li>
+          <li><strong>voices:</strong> restricts each grain to 1, 2, or all 3 voices of the chip, splitting chords across separate grains.</li>
+          <li><strong>pulse width / pw scatter:</strong> shifts pulse width across all pulse waves, plus a random per-grain offset.</li>
+          <li><strong>filter:</strong> in <strong>shared</strong> modes, grains bypass their individual filters and sum into one stereo pair of SID filters so they interact and saturate together. Cutoff, resonance, and mode can follow the tune at the cursor or be set manually. <strong>shared drive</strong> pushes level into the filter (compensated after it); values above 1 add overdrive beyond stock chip levels. The per-grain <strong>cutoff</strong> slider only affects voices routed through a filter.</li>
+          <li><strong>stereo spread / pan:</strong> sets how wide grains pan, positioned randomly, by voice (V1 left, V3 right), or by played note (low left, high right).</li>
+          <li><strong>twin grains:</strong> spawns each grain as a detuned stereo pair of chips (one left, one right). Each twin pair uses two slots from <strong>max grains</strong>.</li>
+          <li><strong>cutoff stereo split:</strong> opens the right shared filter higher than the left for stereo width.</li>
+        </ul>
+      </div>
     </div>
   </div>
 </section>
@@ -222,6 +224,6 @@
   </div>
 </footer>
 
-<script src="grains.js?v=20270102e"></script>
+<script src="grains.js?v=20270102f"></script>
 </body>
 </html>

@@ -6,9 +6,9 @@ running the tune's own 6502 code on our CPU core and rendering the register writ
 our chip model.
 
 Of the 61,157 files in HVSC 85, all play except 172 of the 589 BASIC programs and a
-dozen rips that do not fit what a player can call (scan of 2026-12-20, 12 s each). The
-other 417 BASIC programs are run by a small BASIC of the player's own, at an
-approximate tempo (2027-01-02).
+dozen rips that cannot be invoked by a standard player (scan of 2026-12-20, 12 s each).
+The other 417 BASIC programs run on a built-in BASIC interpreter, at an approximate
+tempo (2027-01-02).
 That scan tests the player, not the sound: a file passes when its code runs for the 12
 seconds without an error and writes to the chip. How close the sound is to a real chip is
 measured on the tunes of `scripts/soasc-manifest.tsv`; the numbers and how to read them
@@ -20,7 +20,7 @@ literature, and validated against real-hardware recordings: [SOASC=](https://www
 Stone Oakvalley's Authentic SID Collection. No existing SID emulator
 was read, run, or used as a test oracle.
 
-Full instrument at [undead-sid-synth](https://undead-sid.org/)
+For the full synthesizer instrument, see [undead-sid-synth](https://undead-sid.org/).
 
 [![The browser player with Cybernoid II loaded: oscilloscope, piano roll of the three voices, and the filter state](docs/player.png)](https://chip.undead-sid.org/)
 
@@ -34,7 +34,7 @@ cargo build --release
 ```
 
 `sidterm` sends audio to `aplay`, `pw-cat`, `paplay` or `ffplay`, whichever is installed.
-Keys: space pause, left/right song, `c` chip, `+`/`-` volume, `q` quit. Set `NO_COLOR` to turn colour off.
+Keys: space pause, left/right song, `c` chip, `+`/`-` volume, `q` quit. Set `NO_COLOR` to turn color off.
 
 ## In the browser
 
@@ -94,7 +94,7 @@ instrument.note_off(69);
 ```bash
 ./scripts/fetch-soasc.sh      # downloads recordings and .sid files into .soasc/ (several GB)
 ./scripts/soasc-harness.sh    # needs ffmpeg; scores the model against the recordings
-MODEL=6581 CROSS=MOS6581R3 ./scripts/soasc-harness.sh   # the 6581 model, with the two real 6581 recordings apart as the scale
+MODEL=6581 CROSS=MOS6581R3 ./scripts/soasc-harness.sh   # score 6581 against the distance between two real 6581 chips
 ./scripts/fetch-dormann.sh    # 6502 functional test suite (GPL-3.0 test data, not vendored)
 ```
 
@@ -110,10 +110,9 @@ record of every measurement and chip-model change.
 The chip model owes its analog side to [SOASC=](https://www.6581-8580.com/), Stone
 Oakvalley's Authentic SID Collection: Stone Oakvalley recorded the High Voltage SID
 Collection on real Commodore 64s, each tune on 6581 and 8580 chips. The filter curves,
-combined waveforms and levels in this model were fitted to those recordings or checked
-against them, and nothing else gives the same tune on both chips, tune after tune. None
-of the recordings are in this repository; `scripts/fetch-soasc.sh` fetches the ones the
-harness uses from a public mirror.
+combined waveforms, and levels in this model were fitted to or checked against those
+recordings. None of the recordings are in this repository; `scripts/fetch-soasc.sh`
+fetches the ones the harness uses from a public mirror.
 
 The tunes themselves are from the [High Voltage SID Collection](https://www.hvsc.c64.org/),
 and the CPU core is tested with Klaus Dormann's 6502 functional test suite.
