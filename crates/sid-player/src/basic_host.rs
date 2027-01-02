@@ -189,6 +189,33 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_in_a_subroutine_leaves_the_callers_loop_and_the_way_back() {
+        // Line 10 leaves a loop on T open; the subroutine's own loop on T must not
+        // close it, or the GOSUB with it.
+        let source = "
+            10 FORT=1TO9:IFT=2THEN30
+            20 NEXT
+            30 GOSUB100:POKE54272,T:END
+            100 FORT=5TO6:POKE54273,T:NEXT:RETURN";
+        let (writes, host) = writes_of(source, 0, 20);
+        assert_eq!(host.stopped(), Some("END"));
+        assert_eq!(values(&writes), [(1, 5), (1, 6), (0, 7)]);
+    }
+
+    #[test]
+    fn a_broken_file_is_an_error_and_not_a_crash() {
+        // A line that nothing ends, up to the top of memory.
+        let mut host = BasicHost::load_as(&sid_file(&vec![b'A'; 0x10000], 1), 0, Video::Pal).expect("loads");
+        host.play_frame().expect("plays");
+        assert_eq!(host.stopped(), Some("?SYNTAX ERROR in line 16705"));
+        // Arrays larger than the machine.
+        let (_, host) = writes_of("10 A(1,1,1,1,1,1,1,1,1)=1", 0, 3);
+        assert_eq!(host.stopped(), Some("?OUT OF MEMORY ERROR in line 10"));
+        let (_, host) = writes_of("10 DIMA(32766,32766,32766,32766,32766)", 0, 3);
+        assert_eq!(host.stopped(), Some("?OUT OF MEMORY ERROR in line 10"));
+    }
+
+    #[test]
     fn what_is_not_run_is_refused_by_name() {
         let load = |source: &str| BasicHost::load_as(&sid_file(&tokenize(source), 1), 0, Video::Pal).err().expect("refused");
         assert!(load("10 GETA$").contains("line 10 uses GET"));

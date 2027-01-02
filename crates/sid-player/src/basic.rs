@@ -297,7 +297,9 @@ impl Basic {
             return Err(format!("BASIC: the program is loaded at {load_address:#06X}, not at 0x0801"));
         }
         let mut mem = vec![0u8; 0x10000];
-        let room = (0x10000 - PROGRAM_START).min(data.len());
+        // The last byte of memory stays zero, so a line the file does not end is ended
+        // there and no scan for a line's end leaves the memory.
+        let room = (0xFFFF - PROGRAM_START).min(data.len());
         mem[PROGRAM_START..PROGRAM_START + room].copy_from_slice(&data[..room]);
         let end = PROGRAM_START + room;
         // The lines are found as the machine finds them when it has loaded a program:
@@ -595,6 +597,9 @@ impl Basic {
             Some(array) => array,
             None => {
                 let sizes = vec![11; indices.len()];
+                if indices.len() > 4 {
+                    return error("?OUT OF MEMORY ERROR");
+                }
                 self.arrays.push(Array { name, values: vec![Self::blank(name.kind); sizes.iter().product()], sizes });
                 self.arrays.len() - 1
             }
@@ -628,10 +633,10 @@ impl Basic {
             if self.arrays.iter().any(|a| a.name == name) {
                 return error("?REDIM'D ARRAY ERROR");
             }
-            let count: usize = sizes.iter().product();
-            if count > 40_000 {
+            let count = sizes.iter().try_fold(1usize, |count, &size| count.checked_mul(size).filter(|&c| c <= 40_000));
+            let Some(count) = count else {
                 return error("?OUT OF MEMORY ERROR");
-            }
+            };
             self.cost(self.costs.array_element + 12 * count as u64);
             self.arrays.push(Array { name, values: vec![Self::blank(name.kind); count], sizes });
             if self.peek() != b',' {
@@ -998,7 +1003,9 @@ impl Basic {
 
     fn peek_memory(&self, address: usize) -> u8 {
         let jiffies = self.jiffies();
-        let line = (self.cycles() % self.frame_cycles / 63) as u16;
+        // A raster line is 63 cycles on a PAL machine and 65 on an NTSC one.
+        let line_cycles = if self.frame_cycles % 63 == 0 { 63 } else { 65 };
+        let line = (self.cycles() % self.frame_cycles / line_cycles) as u16;
         match address {
             // The A register as SYS takes it: where HVSC puts the subtune's number.
             780 => self.subsong,
@@ -1169,9 +1176,12 @@ impl Basic {
             1.0
         };
         self.cost(self.costs.for_loop);
-        // A loop on the same variable already open is closed, with all inside it.
-        if let Some(open) = self.stack.iter().position(|f| matches!(f, Frame::For { variable: v, .. } if *v == variable)) {
-            self.stack.truncate(open);
+        // A loop on the same variable already open is closed, with all inside it. As
+        // the ROM does, only the loops opened since the last GOSUB are looked at: one
+        // left open by the caller stays, and so does the way back.
+        let since_gosub = self.stack.iter().rposition(|f| matches!(f, Frame::Gosub { .. })).map_or(0, |gosub| gosub + 1);
+        if let Some(open) = self.stack[since_gosub..].iter().position(|f| matches!(f, Frame::For { variable: v, .. } if *v == variable)) {
+            self.stack.truncate(since_gosub + open);
         }
         if self.stack.len() >= 64 {
             return error("?OUT OF MEMORY ERROR");

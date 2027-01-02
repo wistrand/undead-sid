@@ -124,6 +124,15 @@ SOASC has them (mirror directory listings read 2027-01-02, nothing fetched):
 - `PRINT` shows nothing; its time passes, with the cursor followed for the scroll.
 - Lines are found by their zero bytes, as the machine does after a load: the link
   bytes of 15 files are wrong and they play.
+- `FOR` closes an open loop on its variable only among the loops opened since the
+  last `GOSUB`, as the ROM does: a loop the caller left open stays, and the way back
+  with it (fixed 2027-01-02; before, such a subroutine ended in `?RETURN WITHOUT
+  GOSUB`). None of the 589 files changed by it.
+- A file cannot crash it: the last byte of memory stays zero, so a line the file does
+  not end is ended there, and an array past 40,000 elements (or of more than four
+  indices, not dimensioned) is `?OUT OF MEMORY`.
+- `PEEK` of the raster (`$D011`, `$D012`) follows machine time: 63 cycles a line on a
+  PAL machine, 65 on an NTSC one.
 - `DATA` is searched statement by statement, as the ROM does. A `DATA` that is not
   the first word of its statement is not data (Beethoven Sinfonia No 5 has one).
 - Numbers are `f64`, not the ROM's 40-bit floats (not examined for a difference).
